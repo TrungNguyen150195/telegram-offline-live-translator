@@ -36,3 +36,12 @@
 
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 175/175 ✅ (24 files), build ✅. CI intentionally not watched.
+
+## QA Verification (issue #8, head `fde890d`)
+- **Verdict: PASS** (3 minor non-blocking observations). Clean detached worktree at exactly `fde890d` (= PR #6 headRefOid), `npm ci` first, no CI watched, no state changed.
+- **Gates:** lint PASS · typecheck PASS · `npm test` PASS — **24 files / 175 tests** (+17: 16 provisional-translation + 1 speech-rate) · build PASS.
+- **Scope:** 9 files, all declared; `tts.ts` diff limited to SPEAK_RATE=1.15; server untouched; all prior regression suites green (baseline 158 reproduced first).
+- **AC-PT-1..7 all PASS** — highlights: FINAL synchronously marks the segment before dispatch so an in-flight provisional can never overwrite it; TTS hook reachable only from the final path (traced); latency marks final-only; throttle capped at ~1 MT pass/700 ms per segment with 1 dirty re-run max (500-rapid-partials probe: exactly 2 calls); reducer preserves provisional across partial upserts and replaces in place on final; pivot 2-pass provisional verified.
+- **Edge probes passed:** 50k-char partial (1 ms), 500 rapid partials, rapid double switch mid-flight, 1000 finals, restart with same segment id.
+- **Non-blocking follow-ups:** (O1) `finalizedSegments` grows unboundedly in very long sessions (prune/LRU); (O2) an in-flight provisional result may land while paused (benign, same pair/generation); (O3) shortened ASR revisions don't re-trigger provisional (self-heals at finalize).
+- **Coordinator E2E (real Chrome, fake German mic, de→vi):** provisional Vietnamese appeared ~4 s into speech and updated live with each clause; finals replaced in place; zero console errors.

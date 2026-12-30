@@ -4,7 +4,9 @@
 # Default agent used when running `vibe` without --agent
 default_agent = "coordinator"
 
-# MCP servers (uncomment and configure as needed)
+# GitHub access: the workflow agents use the `gh` CLI (gh issue, gh pr,
+# gh project). Make sure `gh auth login` has been run for the user that
+# runs Vibe. Uncomment and configure an MCP GitHub server instead if preferred:
 # [mcp_servers.github]
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-github"]

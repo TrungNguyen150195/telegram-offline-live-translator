@@ -45,6 +45,7 @@ export function App() {
   const [demoMode, setDemoMode] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>('mock');
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [mtError, setMtError] = useState<string | null>(null);
   const engineRef = useRef<EngineContext | null>(null);
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
   const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
@@ -151,6 +152,7 @@ export function App() {
     const mode: EngineMode = selection.mode;
     setEngineMode(mode);
     setEngineError(null);
+    setMtError(null);
     engineRef.current?.dispose();
     const engineCtx = createEngineContext({
       mode,
@@ -166,6 +168,7 @@ export function App() {
         setCaptions(s.captions);
         setPhase(s.phase);
       },
+      onTranslationError: setMtError,
     });
     pipelineRef.current = pipeline;
     const capture = new MicCapture({
@@ -250,6 +253,12 @@ export function App() {
         <div class="banner offline">
           Session resumed after backgrounding. Transcript preserved.
           <button class="link" onClick={() => setResumedBanner(false)}>Dismiss</button>
+        </div>
+      )}
+      {mtError && (
+        <div class="banner warn" role="status" aria-live="polite">
+          Translation problem: {mtError}{' '}
+          <button class="link" onClick={() => setMtError(null)}>Dismiss</button>
         </div>
       )}
       {engineError && <div class="banner warn">{engineError}</div>}

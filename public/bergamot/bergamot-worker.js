@@ -16,7 +16,7 @@
  *   { type: 'free' }
  *
  * worker -> main:
- *   { type: 'ready' }
+ *   { type: 'ready', id }  (id echoes the init request; also accepted without id)
  *   { type: 'loaded', id, key }
  *   { type: 'result', id, text }
  *   { type: 'error', id?, message }
@@ -159,7 +159,7 @@ self.onmessage = function (ev) {
       }
     })
     .then(function (result) {
-      if (msg.type === 'init') send({ type: 'ready' });
+      if (msg.type === 'init') send({ type: 'ready', id: id }); // echo id: the client resolves the init handshake by id
       else if (msg.type === 'load') send({ type: 'loaded', id: id, key: msg.key });
       else if (msg.type === 'translate') send({ type: 'result', id: id, text: result.text });
     })

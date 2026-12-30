@@ -1,7 +1,7 @@
 // BergamotMtEngine (real Bergamot/Marian integration) with the worker
 // boundary mocked: pack loading from the ModelStore, single-pass translate
 // mapping, and error paths (AC-6/AC-14/AC-15).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { packFiles } from '../src/models/packArchive';
 import { BergamotMtEngine, type MtWorkerLike, type MtWorkerOutMsg } from '../src/mt/real';
 import { ModelStore } from '../src/models/store';
@@ -159,5 +159,71 @@ describe('BergamotMtEngine (worker mocked)', () => {
     engine.dispose();
     expect(worker.terminated).toBe(true);
     await expect(engine.translate('x', 'de', 'en')).rejects.toThrow(/not loaded|not started|disposed/i);
+  });
+});
+
+// Regression: the REAL worker (public/bergamot/bergamot-worker.js) once
+// replied {type:'ready'} without echoing the request id, which hung the init
+// handshake forever (captions without translations, no error). This fake
+// replicates that exact real-worker behavior: ready WITHOUT id, and
+// load/translate replies WITH ids.
+class RealisticWorker implements MtWorkerLike {
+  sent: Array<Record<string, unknown> & { type: string; id?: number }> = [];
+  terminated = false;
+  onmessage: ((ev: MessageEvent<MtWorkerOutMsg>) => void) | null = null;
+
+  postMessage(msg: unknown): void {
+    const m = msg as Record<string, unknown> & { type: string; id?: number };
+    this.sent.push(m);
+    const reply = (data: Record<string, unknown>) => this.onmessage?.({ data } as MessageEvent);
+    switch (m.type) {
+      case 'init':
+        // THE BUG: no id echo on ready (real worker behavior before the fix).
+        reply({ type: 'ready' });
+        break;
+      case 'load':
+        reply({ type: 'loaded', id: m.id, key: m.key });
+        break;
+      case 'translate':
+        reply({ type: 'result', id: m.id, text: `ok:${String(m.text)}` });
+        break;
+    }
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+describe('BergamotMtEngine against the real worker behavior (ready without id)', () => {
+  it('init completes when ready arrives WITHOUT an id (regression)', async () => {
+    const store = await seededStore([['bergamot-de-en', mtPack('bergamot-de-en')]]);
+    const worker = new RealisticWorker();
+    const engine = new BergamotMtEngine({
+      createWorker: () => worker,
+      glueUrl: '/glue.js',
+      wasmUrl: '/w.wasm',
+      loadPackBytes: (id) => store.load(id),
+    });
+    // loadPair boots the worker (init) and then loads the pack by id.
+    await engine.loadPair('de->en');
+    expect(worker.sent.map((m) => m.type)).toEqual(['init', 'load']);
+    expect(await engine.translate('Hallo', 'de', 'en')).toBe('ok:Hallo');
+  });
+
+  it('a duplicate ready (id-less) after boot does not disturb pending calls', async () => {
+    const store = await seededStore([['bergamot-de-en', mtPack('bergamot-de-en')]]);
+    const worker = new RealisticWorker();
+    const engine = new BergamotMtEngine({
+      createWorker: () => worker,
+      glueUrl: '/g.js',
+      wasmUrl: '/w.wasm',
+      loadPackBytes: (id) => store.load(id),
+    });
+    const loading = engine.loadPair('de->en');
+    await vi.waitFor(() => expect(worker.sent.length).toBeGreaterThanOrEqual(1));
+    worker.onmessage?.({ data: { type: 'ready' } } as MessageEvent); // stray id-less ready
+    await loading;
+    expect(await engine.translate('x', 'de', 'en')).toBe('ok:x');
   });
 });

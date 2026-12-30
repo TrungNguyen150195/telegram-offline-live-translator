@@ -12,11 +12,30 @@ import { translateWithTimings, type MtEngine } from '../mt/translator';
 import { reduceSession, type SessionState, type SessionAction } from '../session/sessionStore';
 
 export interface PipelineDeps {
-  /** Factory must wire the given callbacks into the engine. */
+  /** Factory must wire the callbacks into the engine. */
   getAsrEngine: (pair: LangPair, generation: number, callbacks: AsrCallbacks) => AsrEngine;
   getMtEngine: (pair: LangPair) => Promise<MtEngine>;
   latency: LatencyRecorder;
   onState: (state: SessionState) => void;
+  /**
+   * MT failures (engine errors, hangs surfaced by the timeout guard) are
+   * reported so the UI can show a visible, dismissible banner — a hung or
+   * failed translation must never be silent.
+   */
+  onTranslationError?: (message: string) => void;
+  /** MT timeout guard (ms); a hung MT engine degrades to a visible error. */
+  mtTimeoutMs?: number;
+}
+
+/** Generous MT timeout: a hung promise cannot be caught, only raced. */
+export const MT_TIMEOUT_MS = 30_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
 export class AsrPipeline {
@@ -84,20 +103,31 @@ export class AsrPipeline {
     this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
 
     // Translation runs async; a switch mid-translation drops the result (AC-8).
+    // The timeout guard turns a hung MT engine/promise into a visible error
+    // instead of silently missing translations.
+    const timeoutMs = this.deps.mtTimeoutMs ?? MT_TIMEOUT_MS;
     try {
-      const mt = await this.deps.getMtEngine(pair);
-      const { from, to } = parsePair(pair);
-      const result = await translateWithTimings(mt, text, from, to);
-      if (this.isStale(generation, pair)) return;
-      this.deps.latency.markSegmentFinalized(segmentId, result.passes);
-      this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
-      this.deps.latency.markTranslationRendered(segmentId);
+      await withTimeout(
+        (async () => {
+          const mt = await this.deps.getMtEngine(pair);
+          const { from, to } = parsePair(pair);
+          const result = await translateWithTimings(mt, text, from, to);
+          if (this.isStale(generation, pair)) return;
+          this.deps.latency.markSegmentFinalized(segmentId, result.passes);
+          this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
+          this.deps.latency.markTranslationRendered(segmentId);
+        })(),
+        timeoutMs,
+        `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,
+      );
     } catch (err) {
       // MT failures (e.g. missing/failed model pack after a hot language
-      // switch) must not become unhandled rejections; the transcript keeps
-      // the finalized source text.
+      // switch) must not become unhandled rejections; the transcript keeps the
+      // finalized source text, and the failure becomes a visible banner.
       if (!this.isStale(generation, pair)) {
+        const message = err instanceof Error ? err.message : String(err);
         console.error('translation failed:', err);
+        this.deps.onTranslationError?.(message);
       }
     }
   }

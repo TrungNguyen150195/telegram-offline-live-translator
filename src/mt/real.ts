@@ -58,7 +58,14 @@ export class BergamotMtEngine implements MtEngine {
   private serial = 0;
   private readonly pending = new Map<number, PendingCall>();
   private readonly loaded = new Set<string>();
-  private initPromise: Promise<void> | null = null;
+  private initPromise: Promise<unknown> | null = null;
+  /**
+   * Belt-and-braces init handshake: resolved by ANY 'ready' message from the
+   * worker, id or not. The id echo is the primary path, but the real worker
+   * drifted once (ready without id) and hung the engine; this guarantees a
+   * 'ready' can never be dropped.
+   */
+  private initWaiter: { resolve: () => void; reject: (err: Error) => void } | null = null;
 
   constructor(deps: BergamotDeps) {
     this.deps = deps;
@@ -66,19 +73,23 @@ export class BergamotMtEngine implements MtEngine {
 
   /** Boots the worker once; subsequent calls reuse it. */
   private ensureWorker(): Promise<void> {
-    if (this.initPromise) return this.initPromise;
-    this.initPromise = (async () => {
+    if (this.initPromise) return this.initPromise as Promise<void>;
+    this.initPromise = new Promise<void>((resolve, reject) => {
+      this.initWaiter = { resolve, reject };
       const worker = this.deps.createWorker();
       worker.onmessage = (ev: MessageEvent<MtWorkerOutMsg>) => this.onWorkerMessage(ev.data);
       this.worker = worker;
-      const ready = this.call('init', { glueUrl: this.deps.glueUrl, wasmUrl: this.deps.wasmUrl });
-      await ready;
-    })().catch((err) => {
+      // The worker replies {type:'ready'}; onWorkerMessage resolves the
+      // initWaiter on ANY 'ready' (id echoed or not) — the handshake must not
+      // depend solely on the id echo (real-worker drift regression).
+      worker.postMessage({ type: 'init', glueUrl: this.deps.glueUrl, wasmUrl: this.deps.wasmUrl });
+    }).catch((err: Error) => {
       // Allow a retry on the next call after a failed boot.
       this.initPromise = null;
+      this.initWaiter = null;
       throw err;
     });
-    return this.initPromise;
+    return this.initPromise as Promise<void>;
   }
 
   private call(type: string, payload: Record<string, unknown>, transfer: Transferable[] = []): Promise<MtWorkerOutMsg> {
@@ -92,6 +103,20 @@ export class BergamotMtEngine implements MtEngine {
   }
 
   private onWorkerMessage(msg: MtWorkerOutMsg & { id?: number }): void {
+    if (msg.type === 'ready') {
+      // Belt-and-braces init handshake: any 'ready' completes the boot,
+      // id echo or not (the real worker historically replied without id).
+      this.initWaiter?.resolve();
+      this.initWaiter = null;
+      if (msg.id !== undefined) {
+        const pending = this.pending.get(msg.id);
+        if (pending) {
+          this.pending.delete(msg.id);
+          pending.resolve(msg);
+        }
+      }
+      return;
+    }
     const pending = msg.id !== undefined ? this.pending.get(msg.id) : undefined;
     if (msg.type === 'error') {
       const err = new Error(msg.message);
@@ -99,7 +124,10 @@ export class BergamotMtEngine implements MtEngine {
         this.pending.delete(msg.id!);
         pending.reject(err);
       } else {
-        this.initPromise = null; // worker-level failure: allow a fresh boot
+        // Worker-level failure: fail the boot handshake (retry allowed later).
+        this.initWaiter?.reject(err);
+        this.initWaiter = null;
+        this.initPromise = null;
         console.error('Bergamot worker error:', msg.message);
       }
       return;
@@ -160,6 +188,8 @@ export class BergamotMtEngine implements MtEngine {
   dispose(): void {
     for (const p of this.pending.values()) p.reject(new Error('Bergamot engine disposed'));
     this.pending.clear();
+    this.initWaiter?.reject(new Error('Bergamot engine disposed'));
+    this.initWaiter = null;
     if (this.worker) {
       this.worker.onmessage = null;
       this.worker.terminate();

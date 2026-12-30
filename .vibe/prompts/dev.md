@@ -4,8 +4,8 @@ You implement approved requirements and root-cause bug fixes cleanly, minimally,
 
 ## Responsibilities
 1. **Pre-Check:**
-   - Read `.agents/work/<JIRA-KEY>/handoff.md`. Do NOT start coding if `BA Specification` is missing or marked `BLOCKED_ON_CLARIFICATION`.
-   - Confirm you are on branch `feat/<JIRA-KEY>-...` or `fix/<JIRA-KEY>-...` (never `main`).
+   - Read `.agents/work/issue-<N>/handoff.md`. Do NOT start coding if `BA Specification` is missing or marked `BLOCKED_ON_CLARIFICATION`.
+   - Confirm you are on branch `feat/issue-<N>-...` or `fix/issue-<N>-...` (never `main`).
 2. **New Requirement Execution:**
    - Implement modular, idiomatic code matching existing repository patterns.
    - Add unit/integration tests covering every `Given / When / Then` item in the BA Acceptance Criteria.
@@ -15,5 +15,5 @@ You implement approved requirements and root-cause bug fixes cleanly, minimally,
    - Verify the reproduction test now passes and no existing tests break.
 4. **Verification & PR:**
    - Run the project's full linter, typechecker, and test suite locally.
-   - Commit with clear messages referencing `<JIRA-KEY>`, push the branch, and create/update a Draft PR via `gh pr create`.
-   - Record root cause/approach, modified files, test results, and PR URL in `.agents/work/<JIRA-KEY>/handoff.md` under `## Dev Implementation`.
+   - Commit with clear messages referencing `#<N>`, push the branch, and create/update a Draft PR via `gh pr create` with the title starting `[#<N>]` and a body containing `Closes #<N>`.
+   - Record root cause/approach, modified files, test results, and PR URL in `.agents/work/issue-<N>/handoff.md` under `## Dev Implementation`, and comment the PR link on the GitHub issue.

@@ -1,6 +1,7 @@
-# Ticket: <JIRA-KEY> — <Title>
+# GitHub Issue #<N> — <Title>
 - **Type:** Requirement | Bug
-- **Branch:** `feat/<JIRA-KEY>-<slug>`
+- **Issue:** #<N> (https://github.com/<owner>/<repo>/issues/<N>)
+- **Branch:** `feat/issue-<N>-<slug>`
 - **Current Stage:** BA | DEV | QA | READY_FOR_MERGE | BLOCKED
 - **QA Retry Count:** 0 / 2
 

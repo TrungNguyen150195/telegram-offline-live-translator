@@ -12,10 +12,12 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "fetch:models": "node scripts/fetch-models.mjs"
   },
   "dependencies": {
-    "preact": "^10.24.0"
+    "preact": "^10.24.0",
+    "@browsermt/bergamot-translator": "^0.4.9"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.9.0",

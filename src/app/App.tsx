@@ -13,14 +13,14 @@ import { authenticateSession } from '../telegram/session';
 import { detectFeatures, probeEnvironment } from '../features/detect';
 import { MicCapture } from '../audio/capture';
 import { AsrPipeline } from '../asr/pipeline';
-import { MockAsrEngine } from '../asr/engine';
-import { PivotTranslator, type MtEngine } from '../mt/translator';
+import { createEngineContext, type EngineContext } from '../engines/context';
+import { httpRuntimeProbe, selectEngineMode, type EngineMode } from '../engines/selection';
 import { ModelStore } from '../models/store';
 import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
-import type { Caption, Lang, LangPair } from '../shared/types';
+import type { Caption, LangPair } from '../shared/types';
 import { CaptionsView, LanguageSelector, OfflineBanner, StoragePanel } from './components';
 import { ensureModelsForPair } from './modelGate';
 import { assetUrl } from '../shared/assetUrl';
@@ -43,6 +43,9 @@ export function App() {
   const [storageBytes, setStorageBytes] = useState(0);
   const [resumedBanner, setResumedBanner] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [engineMode, setEngineMode] = useState<EngineMode>('mock');
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const engineRef = useRef<EngineContext | null>(null);
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
   const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
 
@@ -138,13 +141,24 @@ export function App() {
     setMicError(null);
     setDownloadError(null);
     if (!(await ensureModels(pair))) return;
-    // Real TinyASR/Bergamot WASM engines are constructed from the cached
-    // packs here once artifacts ship; the mock pipeline keeps the shell
-    // fully exercisable meanwhile (AC-9/AC-10).
+    // Engine selection (issue #2): real TinyASR/Bergamot WASM engines when the
+    // packs are installed and the WASM runtimes are present; mocks otherwise
+    // (demo mode always stays on mocks). The active mode shows in the badge.
+    const engineStore = new ModelStore(new CacheStoragePackCache());
+    const selection = await selectEngineMode(engineStore, pair, { demoMode, probeRuntime: httpRuntimeProbe() });
+    const mode: EngineMode = selection.mode;
+    setEngineMode(mode);
+    setEngineError(null);
+    engineRef.current?.dispose();
+    const engineCtx = createEngineContext({
+      mode,
+      store: engineStore,
+      onEngineError: (message) => setEngineError(message),
+    });
+    engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
-      getAsrEngine: (p, _generation, cb) =>
-        new MockAsrEngine(p.split('->')[0] as 'de' | 'en' | 'vi', cb),
-      getMtEngine: async () => new PivotTranslator(new FakeMt()),
+      getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
+      getMtEngine: (p) => engineCtx.getMt(p),
       latency,
       onState: (s) => {
         setCaptions(s.captions);
@@ -179,6 +193,8 @@ export function App() {
     await captureRef.current?.stop(); // AC-4: OS mic released, worklet disconnected
     captureRef.current = null;
     await pipelineRef.current?.stop();
+    engineRef.current?.dispose();
+    engineRef.current = null;
     setPhase('stopped');
   }
 
@@ -216,7 +232,12 @@ export function App() {
   const recording = phase === 'recording';
   return (
     <div>
-      <h1>Live Translator</h1>
+      <h1>
+        Live Translator{' '}
+        <span class="engine-badge" data-engine={engineMode}>
+          engine: {engineMode}
+        </span>
+      </h1>
       {demoMode && (
         <div class="banner" style="background:#1e3a5f; color:#93c5fd; padding:8px; margin-bottom:8px; border-radius:4px;">
           🎭 Demo mode — running outside Telegram with mock engines
@@ -229,6 +250,7 @@ export function App() {
           <button class="link" onClick={() => setResumedBanner(false)}>Dismiss</button>
         </div>
       )}
+      {engineError && <div class="banner warn">{engineError}</div>}
       {micError && <div class="banner warn">{micError}</div>}
       {downloadError && <div class="banner warn">{downloadError}</div>}
       {download && (
@@ -250,10 +272,3 @@ export function App() {
   );
 }
 
-/** Dev/test MT stub used until the Bergamot artifacts ship (see README). */
-class FakeMt implements MtEngine {
-  async loadPair(): Promise<void> {}
-  async translate(text: string, _from: Lang, to: Lang): Promise<string> {
-    return `[${to}] ${text}`;
-  }
-}

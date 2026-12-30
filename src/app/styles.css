@@ -27,3 +27,19 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 .storage { font-size: 13px; color: var(--hint); margin-top: 12px; }
 button.link { background: none; border: none; color: var(--accent); text-decoration: underline; font-size: 13px; }
 .screen { text-align: center; padding-top: 20vh; }
+
+/* Issue #2: active-engine badge (real WASM vs mock fallback). */
+.engine-badge {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #b7b7ae;
+  color: #6b6b66;
+  vertical-align: middle;
+}
+.engine-badge[data-engine='real'] {
+  border-color: #2e7d32;
+  color: #2e7d32;
+  background: #e8f5e9;
+}

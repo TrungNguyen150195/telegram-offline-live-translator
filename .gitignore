@@ -4,3 +4,10 @@ coverage/
 *.log
 .DS_Store
 .env
+
+# issue-2 real engines: model artifacts + WASM runtimes are never committed.
+# `npm run fetch:models` populates them locally (see docs/models.md).
+models-local/
+public/wasm/
+public/models/*.pack
+public/models/manifest.local.json

@@ -15,7 +15,7 @@
 import { AppError, ErrorCode, toAppError } from '../shared/errors';
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
-import { ensurePairModels, fetchPackManifest } from '../models/planner';
+import { ensurePairModels, fetchManifestWithLocalOverride } from '../models/planner';
 import type { DownloadProgress } from '../models/downloader';
 
 export interface ModelGateResult {
@@ -43,7 +43,7 @@ export async function ensureModelsForPair(
     await ensurePairModels(
       deps.store,
       pair,
-      fetchPackManifest,
+      (fetchFn) => fetchManifestWithLocalOverride(fetchFn),
       deps.fetchFn ?? fetch,
       deps.onProgress,
     );

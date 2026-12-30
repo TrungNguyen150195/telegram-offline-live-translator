@@ -167,3 +167,124 @@ Actions taken after the loop-3 PASS verdict:
 - Translation model required separately — candidates: Bergamot/Marian WASM (Firefox Translations models), Argos Translate, or pivot via English.
 - Constraints: no cloud AI APIs; models cached via Cache API/service worker; mic access inside Telegram WebView needs an early spike; end-to-end latency target to be set by BA (suggested <= 2-3 s).
 - Note: the repo currently contains only workflow scaffolding — this issue greenfields the app. Stack choice (bundler, framework) is part of Dev/BA design.
+
+---
+
+## Dev Implementation — real engine integration (branch `feat/issue-2-real-wasm-engines`, 2026-12-30)
+
+**Status:** implemented, all local gates green, draft PR opened (do-not-merge — coordinator handles review/merge).
+
+### What was implemented (the previously declared v1 boundary is closed)
+
+Real TinyASR (ASR) and Bergamot/Marian (MT) WASM engines are wired behind the existing
+`AsrEngine` / `MtEngine` interfaces. With model packs installed, the browser now produces
+real streaming partials and real translations; mocks remain the automatic fallback
+(demo mode + tests unchanged — all 72 pre-existing tests still pass).
+
+### Research (no guessed APIs)
+
+- **TinyASR**: fetched the real repo (`dkaraush/tinyasr` @ `c2e03f2642ab2e4b9e14c3919a85eede2f86d84`).
+  API taken from `include/tinyasr.h` + the official web demo (`web/index.html`):
+  single-thread WASM instance with `env.now` import; `tinyasr_load(model, vad)` (16 kHz
+  mono f32; VAD onnx required); `tinyasr_session_new(models, lang, clock, beam=1, 0, err)`;
+  `tinyasr_session_push/finish` returning JSON events (`partial{open,tail}`,
+  `commit{words}`, `replace`, `eou`); word fields `text/start/end/join`.
+  **Model mapping discovery:** TinyASR has no standalone de/en packs — German ships in
+  `fr-de.tzf.gz`, English is served by `en-ru-uk.tzf.gz` (exactly as the official demo maps
+  `en`), Vietnamese is `vi.tzf.gz`. Models are gzip-compressed on HF; inflated in-worker via
+  `DecompressionStream`. A real smoke test (node, actual WASM + real vi pack) loaded the
+  model, created a session and pushed audio successfully (version 10).
+- **MT**: `@browsermt/bergamot-translator@0.4.9` (npm) — the same WASM Firefox ships.
+  Low-level API copied faithfully from the package's own `worker/translator-worker.js`
+  (BlockingService + TranslationModel over aligned memories; default marian config).
+  Models: Mozilla translations model registry (`models.json`), Release builds:
+  de-en/en-de base-memory, en-vi base-memory, vi-en tiny (intgemm.alphas + lex s2t + spm
+  vocab; model sha256 verified against the registry's `uncompressedHash` at fetch time).
+  No vi model exists in the old bergamot registry; Mozilla's registry has en-vi/vi-en.
+
+### Design decisions
+
+1. **Pack format (one blob per pack id, invariants untouched):** new `BTPK` v1 container
+   (`src/models/packArchive.ts`): magic `BTPK` + version + u32 header-len + JSON header
+   (`files[{name,size}]`) + concatenated payload. Uncompressed (SHA-256 covers the real
+   bytes); upstream gzip is inflated by the engines. ASR pack = `model.tzf.gz` + `vad.onnx.gz`;
+   MT pack = `model.bin` + `lex.bin` + `vocab.spm`. Downloader/installer/store/planner
+   untouched — packs install/load exactly like before (checksum on install AND on load,
+   atomic install, cache-first planner).
+2. **Workers.** ASR: Vite module worker (`src/asr/tinyasr.worker.ts`) — pure WASM C-API
+   glue; main-thread engine `src/asr/real.ts` maps tinyasr events onto the existing
+   `AsrCallbacks` (partials keep one caption id, commit finalizes it and rotates the id;
+   segment ids come from the existing `nextSegmentId`). PCM is fed as transferred
+   Float32Array buffers; feeds are buffered main-side until the model is ready, so no
+   speech is lost during the ~seconds of model load. Model bytes come from
+   `ModelStore.load()` (checksum-verified) and are posted into the worker — no model URL
+   is used at runtime (AC-14). MT: classic worker (`public/bergamot/bergamot-worker.js`,
+   committed glue, same pattern as the existing public/worklets) because the emscripten
+   glue needs `importScripts`; the runtime binaries live in git-ignored `public/wasm/`.
+   `BergamotMtEngine` (`src/mt/real.ts`) does ONE pass per `translate()`; the existing
+   `PivotTranslator` handles de<->vi; `loadPair` loads every directional pack the pair needs.
+3. **Engine selection** (`src/engines/selection.ts` + `context.ts`): real engines iff not
+   demo mode AND all required packs load from cache AND the two WASM runtimes answer a
+   HEAD probe (memoized for the app session). Any doubt -> mock fallback + engine badge
+   (`engine: real|mock`, green when real) and, on runtime engine failures, a warn banner.
+   MT failures after hot pair-switch are caught in the pipeline (no unhandled rejections).
+4. **Dev-only real manifest:** `manifest.local.json` (git-ignored, written by the fetch
+   script) with real sha256 + relative URLs; `fetchManifestWithLocalOverride` prefers it,
+   falls back on 404 only (network failures still surface immediately -> AC-14 single-fetch
+   semantics preserved and regression-tested).
+5. **Committed manifest not touched:** the real packs are custom BTPK containers whose
+   canonical home would be the GitHub Release (`models-v1`); they are not published yet,
+ so per BA decision 4 the committed `manifest.json` keeps its Release URLs and placeholder
+   checksums. The real checksums to fill in at release time are printed by the script and
+   recorded in `models-local/CHECKSUMS.txt` (values below).
+
+### Files
+
+- New: `src/models/packArchive.ts`, `src/asr/tinyasr.ts`, `src/asr/tinyasr.worker.ts`,
+  `src/asr/real.ts`, `src/mt/real.ts`, `src/mt/mock.ts`, `src/engines/selection.ts`,
+  `src/engines/context.ts`, `public/bergamot/bergamot-worker.js`,
+  `scripts/fetch-models.mjs`, `docs/models.md`,
+  `tests/packArchive.test.ts`, `tests/real-asr.test.ts`, `tests/mt-real.test.ts`,
+  `tests/engine-selection.test.ts`, `tests/manifest-override.test.ts`
+- Modified: `src/app/App.tsx` (engine selection + badge + engine-error banner),
+  `src/app/modelGate.ts`, `src/models/planner.ts` (manifest override),
+  `src/asr/pipeline.ts` (MT failures no longer unhandled), `src/mt/translator.ts`
+  (stub `BergamotMtEngine` removed — real one lives in `mt/real.ts`),
+  `src/app/styles.css`, `package.json` (`fetch:models` script + `@browsermt/bergamot-translator`
+  dependency), `.gitignore` (models-local/, public/wasm/, public/models/*.pack,
+  manifest.local.json), `.eslintrc.cjs` (ignore generated asset dirs).
+
+### Real artifacts (downloaded + verified during this task)
+
+WASM runtimes: tinyasr + tinyasr-relaxed @ tinyasr commit `c2e03f2642ab2e4b9e14c3919a85eede2f86d84`
+(raw.githubusercontent), bergamot-translator-worker.{js,wasm} v0.4.9 from npm.
+
+TinyASR packs (HuggingFace `TelegramMessenger/TinyASR`, resolve URLs):
+- `https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fr-de.tzf.gz` (de)
+  (actual files used: `fr-de.tzf.gz`, `en-ru-uk.tzf.gz`, `vi.tzf.gz`, `silero_vad.onnx.gz`)
+
+Bergamot models (Mozilla registry `moz-fx-translations-data--303e-prod-translations-data`,
+Release builds): de-en/en-de/en-vi base-memory, vi-en tiny.
+
+Resulting pack containers (sha256 printed by the script; also in `models-local/CHECKSUMS.txt`):
+
+| pack | bytes | sha256 |
+|---|---|---|
+| tinyasr-de.pack | 34211552 | `522476003a7960d37e620ee74b49e40fd7fa99e19a3d88c8a8b13f9a868fae2b` |
+| tinyasr-en.pack | 35337894 | `b4b87f27f783a6d1737fa868c976f0b1f4471268ff0ed46eac793069ed5397e2` |
+| tinyasr-vi.pack | 38731027 | `3c7c6c761ca99ed3b0e9da92bef989f7e5153d4b8322b80a7d9d73f01ae54e0e` |
+| bergamot-de-en.pack | 37317782 | `750d1bfce43d0b9b3bebb4d421cc0406966896bf41c4026832ac7e3e18036892` |
+| bergamot-en-de.pack | 36719658 | `968043933b1086f59457227beb0e7c272b234115d1a36e6ae5e4dbd2064d33fe` |
+| bergamot-en-vi.pack | 36944797 | `9e5570e971f30dfa7c4fa7b65c7bf1c3e23a16aa782921cb661b57392a025253` |
+| bergamot-vi-en.pack | 21808611 | `958f19d19aee9823cd48271199acd34cc076296dd78ed0d5ddf6a9080e067c22` |
+
+(Full exact values: `models-local/CHECKSUMS.txt` / `models.local manifest` after running
+`npm run fetch:models`; the script prints them on every run.)
+
+### Gates (local, this branch)
+
+- `npm run lint` PASS · `npm run typecheck` PASS · `npm test` **110/110 PASS**
+  (72 pre-existing + 38 new) · `npm run build` PASS (tinyasr worker emitted as its own chunk).
+- Extra verification: real-WASM smoke test in node (TinyASR v10 loads the real vi pack
+  from the BTPK container and runs a session); pack containers verified to round-trip
+  through the TS unpacker with real sizes.

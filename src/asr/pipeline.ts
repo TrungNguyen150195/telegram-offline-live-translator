@@ -84,13 +84,22 @@ export class AsrPipeline {
     this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
 
     // Translation runs async; a switch mid-translation drops the result (AC-8).
-    const mt = await this.deps.getMtEngine(pair);
-    const { from, to } = parsePair(pair);
-    const result = await translateWithTimings(mt, text, from, to);
-    if (this.isStale(generation, pair)) return;
-    this.deps.latency.markSegmentFinalized(segmentId, result.passes);
-    this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
-    this.deps.latency.markTranslationRendered(segmentId);
+    try {
+      const mt = await this.deps.getMtEngine(pair);
+      const { from, to } = parsePair(pair);
+      const result = await translateWithTimings(mt, text, from, to);
+      if (this.isStale(generation, pair)) return;
+      this.deps.latency.markSegmentFinalized(segmentId, result.passes);
+      this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
+      this.deps.latency.markTranslationRendered(segmentId);
+    } catch (err) {
+      // MT failures (e.g. missing/failed model pack after a hot language
+      // switch) must not become unhandled rejections; the transcript keeps
+      // the finalized source text.
+      if (!this.isStale(generation, pair)) {
+        console.error('translation failed:', err);
+      }
+    }
   }
 
   async stop(): Promise<void> {

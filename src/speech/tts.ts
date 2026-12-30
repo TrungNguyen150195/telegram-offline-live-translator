@@ -11,6 +11,18 @@
  *   vi->vi-VN) with a best-match voice (exact locale, then language-prefix
  *   match). No matching voice -> default voice fallback + a ONE-TIME hint
  *   (AC-TTS-6); speech never crashes or blocks on missing voices.
+ * - Async voice loading (Chrome populates getVoices() asynchronously):
+ *   the voice is RE-PICKED on every speak, so a fallback decision made while
+ *   the voice list is empty is never latched — once voiceschanged fires (or
+ *   the list populates), subsequent speaks automatically use the matching
+ *   voice. The no-voice hint is deferred until the list has had a chance to
+ *   load (voiceschanged fired, list non-empty, or a grace period elapsed) so
+ *   it never fires spuriously.
+ * - LOCAL-VOICE PREFERENCE (zero-cloud, AC-TTS-5): Chrome also lists
+ *   server-backed "Google" network voices (localService === false). Those
+ *   are NEVER used — a network-only match for the target language is treated
+ *   as no match (fallback voice + hint) so speech stays fully offline. Among
+ *   eligible voices, localService === true is preferred.
  * - cancel() stops in-flight speech (stop/pause/switch/backgrounding).
  * - Toggle state persists under the dedicated 'speech.v1' localStorage key —
  *   a separate namespace from transcripts and model-cache keys (AC-TTS-1).
@@ -24,6 +36,13 @@ export interface SpeechVoiceLike {
   lang: string;
   name?: string;
   default?: boolean;
+  /**
+   * Chrome reports false for network (server-backed Google) voices and true
+   * for installed system voices. Network voices are excluded entirely — the
+   * product promise is zero-cloud speech (AC-TTS-5). Voices that do not
+   * report the flag (older engines/tests) are treated as local.
+   */
+  localService?: boolean;
 }
 
 export interface SpeechUtteranceLike {
@@ -40,6 +59,12 @@ export interface SpeechSynthesisLike {
   getVoices(): SpeechVoiceLike[];
   speak(utterance: SpeechUtteranceLike): void;
   cancel(): void;
+  /**
+   * Chrome-style async voice loading: getVoices() may return [] until the
+   * voiceschanged event fires. Optional so fakes can omit it.
+   */
+  addEventListener?(type: 'voiceschanged', listener: () => void): void;
+  removeEventListener?(type: 'voiceschanged', listener: () => void): void;
 }
 
 export interface SpeakerStorage {
@@ -65,6 +90,14 @@ export interface SpeakerOptions {
   onHint?: (message: string) => void;
   /** Injectable clock-free factory for utterances (tests capture these). */
   createUtterance?: (text: string, lang: string) => SpeechUtteranceLike;
+  /**
+   * How long to wait (ms) for the async voice list before treating an EMPTY
+   * list as "no voice installed" for hint purposes. Default 2000 ms — long
+   * past Chrome's voiceschanged in practice, short enough to stay useful.
+   */
+  graceMs?: number;
+  /** Injectable clock for the grace period (tests). */
+  now?: () => number;
 }
 
 export interface Speaker {
@@ -82,13 +115,28 @@ export interface Speaker {
 }
 
 const FALLBACK_HINT = (locale: string) =>
-  `No ${locale} speech voice is installed on this device — speaking with the default voice instead. Install the ${locale} system voice for natural speech.`;
+  `No ${locale} speech voice is installed on this device — speech uses the default voice. Install a ${locale} system voice for correct pronunciation: macOS: System Settings > Accessibility > Spoken Content > System voice > Manage Voices; Windows: Settings > Time & Language > Speech; Linux: your speech-dispatcher/TTS settings.`;
+
+/** Grace period before an EMPTY voice list counts as "no voice installed". */
+const DEFAULT_GRACE_MS = 2000;
 
 export function createSpeaker(options: SpeakerOptions = {}): Speaker {
   const synth = options.synth ?? (typeof globalThis !== 'undefined' ? getGlobalSynth() : null);
   const storage = options.storage ?? defaultStorage();
   const createUtterance =
     options.createUtterance ?? ((text: string, lang: string) => defaultUtterance(text, lang));
+  const now = options.now ?? Date.now;
+  const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
+
+  // Async voice loading: Chrome's getVoices() is empty until voiceschanged
+  // fires. Track load state so the no-voice hint never fires on an empty
+  // list that is merely still loading.
+  let voicesLoaded = false;
+  const onVoicesChanged = () => {
+    voicesLoaded = true;
+  };
+  synth?.addEventListener?.('voiceschanged', onVoicesChanged);
+  const createdAt = now();
 
   // Persisted toggle (AC-TTS-1); default OFF (speech is opt-in).
   let enabled = false;
@@ -103,14 +151,32 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
 
   function pickVoice(lang: Lang): SpeechVoiceLike | null {
     if (!synth) return null;
-    const locale = TARGET_LOCALES[lang];
-    const voices = synth.getVoices() ?? [];
+    const locale = TARGET_LOCALES[lang].toLowerCase();
     const base = lang.toLowerCase();
-    return (
-      voices.find((v) => v.lang?.toLowerCase() === locale.toLowerCase()) ??
-      voices.find((v) => v.lang?.toLowerCase().startsWith(base)) ??
-      null
-    );
+    const voices = synth.getVoices() ?? [];
+    if (voices.length > 0) voicesLoaded = true;
+    // Zero-cloud (AC-TTS-5): never use network voices (localService ===
+    // false, e.g. Chrome's server-backed "Google" voices). A network-only
+    // match for the target language counts as NO match; among eligible
+    // voices an explicitly local one is preferred.
+    const eligible = voices.filter((v) => v.lang && v.localService !== false);
+    const isLocal = (v: SpeechVoiceLike) => v.localService === true;
+    const exact = eligible.filter((v) => v.lang!.toLowerCase() === locale);
+    const prefix = eligible.filter((v) => v.lang!.toLowerCase().startsWith(base));
+    return exact.find(isLocal) ?? exact[0] ?? prefix.find(isLocal) ?? prefix[0] ?? null;
+  }
+
+  /**
+   * Whether the "no voice" hint is justified for this language: only when
+   * the voice list has actually had a chance to load (non-empty, or
+   * voiceschanged fired, or the grace period elapsed) — never on a list
+   * that is merely still loading (would fire spuriously in Chrome).
+   */
+  function shouldHint(): boolean {
+    if (!synth) return true; // API unsupported: hint immediately.
+    const voices = synth.getVoices() ?? [];
+    if (voices.length > 0) return true; // populated list, genuinely no eligible match
+    return voicesLoaded || now() - createdAt >= graceMs;
   }
 
   function hintOnce(lang: Lang): void {
@@ -148,7 +214,10 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
       }
 
       const voice = pickVoice(targetLang);
-      if (!voice) hintOnce(targetLang); // fallback voice + one-time hint (AC-TTS-6)
+      // Voice is re-picked on EVERY speak, so a fallback decision made while
+      // the list was still loading is never latched. Hint only when the list
+      // has genuinely loaded and has no eligible (local) voice (AC-TTS-6).
+      if (!voice && shouldHint()) hintOnce(targetLang);
 
       const utterance = createUtterance(text, TARGET_LOCALES[targetLang]);
       utterance.voice = voice;

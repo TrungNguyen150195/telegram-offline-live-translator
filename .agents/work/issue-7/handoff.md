@@ -40,3 +40,21 @@
 - **Regression invariants hold:** pipeline AC-8 semantics unchanged; hook ordering clean (TDZ fixed); all prior regression suites (pivot, initialPair, pair-switch, MT-timeout) present and green.
 - **Coordinator E2E (real Chrome, fake German mic, real engines):** toggle works; with TTS on + de→vi, every finalized translation spoken with Vietnamese text + `vi-VN` locale; toggle off → zero calls; state persists across reload.
 - **Non-blocking follow-ups:** (1) speech queue is unbounded — consider speak-only-latest policy; (2) Chrome async voice loading may cause one spurious no-voice hint per language per session (no `voiceschanged` listener); (3) hint state is per-session, decide if once-ever is wanted.
+
+## Dev Implementation — fix: async voice loading + local-voice preference (QA follow-up #2)
+
+### Root cause
+Chrome populates `speechSynthesis.getVoices()` asynchronously (0 voices at page load, full list after `voiceschanged`). The speaker's first `speak` saw an empty list, used the fallback (default, English-sounding) voice for the target language, and fired the no-voice hint spuriously. On the user's Mac a proper local Vietnamese voice ("Linh", vi-VN, localService=true) existed — it just had not loaded yet. Additionally, Chrome lists server-backed "Google" network voices which would silently violate the zero-cloud promise (AC-TTS-5).
+
+### Fix (`src/speech/tts.ts`)
+- Voice is re-picked on EVERY `speakFinalized` — a fallback decision made while the list was empty is never latched; once voices load, subsequent speaks use the matching voice automatically.
+- `voicesLoaded` state tracked via the injectable `voiceschanged` listener (`addEventListener` optional on `SpeechSynthesisLike`) or first non-empty `getVoices()`.
+- No-voice hint deferred: fires only when the list is populated with no eligible match, or `voiceschanged` fired, or a grace period (default 2000 ms, injectable `graceMs`/`now` for tests) elapsed on a still-empty list. One-time per language as before; never fires spuriously.
+- LOCAL-VOICE PREFERENCE (closes hidden AC-TTS-5 gap): `localService === false` voices (Chrome's server-backed Google voices) are EXCLUDED entirely — a network-only match counts as no match (fallback + hint); among eligible voices `localService === true` is preferred. Documented in code + here: TTS stays 100% offline.
+- Actionable hint copy: names the missing locale and points to macOS System Settings > Accessibility > Spoken Content > System voice > Manage Voices (plus Windows/Linux equivalents).
+
+### Tests (`tests/speech.test.ts`, 14 -> 19)
+New async/local describe block: (a) fallback before voices load without latching, correct vi voice after voiceschanged, no spurious hint; (b) hint fires exactly once only when the loaded list genuinely lacks a match (+ actionable copy assertions); (b2) empty list past grace period hints once, never re-hints; (d) local vi voice preferred over a Google network vi voice; (e) network-only vi voice treated as no match (fallback + hint, network voice never used). All 14 prior speech tests unchanged and green.
+
+### Verification
+- Gates local: lint ✅, typecheck ✅, test 158/158 ✅ (23 files), build ✅. CI intentionally not watched.

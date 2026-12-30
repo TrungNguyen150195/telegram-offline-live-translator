@@ -188,3 +188,120 @@ describe('Speaker (AC-TTS-6: no-voice fallback + one-time hint)', () => {
     expect(queued).toHaveLength(0);
   });
 });
+
+// Bug: Chrome populates getVoices() ASYNCHRONOUSLY (empty at page load,
+// 180 voices after voiceschanged). The first speaks therefore saw an empty
+// list, used the fallback voice for e.g. Vietnamese text, and fired the
+// no-voice hint spuriously. The voice must be re-picked on every speak and
+// the hint deferred until the list has actually loaded.
+describe('Speaker (async voice loading + local-voice preference, zero-cloud)', () => {
+  /** Fake synth whose voice list populates later, with voiceschanged support. */
+  function asyncFakeSynth() {
+    const queued: SpeechUtteranceLike[] = [];
+    let voices: SpeechVoiceLike[] = [];
+    const listeners = new Set<() => void>();
+    const synth: SpeechSynthesisLike = {
+      getVoices: () => voices,
+      speak: (u) => queued.push(u),
+      cancel: () => undefined,
+      addEventListener: (_type, listener) => listeners.add(listener),
+      removeEventListener: (_type, listener) => listeners.delete(listener),
+    };
+    return {
+      synth,
+      queued,
+      setVoices(next: SpeechVoiceLike[]) {
+        voices = next;
+        for (const l of listeners) l(); // Chrome fires voiceschanged
+      },
+    };
+  }
+
+  it('(a) speaks with the fallback before voices load, then uses the vi voice once it arrives (no latching)', () => {
+    const { synth, queued, setVoices } = asyncFakeSynth();
+    const hints: string[] = [];
+    const speaker = createSpeaker({
+      synth,
+      storage: memoryStorage(),
+      onHint: (m) => hints.push(m),
+      graceMs: 60_000, // voices arrive well within the grace period
+    });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('seg-1', 'Xin chao', 'vi');
+    expect(queued).toHaveLength(1);
+    expect(queued[0].voice).toBeNull(); // fallback — list still empty
+    expect(hints).toHaveLength(0); // deferred, NOT fired on the empty list
+
+    setVoices([VI_VOICE]);
+    speaker.speakFinalized('seg-2', 'Tam biet', 'vi');
+    expect(queued).toHaveLength(2);
+    expect(queued[1].voice?.lang).toBe('vi-VN'); // re-picked, fallback not latched
+    expect(hints).toHaveLength(0); // still no spurious hint
+  });
+
+  it('(b) fires the hint (once) only when the loaded list genuinely has no match', () => {
+    const { synth, queued, setVoices } = asyncFakeSynth();
+    const hints: string[] = [];
+    const speaker = createSpeaker({ synth, storage: memoryStorage(), onHint: (m) => hints.push(m) });
+    speaker.setEnabled(true);
+
+    setVoices([DE_VOICE]); // list loaded, no Vietnamese voice
+    speaker.speakFinalized('v1', 'Xin chao', 'vi');
+    speaker.speakFinalized('v2', 'Tam biet', 'vi');
+
+    expect(queued).toHaveLength(2);
+    expect(queued[0].voice).toBeNull();
+    expect(hints).toHaveLength(1); // exactly once
+    expect(hints[0]).toMatch(/vi-VN/);
+    expect(hints[0]).toMatch(/Manage Voices|Speech/); // actionable copy
+  });
+
+  it('(b2) empty list past the grace period still counts as "no voice" and hints once', () => {
+    const { synth, queued } = asyncFakeSynth();
+    const hints: string[] = [];
+    let t = 1000;
+    const speaker = createSpeaker({
+      synth,
+      storage: memoryStorage(),
+      onHint: (m) => hints.push(m),
+      graceMs: 2000,
+      now: () => t,
+    });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('v1', 'Xin chao', 'vi'); // t=1000, within grace
+    expect(hints).toHaveLength(0);
+    t = 5000;
+    speaker.speakFinalized('v2', 'Tam biet', 'vi'); // grace elapsed, list still empty
+    expect(queued).toHaveLength(2);
+    expect(hints).toHaveLength(1);
+    t = 9000;
+    speaker.speakFinalized('v3', 'Cam on', 'vi'); // never re-hints
+    expect(hints).toHaveLength(1);
+  });
+
+  it('(d) prefers the LOCAL voice when local + network voices for the language both exist', () => {
+    const googleVi: SpeechVoiceLike = { lang: 'vi-VN', name: 'Google Tiếng Việt', localService: false };
+    const localVi: SpeechVoiceLike = { lang: 'vi-VN', name: 'Linh', localService: true };
+    const { synth, queued } = fakeSynth([googleVi, localVi]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('s', 'Xin chao', 'vi');
+    expect(queued[0].voice?.name).toBe('Linh');
+  });
+
+  it('(e) a network-only voice for the language is treated as NO match (fallback + hint, never used)', () => {
+    const googleVi: SpeechVoiceLike = { lang: 'vi-VN', name: 'Google Tiếng Việt', localService: false };
+    const { synth, queued } = fakeSynth([googleVi]);
+    const hints: string[] = [];
+    const speaker = createSpeaker({ synth, storage: memoryStorage(), onHint: (m) => hints.push(m) });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('s', 'Xin chao', 'vi');
+    expect(queued[0].voice).toBeNull(); // network voice NOT used (AC-TTS-5)
+    expect(hints).toHaveLength(1); // treated as no match
+    expect(speaker.hasVoiceFor('vi')).toBe(false);
+  });
+});

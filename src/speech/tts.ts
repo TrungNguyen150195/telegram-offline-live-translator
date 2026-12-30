@@ -168,9 +168,20 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
     // voices an explicitly local one is preferred.
     const eligible = voices.filter((v) => v.lang && v.localService !== false);
     const isLocal = (v: SpeechVoiceLike) => v.localService === true;
+    // macOS lists enhanced/premium-quality voices (e.g. "Linh (Enhanced)")
+    // as separate entries next to the basic one; prefer them for better
+    // pronunciation (issue #7/#8 voice quality feedback). Matching is
+    // case-insensitive and also covers "Premium"/"Elite" style markers.
+    const isEnhanced = (v: SpeechVoiceLike) => /enhanced|premium|elite/i.test(v.name ?? '');
+    const bestOf = (candidates: SpeechVoiceLike[]): SpeechVoiceLike | null =>
+      candidates.find((v) => isLocal(v) && isEnhanced(v)) ??
+      candidates.find(isEnhanced) ??
+      candidates.find(isLocal) ??
+      candidates[0] ??
+      null;
     const exact = eligible.filter((v) => v.lang!.toLowerCase() === locale);
     const prefix = eligible.filter((v) => v.lang!.toLowerCase().startsWith(base));
-    return exact.find(isLocal) ?? exact[0] ?? prefix.find(isLocal) ?? prefix[0] ?? null;
+    return bestOf(exact) ?? bestOf(prefix);
   }
 
   /**

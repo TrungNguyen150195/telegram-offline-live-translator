@@ -317,3 +317,45 @@ describe('Speaker (async voice loading + local-voice preference, zero-cloud)', (
     expect(speaker.hasVoiceFor('vi')).toBe(false);
   });
 });
+
+// Voice quality (issue #7/#8 user feedback): macOS exposes enhanced/premium
+// voices as separate entries ("Linh" vs "Linh (Enhanced)") — prefer them so
+// the app automatically upgrades once the user installs one.
+describe('Speaker (enhanced/premium voice preference)', () => {
+  it('picks the Enhanced voice among two local vi voices', () => {
+    const basic: SpeechVoiceLike = { lang: 'vi-VN', name: 'Linh', localService: true };
+    const enhanced: SpeechVoiceLike = { lang: 'vi-VN', name: 'Linh (Enhanced)', localService: true };
+    const { synth, queued } = fakeSynth([basic, enhanced]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('s', 'Xin chao', 'vi');
+    expect(queued[0].voice?.name).toBe('Linh (Enhanced)');
+  });
+
+  it('single basic voice keeps the existing behavior', () => {
+    const { synth, queued } = fakeSynth([VI_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('s', 'Xin chao', 'vi');
+    expect(queued[0].voice?.name).toBe('Linh');
+  });
+
+  it('enhanced matching is case-insensitive (and covers Premium markers)', () => {
+    const basic: SpeechVoiceLike = { lang: 'de-DE', name: 'Anna', localService: true };
+    const enhanced: SpeechVoiceLike = { lang: 'de-DE', name: 'anna ENHANCED', localService: true };
+    const premium: SpeechVoiceLike = { lang: 'de-DE', name: 'Markus (Premium)', localService: true };
+    const { synth, queued } = fakeSynth([basic, enhanced]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+    speaker.speakFinalized('s1', 'Hallo', 'de');
+    expect(queued[0].voice?.name).toBe('anna ENHANCED');
+
+    const { synth: synth2, queued: queued2 } = fakeSynth([basic, premium]);
+    const speaker2 = createSpeaker({ synth: synth2, storage: memoryStorage() });
+    speaker2.setEnabled(true);
+    speaker2.speakFinalized('s2', 'Hallo', 'de');
+    expect(queued2[0].voice?.name).toBe('Markus (Premium)');
+  });
+});

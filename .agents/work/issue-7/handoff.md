@@ -58,3 +58,17 @@ New async/local describe block: (a) fallback before voices load without latching
 
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 158/158 ✅ (23 files), build ✅. CI intentionally not watched.
+
+## Dev Implementation — fix: prefer enhanced/premium local voices (voice-quality follow-up)
+
+User feedback: TTS pronunciation is correct (local Linh/vi-VN picked since the async-voice fix) but sounds robotic — the macOS BASIC Linh voice. macOS installs "Linh (Enhanced)" as a separate getVoices() entry once the user adds it via System Settings > Accessibility > Spoken Content > System voice > Manage Voices.
+
+### Fix (`src/speech/tts.ts` pickVoice)
+- Within each match tier (exact locale, then language prefix), the preference order is now: local + enhanced/premium name -> enhanced/premium name -> local -> any eligible. Heuristic: case-insensitive /enhanced|premium|elite/ on the voice name. Network voices (`localService === false`) remain excluded (zero-cloud, AC-TTS-5); the rest of the fallback chain is unchanged.
+- Once the user installs "Linh (Enhanced)", the app picks it automatically on the next speak — no setting, no reload (voices are re-picked on every speak).
+
+### Tests (175 -> 178; +3 in tests/speech.test.ts)
+(a) two local vi voices "Linh" + "Linh (Enhanced)" -> picks Enhanced; (b) single basic voice unchanged; (c) case-insensitive "ENHANCED" and "(Premium)" markers picked over the basic voice.
+
+### Verification
+- Gates local: lint ✅, typecheck ✅, test 178/178 ✅ (24 files), build ✅. CI intentionally not watched.

@@ -21,10 +21,12 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, LanguageSelector, OfflineBanner, StoragePanel } from './components';
+import { CaptionsView, LanguageSelector, OfflineBanner, SpeechToggle, StoragePanel } from './components';
 import { ensureModelsForPair } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
+import { parsePair } from '../shared/languages';
+import { createSpeaker } from '../speech/tts';
 
 type Screen =
   | { kind: 'loading' }
@@ -47,6 +49,12 @@ export function App() {
   const [engineMode, setEngineMode] = useState<EngineMode>('mock');
   const [engineError, setEngineError] = useState<string | null>(null);
   const [switchingPair, setSwitchingPair] = useState(false);
+
+  // Issue #7: speak finalized translations aloud (Web Speech API, offline).
+  const [speakOn, setSpeakOn] = useState<boolean | null>(null);
+  const [speechHint, setSpeechHint] = useState<string | null>(null);
+  const speaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
+  const effectiveSpeakOn = speakOn ?? speaker.enabled;
   const [mtError, setMtError] = useState<string | null>(null);
   const engineRef = useRef<EngineContext | null>(null);
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
@@ -92,6 +100,7 @@ export function App() {
     if (screen.kind !== 'ready') return;
     return registerBackgroundingHooks(webAppRef.current, {
       onBackground: () => {
+        speaker.cancel(); // AC-TTS-4/AC-16: no stale speech when hidden
         if (phase === 'recording') {
           void captureRef.current?.stop();
           captureRef.current = null;
@@ -172,6 +181,10 @@ export function App() {
         setPhase(s.phase);
       },
       onTranslationError: setMtError,
+      // Issue #7: speak each finalized translation once, in the target
+      // language of the pair (never partials — this only fires on TRANSLATED).
+      onTranslated: (segmentId, translatedText, translatedPair) =>
+        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to),
     });
     pipelineRef.current = pipeline;
     const capture = new MicCapture({
@@ -198,6 +211,7 @@ export function App() {
   }
 
   async function stopSession() {
+    speaker.cancel(); // AC-TTS-4: no stale speech after stop
     await captureRef.current?.stop(); // AC-4: OS mic released, worklet disconnected
     captureRef.current = null;
     await pipelineRef.current?.stop();
@@ -235,6 +249,7 @@ export function App() {
             });
           },
           applySwitch: async (nextPair) => {
+            speaker.reset(); // AC-TTS-4: cancel speech + fresh dedupe for the new pair
             setPair(nextPair);
             await pipelineRef.current?.switchPair(nextPair); // AC-8, no reload
           },
@@ -307,7 +322,24 @@ export function App() {
       {download && (
         <div class="banner">Downloading {download.id}: {Math.round(download.fraction * 100)}%</div>
       )}
-      <LanguageSelector pair={pair} enabled={!switchingPair} onSelect={(p) => void switchPair(p)} />
+      {speechHint && (
+        <div class="banner info" role="status">
+          {speechHint}{' '}
+          <button class="link" onClick={() => setSpeechHint(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      <div class="row">
+        <LanguageSelector pair={pair} enabled={!switchingPair} onSelect={(p) => void switchPair(p)} />
+        <SpeechToggle
+          on={effectiveSpeakOn}
+          onToggle={(next) => {
+            setSpeakOn(next);
+            speaker.setEnabled(next);
+          }}
+        />
+      </div>
       <CaptionsView captions={captions} />
       <div class="controls">
         {recording && <span class="record-dot" aria-label="recording" />}

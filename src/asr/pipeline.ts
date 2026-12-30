@@ -26,6 +26,12 @@ export interface PipelineDeps {
   /** MT timeout guard (ms); a hung MT engine degrades to a visible error. */
   mtTimeoutMs?: number;
   /**
+   * A finalized segment's translation landed (AC-TTS-2 hook: spoken exactly
+   * once by the TTS speaker). Never called for partials, and never for
+   * stale (post-switch) segments.
+   */
+  onTranslated?: (segmentId: string, translatedText: string, pair: LangPair) => void;
+  /**
    * Pair the pipeline starts in. MUST be the user's currently selected pair —
    * a pre-Start selection never goes through switchPair, so without this the
    * pipeline would silently default to 'de->en' (translations targeting the
@@ -127,6 +133,7 @@ export class AsrPipeline {
           this.deps.latency.markSegmentFinalized(segmentId, result.passes);
           this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
           this.deps.latency.markTranslationRendered(segmentId);
+          this.deps.onTranslated?.(segmentId, result.text, pair);
         })(),
         timeoutMs,
         `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,

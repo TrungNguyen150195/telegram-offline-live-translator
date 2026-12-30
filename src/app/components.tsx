@@ -77,3 +77,27 @@ export function StoragePanel({
     </p>
   );
 }
+
+/**
+ * "Speak translations" toggle (issue #7, AC-TTS-1). Accessible toggle button;
+ * state lives in the Speaker (persisted via localStorage, speech.v1).
+ */
+export function SpeechToggle({
+  on,
+  onToggle,
+}: {
+  on: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <button
+      class={on ? 'tts-toggle on' : 'tts-toggle'}
+      aria-pressed={on}
+      aria-label={on ? 'Speak translations: on' : 'Speak translations: off'}
+      title="Speak translations aloud (Web Speech API, offline)"
+      onClick={() => onToggle(!on)}
+    >
+      {on ? '🔊' : '🔇'} Speak translations
+    </button>
+  );
+}

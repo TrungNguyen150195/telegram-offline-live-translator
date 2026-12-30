@@ -1,0 +1,190 @@
+// Issue #7 — Speaker service (AC-TTS-1..6), headless with a fake
+// speechSynthesis. Covers: speak-once with text/locale/voice, OFF = silence,
+// dedupe by segment id, persistence, cancel paths, no-voice fallback + one-time hint.
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createSpeaker,
+  SPEECH_STORAGE_KEY,
+  TARGET_LOCALES,
+  type SpeechSynthesisLike,
+  type SpeechUtteranceLike,
+  type SpeechVoiceLike,
+} from '../src/speech/tts';
+
+function fakeSynth(voices: SpeechVoiceLike[] = []) {
+  const queued: SpeechUtteranceLike[] = [];
+  let cancelCalls = 0;
+  const synth: SpeechSynthesisLike = {
+    getVoices: () => voices,
+    speak: (u) => queued.push(u),
+    cancel: () => {
+      cancelCalls++;
+    },
+  };
+  return { synth, queued, cancelCalls: () => cancelCalls };
+}
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+  };
+}
+
+const DE_VOICE: SpeechVoiceLike = { lang: 'de-DE', name: 'Anna' };
+const VI_VOICE: SpeechVoiceLike = { lang: 'vi-VN', name: 'Linh' };
+
+describe('Speaker (AC-TTS-2: speak finalized translations once, correct locale)', () => {
+  it('speaks the translated text in the target locale with a matching voice', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('seg-1', 'Guten Morgen', 'de');
+
+    expect(queued).toHaveLength(1);
+    expect(queued[0].text).toBe('Guten Morgen');
+    expect(queued[0].lang).toBe('de-DE');
+    expect(queued[0].voice?.lang).toBe('de-DE');
+  });
+
+  it('maps every target language to its locale (vi -> vi-VN, en -> en-US)', () => {
+    const { synth, queued } = fakeSynth([VI_VOICE, DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('a', 'Chao', 'vi');
+    speaker.speakFinalized('b', 'Hello', 'en');
+
+    expect(queued.map((u) => u.lang)).toEqual([TARGET_LOCALES.vi, TARGET_LOCALES.en]);
+  });
+
+  it('speaks each segment exactly once; repeat TRANSLATED for the same id does not re-speak', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('seg-1', 'Hallo', 'de');
+    speaker.speakFinalized('seg-1', 'Hallo', 'de'); // duplicate dispatch
+    speaker.speakFinalized('seg-2', 'Welt', 'de');
+
+    expect(queued.map((u) => u.text)).toEqual(['Hallo', 'Welt']);
+  });
+
+  it('prefix-matches voices when the exact locale is absent (de-AT voice for de)', () => {
+    const { synth, queued } = fakeSynth([{ lang: 'de-AT', name: 'Viennese' }]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('s', 'Servus', 'de');
+
+    expect(queued[0].voice?.lang).toBe('de-AT');
+    expect(queued[0].lang).toBe('de-AT');
+  });
+});
+
+describe('Speaker (AC-TTS-3: OFF = no speech)', () => {
+  it('never speaks while disabled (default is off)', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+
+    expect(speaker.enabled).toBe(false);
+    speaker.speakFinalized('seg-1', 'Hallo', 'de');
+    expect(queued).toHaveLength(0);
+  });
+
+  it('stops speaking after being turned off, and cancels in-flight speech', () => {
+    const { synth, queued, cancelCalls } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+    speaker.setEnabled(false);
+
+    speaker.speakFinalized('seg-1', 'Hallo', 'de');
+    expect(queued).toHaveLength(0);
+    expect(cancelCalls()).toBe(1); // setEnabled(false) cancels in-flight speech
+  });
+});
+
+describe('Speaker (AC-TTS-1: persistence)', () => {
+  it('persists the toggle across "reloads" (new Speaker, same storage)', () => {
+    const storage = memoryStorage();
+    const first = createSpeaker({ synth: fakeSynth().synth, storage });
+    first.setEnabled(true);
+
+    const second = createSpeaker({ synth: fakeSynth().synth, storage });
+    expect(second.enabled).toBe(true);
+    expect(storage.getItem(SPEECH_STORAGE_KEY)).toBe('on');
+
+    second.setEnabled(false);
+    expect(createSpeaker({ synth: fakeSynth().synth, storage }).enabled).toBe(false);
+  });
+
+  it('uses the dedicated speech.v1 key (separate from transcripts/model keys)', () => {
+    const storage = memoryStorage();
+    const spy = vi.spyOn(storage, 'setItem');
+    createSpeaker({ synth: fakeSynth().synth, storage }).setEnabled(true);
+    expect(spy).toHaveBeenCalledWith(SPEECH_STORAGE_KEY, 'on');
+  });
+});
+
+describe('Speaker (AC-TTS-4: cancel paths)', () => {
+  it('cancel() calls speechSynthesis.cancel', () => {
+    const { synth, cancelCalls } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.cancel();
+    expect(cancelCalls()).toBe(1);
+  });
+
+  it('reset() cancels speech and clears the dedupe set (fresh session)', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+    speaker.speakFinalized('seg-1', 'Hallo', 'de');
+    speaker.reset();
+    speaker.speakFinalized('seg-1', 'Hallo', 'de'); // allowed again after reset
+    expect(queued).toHaveLength(2);
+  });
+
+  it('never crashes when speechSynthesis is missing', () => {
+    const hints: string[] = [];
+    const speaker = createSpeaker({ synth: null, storage: memoryStorage(), onHint: (m) => hints.push(m) });
+    speaker.setEnabled(true);
+    expect(() => speaker.speakFinalized('s', 'x', 'de')).not.toThrow();
+    expect(() => speaker.cancel()).not.toThrow();
+    expect(hints).toHaveLength(1);
+  });
+});
+
+describe('Speaker (AC-TTS-6: no-voice fallback + one-time hint)', () => {
+  it('falls back to the default voice and hints exactly once per language', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]); // no Vietnamese voice
+    const hints: string[] = [];
+    const speaker = createSpeaker({ synth, storage: memoryStorage(), onHint: (m) => hints.push(m) });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('v1', 'Xin chao', 'vi');
+    speaker.speakFinalized('v2', 'Tam biet', 'vi'); // still no re-hint
+
+    expect(queued).toHaveLength(2);
+    expect(queued[0].voice).toBeNull(); // default (fallback) voice
+    expect(queued[0].lang).toBe('vi-VN');
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toMatch(/vi-VN/);
+  });
+
+  it('hasVoiceFor reflects installed voices', () => {
+    const { synth } = fakeSynth([VI_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    expect(speaker.hasVoiceFor('vi')).toBe(true);
+    expect(speaker.hasVoiceFor('de')).toBe(false);
+  });
+
+  it('empty translated text is never spoken', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+    speaker.speakFinalized('s', '   ', 'de');
+    expect(queued).toHaveLength(0);
+  });
+});

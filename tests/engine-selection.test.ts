@@ -40,45 +40,64 @@ const probeTrue = async () => true;
 const probeFalse = async () => false;
 
 describe('selectEngineMode', () => {
-  it('demo mode always uses mocks and never probes runtimes', async () => {
-    let probed = false;
-    const result = await selectEngineMode(await storeWith([]), 'de->en', {
-      demoMode: true,
-      probeRuntime: async () => {
-        probed = true;
-        return true;
-      },
-    });
-    expect(result).toEqual({ mode: 'mock', missingPacks: [] });
-    expect(probed).toBe(false);
-  });
-
-  it('real mode when every required pack is installed and runtimes are present', async () => {
+  it('selects REAL in demo/plain-browser sessions too (capability-based, not mode-locked)', async () => {
     const store = await storeWith(deEnPacks());
-    expect(await selectEngineMode(store, 'de->en', { demoMode: false, probeRuntime: probeTrue })).toEqual({
+    expect(await selectEngineMode(store, 'de->en', { probeRuntime: probeTrue })).toEqual({
       mode: 'real',
       missingPacks: [],
     });
   });
 
-  it('falls back to mocks and reports the gap when a pack is missing', async () => {
+  it('falls back to mocks when packs are missing (first run, nothing installed)', async () => {
+    const result = await selectEngineMode(await storeWith([]), 'de->en', { probeRuntime: probeTrue });
+    expect(result.mode).toBe('mock');
+    expect(result.missingPacks).toEqual(['tinyasr-de', 'bergamot-de-en']);
+  });
+
+  it('falls back to mocks when a pack is missing (reports the gap)', async () => {
     const store = await storeWith([['tinyasr-de', bytesOf('tinyasr-de')]]);
-    const result = await selectEngineMode(store, 'de->en', { demoMode: false, probeRuntime: probeTrue });
+    const result = await selectEngineMode(store, 'de->en', { probeRuntime: probeTrue });
     expect(result.mode).toBe('mock');
     expect(result.missingPacks).toEqual(['bergamot-de-en']);
   });
 
   it('falls back to mocks when a cached pack is corrupt (checksum verified on load)', async () => {
     const store = await storeWith(deEnPacks(), 'tinyasr-de');
-    const result = await selectEngineMode(store, 'de->en', { demoMode: false, probeRuntime: probeTrue });
+    const result = await selectEngineMode(store, 'de->en', { probeRuntime: probeTrue });
     expect(result.mode).toBe('mock');
   });
 
   it('falls back to mocks when the WASM runtimes are absent (404 / unreachable)', async () => {
     const store = await storeWith(deEnPacks());
-    const result = await selectEngineMode(store, 'de->en', { demoMode: false, probeRuntime: probeFalse });
+    const result = await selectEngineMode(store, 'de->en', { probeRuntime: probeFalse });
     expect(result.mode).toBe('mock');
     expect(result.missingPacks).toEqual([]);
+  });
+
+  it('first-run flow: mock before install, REAL after ensureModels installs the packs', async () => {
+    // Before the first Start: nothing cached -> mock fallback.
+    const cache = new FakePackCache();
+    const pre = await selectEngineMode(new ModelStore(cache), 'de->en', { probeRuntime: probeTrue });
+    expect(pre.mode).toBe('mock');
+
+    // App.ensureModelsForPair installs the missing packs (manifest + network
+    // stubbed, same as the modelGate tests)...
+    const manifest = deEnPacks().map(([id, bytes]) => ({
+      id,
+      kind: id.startsWith('tinyasr') ? 'asr' : 'mt',
+      langs: ['de', 'en'],
+      url: `https://releases.test/${id}`,
+      sha256: sha256Hex(bytes),
+      bytes: bytes.byteLength,
+    })) as ModelPackDescriptor[];
+    for (const [id, bytes] of deEnPacks()) {
+      const dl = { download: async () => bytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
+      await new ModelStore(cache, dl).install(manifest.find((m) => m.id === id)!);
+    }
+
+    // ...and App re-selects on the next startSession: now real.
+    const after = await selectEngineMode(new ModelStore(cache), 'de->en', { probeRuntime: probeTrue });
+    expect(after).toEqual({ mode: 'real', missingPacks: [] });
   });
 });
 

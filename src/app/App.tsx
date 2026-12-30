@@ -141,11 +141,13 @@ export function App() {
     setMicError(null);
     setDownloadError(null);
     if (!(await ensureModels(pair))) return;
-    // Engine selection (issue #2): real TinyASR/Bergamot WASM engines when the
-    // packs are installed and the WASM runtimes are present; mocks otherwise
-    // (demo mode always stays on mocks). The active mode shows in the badge.
+    // Engine selection (issue #2): real TinyASR/Bergamot WASM engines whenever
+    // the packs are cached and the WASM runtimes are present — including demo
+    // mode (a plain browser is exactly how real engines get verified). Mocks
+    // are the fallback when packs/runtimes are missing. The active mode shows
+    // in the badge.
     const engineStore = new ModelStore(new CacheStoragePackCache());
-    const selection = await selectEngineMode(engineStore, pair, { demoMode, probeRuntime: httpRuntimeProbe() });
+    const selection = await selectEngineMode(engineStore, pair, { probeRuntime: httpRuntimeProbe() });
     const mode: EngineMode = selection.mode;
     setEngineMode(mode);
     setEngineError(null);

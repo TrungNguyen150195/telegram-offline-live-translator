@@ -303,3 +303,7 @@ Resulting pack containers (sha256 printed by the script; also in `models-local/C
 2. PR #6 marked ready for review (isDraft = false).
 3. Board fallback: issue #2 keeps `ready-for-review` label.
 4. Awaiting human final merge approval. Post-merge reminders: browser verification steps (npm install → npm run fetch:models → npm run dev), device checklist (AC-3/4/6/11/12/16 + AC-14 network-log audit), manifest sha256 fill-in when Release artifacts ship, and the 5 non-blocking follow-ups above.
+
+### Bugfix follow-up (user browser verification, same branch)
+
+**Bug:** badge stayed `engine: mock` forever in a plain browser. Root cause: `selectEngineMode` hard-forced mocks in demo mode, but demo mode (no Telegram initData) is exactly the verification path. **Fix:** `selectEngineMode` is now purely capability-based (all required packs load checksum-verified from cache AND runtime probe passes => real; otherwise mock fallback) — the `demoMode` parameter was removed from the signature, the call site in `App.tsx` updated, doc comments corrected. Tests updated: demo/plain-browser session with cached packs selects REAL; first-run flow covered (mock before install -> REAL after `ensureModels` installs, matching App's per-start re-selection). Gates: lint/typecheck/build PASS, 111/111 tests.

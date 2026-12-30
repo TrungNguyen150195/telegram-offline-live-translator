@@ -1,7 +1,8 @@
 /**
- * Engine selection (issue #2): real WASM engines when the model packs are
- * installed/cached and the WASM runtimes are present, mock engines otherwise
- * (demo mode always stays on mocks so the app stays explorable everywhere).
+ * Engine selection (issue #2): real WASM engines whenever the model packs are
+ * cached/installed and the WASM runtimes are present — including demo mode
+ * (a plain browser without Telegram initData), which is exactly how real
+ * engines get verified. Mocks are the fallback, not a mode lock.
  *
  * Selection is deliberately conservative: ANY doubt (pack missing or corrupt,
  * runtime asset missing or unreachable) falls back to the mock engines, and
@@ -61,17 +62,19 @@ export interface SelectionResult {
 }
 
 /**
- * Engine selection for a pair. `demoMode` always selects mocks. A pack that
- * fails to load (corrupt cache entry — store.load evicts it and throws) is
- * treated as missing -> mock mode, session still starts.
+ * Engine selection for a pair: purely capability-based. Real WASM engines are
+ * selected iff every required pack loads from the (checksum-verified) cache
+ * AND the runtime probe passes — regardless of demo mode. A plain browser (no
+ * initData, "demo mode") is exactly how real engines get verified, so demo
+ * mode must NOT force mocks; mocks remain the fallback whenever packs are
+ * missing/corrupt or the runtimes are absent (the session still starts and
+ * the UI badge shows which mode is active).
  */
 export async function selectEngineMode(
   store: ModelStore,
   pair: LangPair,
-  opts: { demoMode: boolean; probeRuntime: RuntimeProbe },
+  opts: { probeRuntime: RuntimeProbe },
 ): Promise<SelectionResult> {
-  if (opts.demoMode) return { mode: 'mock', missingPacks: [] };
-
   const missingPacks: string[] = [];
   for (const id of requiredPackIds(pair)) {
     try {

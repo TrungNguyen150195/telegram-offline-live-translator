@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #2 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/2)
 - **Branch:** `feat/issue-2-live-voice-translation-mini-app`
-- **Current Stage:** QA (loop 3 delivered — draft PR open, awaiting QA dispatch)
+- **Current Stage:** CLOSEOUT — QA loop 3 PASS; PR #5 marked ready for review; awaiting human merge approval (device checklist post-merge)
 - **QA Retry Count:** 2 / 2 (exceeded with human authorization; a QA FAIL on loop 3 escalates to the human immediately)
 
 ## BA Specification
@@ -148,6 +148,16 @@
 - **Local gates (head `fd8117a`):** `npm run lint` PASS · `npm run typecheck` PASS · `npm test` PASS (72/72) · `npm run build` PASS (shell 36.4 kB / 13.9 kB gzip).
 - **GitHub PR:** PR #4 was **merged prematurely at `02dd2e5`** (pre-loop-2-rework state; it fast-forwarded main and auto-closed issue #2) and cannot carry the rework commits. Per the coordinator handoff, loop-2/loop-3 work (`734ad35`, `2f8dfba`, `254555b`, `fd8117a`) rides on a **new draft PR** titled `[#2] …`, body referencing **`Re #2`** (not `Closes #2`, so #2 stays open for loop-3 verification), declaring `a50e3a3` + `02dd2e5` in scope and the amended AC-2 wording. **Correction (Dev, loop-3 close-out):** the rework PR is **#5** — https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/5 (DRAFT, opened by the coordinator from the Dev-prepared body; title starts with `[#2]`, references `Re #2`, declares the Pages commits + amended AC-2). Issue #2 has been reopened and remains open for QA loop 3.
 - **Note for QA (loop 3):** verify AC-14 via `tests/modelGate.test.ts` + `tests/offlineBanner.test.tsx`; demo-mode reachability via `tests/app.boot.test.tsx` and manually on any static host (plain browser now reaches the demo banner, no Unsupported screen). Manifest sha256 placeholders (`000…0`) remain the declared v1 boundary until real Release artifacts ship.
+
+## Coordinator close-out (QA loop 3 = PASS)
+
+Actions taken after the loop-3 PASS verdict:
+1. **Issue #2 reopened** on GitHub (was still closed from the premature #4 merge; no reopen event existed — QA Defect 6). State now OPEN.
+2. **PR #5 body fixed** — backticked `Closes #2` literal replaced with "a closing keyword" (QA Defect 5) so the issue cannot be re-closed at merge time.
+3. **PR #5 marked ready for review** (`isDraft = false`). CI runs were pending at flip time; loop-3 gates already verified green in a clean worktree at `6bca26c` by QA.
+4. **Structured QA PASS summary posted** on issue #2 (gates table, key fixes, device-level remainders).
+5. Board fallback: `ready-for-review` label present on issue #2; no status/* labels configured on the repo.
+6. **Awaiting human final merge approval** for PR #5. Post-merge reminders: device checklist (AC-3/4/6/11/12/16 + AC-14 network-log audit) and manifest sha256 fill-in when Release artifacts ship.
 
 ## Context from Intake
 - Product form: **Telegram Mini App** (Telegram Web App SDK, initData auth).

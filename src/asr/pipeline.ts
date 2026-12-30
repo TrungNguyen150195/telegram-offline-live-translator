@@ -25,6 +25,13 @@ export interface PipelineDeps {
   onTranslationError?: (message: string) => void;
   /** MT timeout guard (ms); a hung MT engine degrades to a visible error. */
   mtTimeoutMs?: number;
+  /**
+   * Pair the pipeline starts in. MUST be the user's currently selected pair —
+   * a pre-Start selection never goes through switchPair, so without this the
+   * pipeline would silently default to 'de->en' (translations targeting the
+   * wrong language). Defaults to 'de->en' for backwards compatibility.
+   */
+  initialPair?: LangPair;
 }
 
 /** Generous MT timeout: a hung promise cannot be caught, only raced. */
@@ -39,16 +46,20 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
 }
 
 export class AsrPipeline {
-  private state: SessionState = {
-    pair: 'de->en',
-    phase: 'idle',
-    captions: [],
-    generation: 0,
-  };
+  private state: SessionState;
   private engine: AsrEngine | null = null;
   private stopped = true;
 
-  constructor(private readonly deps: PipelineDeps) {}
+  constructor(private readonly deps: PipelineDeps) {
+    // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
+    // default for compatibility with existing constructions/tests.
+    this.state = {
+      pair: deps.initialPair ?? 'de->en',
+      phase: 'idle',
+      captions: [],
+      generation: 0,
+    };
+  }
 
   getState(): SessionState {
     return this.state;

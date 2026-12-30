@@ -163,6 +163,7 @@ export function App() {
     });
     engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
+      initialPair: pair, // honor a pre-Start pair selection (AC-8 start state)
       getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
       getMtEngine: (p) => engineCtx.getMt(p),
       latency,
@@ -284,7 +285,7 @@ export function App() {
       </h1>
       {demoMode && (
         <div class="banner" style="background:#1e3a5f; color:#93c5fd; padding:8px; margin-bottom:8px; border-radius:4px;">
-          🎭 Demo mode — running outside Telegram with mock engines
+          🎭 Demo mode — running outside Telegram (engine mode shown below)
         </div>
       )}
       {offline && <OfflineBanner onDismiss={() => setOffline(false)} />}

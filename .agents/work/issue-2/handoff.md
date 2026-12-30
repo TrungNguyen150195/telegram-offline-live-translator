@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #2 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/2)
 - **Branch:** `feat/issue-2-live-voice-translation-mini-app`
-- **Current Stage:** CLOSEOUT — QA loop 3 PASS; PR #5 marked ready for review; awaiting human merge approval (device checklist post-merge)
+- **Current Stage:** DONE — PR #5 merged to main (merge commit `cf5a1b7`, 2026-12-30T22:23Z, human-approved). Issue #2 left open for device-level verification checklist.
 - **QA Retry Count:** 2 / 2 (exceeded with human authorization; a QA FAIL on loop 3 escalates to the human immediately)
 
 ## BA Specification

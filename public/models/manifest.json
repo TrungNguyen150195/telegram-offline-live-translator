@@ -1,0 +1,18 @@
+[
+  {
+    "id": "tinyasr-de",
+    "kind": "asr",
+    "langs": ["de"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tinyasr-de.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 33000000
+  },
+  {
+    "id": "bergamot-en-de",
+    "kind": "mt",
+    "langs": ["en", "de"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-en-de.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 45000000
+  }
+]

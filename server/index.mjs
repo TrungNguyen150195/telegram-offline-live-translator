@@ -6,12 +6,16 @@
  *   start without it and never hardcodes it.
  * - Serves the built Mini App from ./dist.
  *
- * Usage: TELEGRAM_BOT_TOKEN=123:ABC npm run server
+ * Usage: npm run server   (secrets come from .env or shell env)
  */
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { validateInitData } from '../src/server/validateInitData.ts';
+
+// Optional .env support: shell env vars win, .env fills the rest.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 const PORT = Number(process.env.PORT ?? 8787);
 const DIST = new URL('../dist', import.meta.url).pathname;

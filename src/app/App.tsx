@@ -47,12 +47,15 @@ export function App() {
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [storageBytes, setStorageBytes] = useState(0);
   const [resumedBanner, setResumedBanner] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
 
   const latency = useMemo(() => new LatencyRecorder(), []);
   const captureRef = useRef<{ stop(): Promise<void>; stream: MediaStream } | null>(null);
   const pipelineRef = useRef<AsrPipeline | null>(null);
 
   // Boot: Telegram init, feature detection, initData validation (AC-1, AC-2, AC-13).
+  // Demo mode: when running outside Telegram (no initData), skip server auth
+  // and go straight to 'ready' so the UI can be explored on any static host.
   useEffect(() => {
     void (async () => {
       const { initData } = initTelegramApp();
@@ -61,10 +64,14 @@ export function App() {
         setScreen({ kind: 'unsupported', missing: report.missing });
         return;
       }
-      const auth = await authenticateSession(initData);
-      if (auth.state === 'invalid') {
-        setScreen({ kind: 'session-invalid', reason: auth.reason });
-        return;
+      if (initData) {
+        const auth = await authenticateSession(initData);
+        if (auth.state === 'invalid') {
+          setScreen({ kind: 'session-invalid', reason: auth.reason });
+          return;
+        }
+      } else {
+        setDemoMode(true);
       }
       setScreen({ kind: 'ready' });
     })();
@@ -224,6 +231,11 @@ export function App() {
   return (
     <div>
       <h1>Live Translator</h1>
+      {demoMode && (
+        <div class="banner" style="background:#1e3a5f; color:#93c5fd; padding:8px; margin-bottom:8px; border-radius:4px;">
+          🎭 Demo mode — running outside Telegram with mock engines
+        </div>
+      )}
       {offline && (
         <div class="banner offline">
           Offline — running with cached models. Captions keep working; no cloud calls.

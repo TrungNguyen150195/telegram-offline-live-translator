@@ -1,0 +1,107 @@
+/**
+ * Model readiness planner (AC-14 fix).
+ *
+ * The cache is ALWAYS consulted before any network access: if every pack
+ * required for the pair is already installed, no manifest fetch happens and
+ * the session starts from cache with zero network calls. Only missing packs
+ * trigger a manifest fetch; a network failure while offline then surfaces as
+ * a non-blocking offline state instead of blocking the session.
+ */
+import type { LangPair, ModelPackDescriptor } from '../shared/types';
+import { isDirectPair, parsePair } from '../shared/languages';
+import { AppError, ErrorCode } from '../shared/errors';
+import type { ModelStore } from './store';
+import type { DownloadProgress } from './downloader';
+
+/**
+ * Pack ids required for a pair, derivable without the manifest so the cache
+ * can be checked offline (naming convention used by the release manifest).
+ */
+export function requiredPackIds(pair: LangPair): string[] {
+  const { from, to } = parsePair(pair);
+  const ids = [`tinyasr-${from}`];
+  if (isDirectPair(pair)) {
+    ids.push(`bergamot-${from}-${to}`);
+  } else {
+    ids.push(`bergamot-${from}-en`, `bergamot-en-${to}`);
+  }
+  return ids;
+}
+
+export interface ManifestFetcher {
+  (fetchFn: typeof fetch): Promise<ModelPackDescriptor[]>;
+}
+
+/**
+ * Fetch the release manifest, mapping transport failures to the typed
+ * retryable errors (NETWORK_OFFLINE for fetch rejections, DOWNLOAD_FAILED
+ * for HTTP errors) so the UI can react per AC-9/AC-14/AC-15.
+ */
+export async function fetchPackManifest(
+  fetchFn: typeof fetch,
+  url = '/models/manifest.json',
+): Promise<ModelPackDescriptor[]> {
+  let res: Response;
+  try {
+    res = await fetchFn(url);
+  } catch (err) {
+    throw new AppError(ErrorCode.NetworkOffline, `Cannot reach ${url}`, true, err);
+  }
+  if (!res.ok) {
+    throw new AppError(ErrorCode.DownloadFailed, `Manifest fetch failed: HTTP ${res.status}`, true);
+  }
+  return (await res.json()) as ModelPackDescriptor[];
+}
+
+export interface PlanResult {
+  /** True when running with cached packs and no network (non-blocking). */
+  offline: boolean;
+  /** Packs that were found in cache (no download needed). */
+  cached: string[];
+  /** Packs downloaded during this call. */
+  installed: string[];
+}
+
+/**
+ * Ensure all packs for `pair` are available, cache-first (AC-14).
+ * - Everything cached: returns immediately, never touches the network.
+ * - Some missing: fetches the manifest and installs them (progress per pack).
+ * - Missing + network failure: throws AppError(NetworkOffline) so the caller
+ *   shows the non-blocking offline banner; cached packs remain usable.
+ * - Other failures (checksum, HTTP, quota) propagate as actionable errors.
+ */
+export async function ensurePairModels(
+  store: ModelStore,
+  pair: LangPair,
+  manifestFetcher: ManifestFetcher,
+  fetchFn: typeof fetch = fetch,
+  onProgress?: (packId: string, p: DownloadProgress) => void,
+): Promise<PlanResult> {
+  const ids = requiredPackIds(pair);
+  const cached: string[] = [];
+  const missing: string[] = [];
+  for (const id of ids) {
+    const data = await store.load(id);
+    if (data) cached.push(id);
+    else missing.push(id);
+  }
+  if (missing.length === 0) return { offline: false, cached, installed: [] };
+
+  const manifest = await manifestFetcher(fetchFn);
+  const byId = new Map(manifest.map((p) => [p.id, p]));
+  const installed: string[] = [];
+  for (const id of missing) {
+    const pack = byId.get(id);
+    if (!pack) {
+      throw new AppError(
+        ErrorCode.DownloadFailed,
+        `Pack ${id} is missing from the release manifest`,
+        true,
+      );
+    }
+    await store.install(pack, onProgress ? (p) => onProgress(id, p) : undefined);
+    installed.push(id);
+  }
+  return { offline: false, cached, installed };
+}
+

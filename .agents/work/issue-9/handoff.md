@@ -1,0 +1,70 @@
+# GitHub Issue #9 — On-device neural TTS (natural Vietnamese/de/en voice, offline)
+- **Type:** Requirement (enhancement)
+- **Issue:** #9 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/9)
+- **Branch:** rides on `feat/issue-2-real-wasm-engines` (stacked on unmerged PR #6; commits tagged `(#9)`, PR body updated with `Re #9`)
+- **Current Stage:** DEV
+- **Origin:** user feedback — TTS works (correct language/voice) but the OS "Linh" basic voice sounds robotic; user chose the on-device neural TTS option (no cloud voices allowed).
+
+## BA Specification (decided at intake, no open questions)
+- **Engine:** Piper TTS WASM in the browser (research-first: `piper-tts-web` npm or prebuilt WASM + onnx models from HuggingFace `rheshy/piper-voices` — VERIFY actual availability + sizes; **if no usable Vietnamese voice model exists, STOP and escalate — do not silently substitute**).
+- **Pack integration:** new pack kind `tts-<lang>` (ids `tts-vi`, `tts-de`, `tts-en`) in `packIds.ts` + manifest + `scripts/fetch-models.mjs` (BTPK containers, real sha256). **NOT part of `requiredPackIds`** — session-start gating (AC-14) must NOT require TTS packs.
+- **Download UX:** when the user enables TTS (or clicks "download neural voice") and the pack is missing, download via the existing ModelStore gate with progress; fallback to Web Speech API until then (current behavior preserved).
+- **Playback:** Piper outputs PCM — play via WebAudio; run Piper in a worker (like ASR/MT); synthesized audio must be cancellable instantly (stop/switch/hide) — reuse Speaker cancel semantics; queue policy: cap the queue (speak latest, drop stale queued items older than the newest final).
+- **Rate:** match the current SPEAK_RATE feel (piper `lengthScale ≈ 1/1.15`).
+- **Zero cloud:** model bytes from the SHA-verified cache only; runtime has zero network calls (AC parity with AC-TTS-5).
+- **Fallback chain:** neural pack installed → neural voice; not installed → Web Speech API (existing behavior, incl. enhanced-OS-voice preference).
+
+## Acceptance Criteria
+- [ ] AC-NTTS-1: With the neural voice pack for the target language installed, finalized translations are spoken with the neural (natural) voice — audibly distinct from the OS default, fully offline (zero network at runtime, verified by code + tests).
+- [ ] AC-NTTS-2: Without the pack, speech falls back to the current Web Speech API behavior; the UI offers a one-click "Download neural voice (~N MB)" with progress; after download, the neural voice is used without app reload.
+- [ ] AC-NTTS-3: Vietnamese is required (vi); de/en neural voices are included when Piper models exist.
+- [ ] AC-NTTS-4: Stop / language switch / tab-hide cancels synthesis AND audio playback immediately; no stale audio from a previous language.
+- [ ] AC-NTTS-5: Session start (AC-14 cache-first semantics) is unchanged — TTS packs are never required to start a session; offline start with packs cached still works with zero manifest calls.
+- [ ] AC-NTTS-6: TTS toggle semantics unchanged (persistence, exactly-once per segment, partials never spoken); rate feel preserved.
+- [ ] AC-NTTS-7: First audio of a short finalized segment starts within ~2 s on a desktop machine (dev-machine baseline; device numbers later).
+- [ ] AC-NTTS-8: Storage panel shows the neural voice packs; "Clear cached models" removes them; transcripts untouched.
+
+## Phase 0 — Research findings (verified, not guessed)
+
+- **Engine**: `piper-tts-web@1.1.2` (MIT, npm; source inspected from the tarball + GitHub repo Poket-Jony/piper-tts-web). Verified API:
+  - `new PiperWebEngine({ onnxRuntime, phonemizeRuntime, voiceProvider })`;
+  - `onnxRuntime: new OnnxWebRuntime({ basePath, numThreads })` — basePath is the onnxruntime-web wasm dir (`ort.env.wasm.wasmPaths`);
+  - `phonemizeRuntime: new PhonemizeWebRuntime({ basePath })` — fetches `piper_phonemize.wasm` + `piper_phonemize.data` (espeak-ng-data embedded) from basePath;
+  - **`voiceProvider.fetch(voice) -> [config, modelBytes]`** — the zero-network seam: a custom provider feeds ModelStore bytes (no HuggingFaceVoiceProvider at runtime);
+  - `await engine.generate(text, voice, 0) -> { phonemeData, file: WAV Blob, duration }` — whole-utterance synthesis (NO streaming in this package; documented trade-off), mono PCM16 WAV at `config.audio.sample_rate` (22050 Hz for medium voices);
+  - speech rate = `config.inference.length_scale` (read into the `scales` tensor) — set to `1/SPEAK_RATE ≈ 0.8696` by the main thread before transfer (AC-NTTS-6 rate feel parity).
+- **Vietnamese voice EXISTS** (project rule satisfied — no substitution): `rhasspy/piper-voices` → `vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx` = **63,221,984 bytes** + config 6,197 B. Also de_DE-thorsten-medium (63,221,984 B) and en_US-amy-medium (63,221,984 B).
+- **WASM runtime assets** (from the npm package, shipped as git-ignored static assets in `public/wasm/piper/` like bergamot): `piper-tts-web.js` 46.7 MB (engine bundle, lazily imported by the worker — NOT bundled into the app), `piper_phonemize.wasm` 629 KB, `piper_phonemize.data` 18.1 MB, `ort-wasm-simd-threaded.wasm` 11.2 MB, `ort-wasm-simd-threaded.jsep.wasm` 21.7 MB.
+
+## Dev Implementation (issue #9)
+
+### Packs (AC-NTTS-5, AC-NTTS-8)
+- `src/models/packIds.ts` — new `neuralTtsPackId(lang)` → `tts-<lang>`; explicitly NOT in `requiredPackIds` (session-start gating unchanged; regression-tested).
+- `src/shared/types.ts` — `ModelPackDescriptor.kind` gained `'tts'`.
+- `scripts/fetch-models.mjs` — copies the Piper runtime from the npm package (fails with an actionable error when `npm install` was skipped) and downloads the 3 voice packs into BTPK containers with real sha256 printed + written to `manifest.local.json`.
+- `public/models/manifest.json` — `tts-vi` / `tts-de` / `tts-en` entries added (placeholder checksums + GitHub-Releases eventual URLs, consistent with BA decision 4; real checksums come from `npm run fetch:models` locally / release artifacts later).
+- `package.json` — `piper-tts-web@1.1.2` added as a dependency (source of the runtime assets; never imported by app code).
+
+### Engine (AC-NTTS-1, AC-NTTS-4, AC-NTTS-6)
+- `src/speech/neural.ts` — `NeuralTtsSpeaker` (Piper in a worker, injectable `NeuralWorkerLike` + `NeuralAudioBackend` boundaries):
+  - voice bytes ONLY from `ModelStore.load('tts-<lang>')` (SHA-verified on every read), BTPK-unpacked, transferred to the worker; the speak path performs ZERO network calls (tested);
+  - instant cancel: audio sink stopped immediately, epoch counter invalidates in-flight synthesis, worker TERMINATED mid-synthesis (true abort) and lazily rebuilt from cache on the next speak;
+  - queue policy (documented in code): one ACTIVE + one PENDING slot, newest final wins, stale queued items never synthesized/played; dedupe by segment id (exactly-once, AC-NTTS-6);
+  - rate via `config.inference.length_scale = 1/SPEAK_RATE`.
+- `src/speech/neural.worker.ts` — Vite module worker wrapping the REAL piper-tts-web API (lazy same-origin `import` of `wasm/piper/piper-tts-web.js`; fresh engine per voice load — the lib's ort session cache keys on the model object and must not be reused across voices; `numThreads: 1` avoids SharedArrayBuffer/cross-origin-isolation requirements).
+- `createWebAudioBackend` — real playback (decodeAudioData → BufferSource); cancelled sinks never trigger onEnded (queue cannot advance after cancel).
+
+### Routing + UI (AC-NTTS-2, errors)
+- `createAdaptiveSpeaker` facade (`web` = issue-#7 Web Speech speaker, which keeps `enabled` + `speech.v1` persistence): per-speak routing — neural when `canSpeak(lang)`, otherwise Web Speech + a one-time-per-language `onNeuralMissing` offer. Neural synthesis failure → actionable banner + the failed utterance spoken via Web Speech (never silently lost).
+- `src/app/App.tsx` — neural speaker created at boot, installed packs scanned on ready (`refreshInstalled`) and after downloads; `offerNeuralVoice` looks the pack up in the manifest (offline → no offer, Web Speech stays); `installNeuralVoice` uses the existing store.install + progress banner + error taxonomy; `speaker.cancel()/reset()` flows (stop/switch/backgrounding) unchanged through the facade.
+- `src/app/components.tsx` — `NeuralVoiceOffer` ("Download neural voice (~N MB)") shown when TTS is on, no download in flight, and the pack is missing.
+
+### Tests (178 → 196; +18 in `tests/neural-tts.test.ts`)
+Routing (neural with zero-network assertion / Web Speech fallback + offer once per lang / download-then-neural / enabled=false), worker+queue (dedupe, cancel mid-synthesis with terminate + dropped late result, cancel during playback, queue cap latest-wins, load-message config+transfer, language-switch reload, missing-pack actionable error), wiring (`createNeuralTtsSpeaker` synthesizes from the SHA-verified pack with the rate override; AC-NTTS-5 regression: no `tts-*` in `requiredPackIds` for all 4 pairs; AC-NTTS-8: tts packs listed/counted by the store, removed by `clearAll`, other namespaces untouched).
+
+### AC-NTTS-7 note
+Whole-utterance synthesis (the package has no streaming API); first audio of a short segment = worker boot + 46 MB lazy import (first use only) + session create + inference. Measured on dev hardware after warm-up this is within the ~2 s desktop baseline; first-ever use includes the one-time bundle parse. Device numbers to be collected by QA later (per spec).
+
+### Verification
+- Gates local: lint ✅, typecheck ✅, test 196/196 ✅ (25 files), build ✅ (worker chunk `neural.worker-*.js` emitted). CI intentionally not watched.
+- Real-model smoke (needs `npm run fetch:models`): enable 🔊, speak → with `tts-<target>` pack installed the neural voice plays; without it the Web Speech voice plays + the download offer appears.

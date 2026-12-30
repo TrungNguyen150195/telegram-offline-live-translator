@@ -20,7 +20,18 @@ export type SessionAction =
   | { type: 'SWITCH_PAIR'; pair: LangPair }
   | { type: 'PARTIAL'; segmentId: string; text: string; pair: LangPair; generation: number }
   | { type: 'FINAL'; segmentId: string; text: string; pair: LangPair; generation: number }
-  | { type: 'TRANSLATED'; segmentId: string; translatedText: string; generation: number };
+  | {
+      type: 'TRANSLATED';
+      segmentId: string;
+      translatedText: string;
+      generation: number;
+      /**
+       * True for a throttled streaming translation of a still-partial
+       * segment (issue #8): stored in `provisionalTranslation`, never
+       * touches `translatedText`, and never reaches TTS / latency metrics.
+       */
+      provisional?: boolean;
+    };
 
 export function initialSessionState(pair: LangPair = 'de->en'): SessionState {
   return { pair, phase: 'idle', captions: [], generation: 0 };
@@ -57,12 +68,16 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
       };
     case 'PARTIAL': {
       if (action.generation !== state.generation || action.pair !== state.pair) return state;
+      const existing = state.captions.find((c) => c.id === action.segmentId);
       return {
         ...state,
         captions: upsertCaption(state.captions, {
           id: action.segmentId,
           sourceText: action.text,
           translatedText: null,
+          // Preserve the provisional translation already shown for this
+          // segment (issue #8): partial upserts must not wipe it.
+          provisionalTranslation: existing?.provisionalTranslation ?? null,
           isPartial: true,
           pair: action.pair,
           generation: action.generation,
@@ -88,7 +103,16 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
       const idx = state.captions.findIndex((c) => c.id === action.segmentId);
       if (idx === -1) return state;
       const captions = state.captions.slice();
-      captions[idx] = { ...captions[idx], translatedText: action.translatedText };
+      if (action.provisional) {
+        // Provisional (issue #8): fills the provisional slot only. It must
+        // never overwrite a final translation (a late provisional arriving
+        // after FINAL is dropped by the pipeline, this is belt-and-braces).
+        if (captions[idx].translatedText !== null) return state;
+        captions[idx] = { ...captions[idx], provisionalTranslation: action.translatedText };
+      } else {
+        // Final translation replaces the provisional one in place (AC-PT-2).
+        captions[idx] = { ...captions[idx], translatedText: action.translatedText, provisionalTranslation: null };
+      }
       return { ...state, captions };
     }
   }

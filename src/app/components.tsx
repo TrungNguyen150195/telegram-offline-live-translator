@@ -11,6 +11,12 @@ export function CaptionsView({ captions }: { captions: Caption[] }) {
       {captions.map((c) => (
         <li key={c.id} class={c.isPartial ? 'partial' : ''}>
           {c.sourceText}
+          {/* Provisional (streaming) translation of the still-partial text
+              (issue #8, AC-PT-1): dimmed/italic, replaced in place by the
+              final translation when the segment closes. */}
+          {c.provisionalTranslation != null && c.translatedText === null && (
+            <span class="translation provisional">{c.provisionalTranslation}</span>
+          )}
           {c.translatedText !== null && <span class="translation">{c.translatedText}</span>}
         </li>
       ))}

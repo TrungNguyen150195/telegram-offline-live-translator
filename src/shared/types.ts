@@ -11,6 +11,12 @@ export interface Caption {
   sourceText: string;
   /** null until the MT pass for the finalized segment completes (AC-6). */
   translatedText: string | null;
+  /**
+   * Throttled streaming translation of the still-partial text (issue #8).
+   * Rendered dimmed/italic and replaced in place by `translatedText` when
+   * the final translation lands; absent on finals.
+   */
+  provisionalTranslation?: string | null;
   /** Partial hypotheses are rendered dimmed/italic (AC-5). */
   isPartial: boolean;
   /** The language pair this caption was produced under; used to reject stale content. */

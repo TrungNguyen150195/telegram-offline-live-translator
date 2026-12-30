@@ -81,6 +81,13 @@ export const TARGET_LOCALES: Record<Lang, string> = {
   vi: 'vi-VN',
 };
 
+/**
+ * Playback rate for spoken translations (issue #8, AC-PT-6): faster than the
+ * default 1.0 for a snappier feel; local-voice preference and all other
+ * semantics unchanged.
+ */
+export const SPEAK_RATE = 1.15;
+
 export interface SpeakerOptions {
   /** Injectable speechSynthesis; null/undefined -> speech unsupported. */
   synth?: SpeechSynthesisLike | null;
@@ -271,7 +278,7 @@ function defaultUtterance(text: string, lang: string): SpeechUtteranceLike {
   const u = (ctor ? new ctor(text) : { text }) as SpeechUtteranceLike;
   u.text = text;
   u.lang = lang;
-  u.rate = 1;
+  u.rate = SPEAK_RATE;
   u.voice = null;
   return u;
 }

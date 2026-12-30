@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createSpeaker,
+  SPEAK_RATE,
   SPEECH_STORAGE_KEY,
   TARGET_LOCALES,
   type SpeechSynthesisLike,
@@ -81,6 +82,17 @@ describe('Speaker (AC-TTS-2: speak finalized translations once, correct locale)'
 
     expect(queued[0].voice?.lang).toBe('de-AT');
     expect(queued[0].lang).toBe('de-AT');
+  });
+
+  it('speaks at the faster issue-#8 rate (AC-PT-6)', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
+    const speaker = createSpeaker({ synth, storage: memoryStorage() });
+    speaker.setEnabled(true);
+
+    speaker.speakFinalized('s', 'Guten Morgen', 'de');
+
+    expect(queued[0].rate).toBe(SPEAK_RATE);
+    expect(SPEAK_RATE).toBeGreaterThan(1); // faster than the previous default
   });
 });
 

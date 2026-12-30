@@ -38,10 +38,48 @@ export interface PipelineDeps {
    * wrong language). Defaults to 'de->en' for backwards compatibility.
    */
   initialPair?: LangPair;
+  /**
+   * Min interval between provisional (streaming) translations of one segment
+   * (issue #8, AC-PT-1). Default PROVISIONAL_THROTTLE_MS.
+   */
+  provisionalThrottleMs?: number;
+  /** Injectable clock for the provisional throttle (tests). */
+  now?: () => number;
 }
 
 /** Generous MT timeout: a hung promise cannot be caught, only raced. */
 export const MT_TIMEOUT_MS = 30_000;
+
+/** Min interval between provisional translations of one segment (issue #8). */
+export const PROVISIONAL_THROTTLE_MS = 700;
+
+/** Min char-length growth for a partial change to count as "material". */
+const PROVISIONAL_MIN_LENGTH_DELTA = 8;
+
+/**
+ * A partial change is "material" (worth an MT pass) when it adds words or
+ * grows by a meaningful length — trailing spaces/punctuation ticks and
+ * sub-word ticks do not burn MT passes (AC-PT-1).
+ */
+export function isMaterialPartialChange(prev: string | null | undefined, next: string): boolean {
+  const p = prev?.trim() ?? '';
+  const n = next.trim();
+  if (!n) return false;
+  if (!p) return true;
+  if (n.split(/\s+/).length > p.split(/\s+/).length) return true;
+  return n.length - p.length >= PROVISIONAL_MIN_LENGTH_DELTA;
+}
+
+/** Per-segment provisional-translation bookkeeping (issue #8). */
+interface ProvisionalState {
+  lastDispatchedAt: number;
+  /** Text the last provisional MT was scheduled for (material-change gate). */
+  lastScheduledText: string | null;
+  inFlight: boolean;
+  /** A newer partial arrived while the MT pass was in flight. */
+  dirty: boolean;
+  pendingText: string | null;
+}
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -55,6 +93,9 @@ export class AsrPipeline {
   private state: SessionState;
   private engine: AsrEngine | null = null;
   private stopped = true;
+  private readonly provisional = new Map<string, ProvisionalState>();
+  /** Segments whose FINAL has dispatched: their provisional results are dead. */
+  private readonly finalizedSegments = new Set<string>();
 
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
@@ -108,6 +149,82 @@ export class AsrPipeline {
     if (this.isStale(generation, pair)) return;
     this.deps.latency.markPartialRendered(segmentId);
     this.dispatch({ type: 'PARTIAL', segmentId, text, pair, generation });
+    this.maybeScheduleProvisional(segmentId, text, pair, generation, false);
+  }
+
+  /**
+   * Throttled streaming translation of the still-partial text (issue #8):
+   * at most one in-flight provisional MT per segment, min interval
+   * PROVISIONAL_THROTTLE_MS, only on material text change; a newer partial
+   * during the in-flight pass marks the segment dirty and re-runs once after
+   * completion. Provisional work respects generation+pair (AC-8) and never
+   * runs after stop/pause; the segment FINAL supersedes it (AC-PT-2/4).
+   */
+  private maybeScheduleProvisional(
+    segmentId: string,
+    text: string,
+    pair: LangPair,
+    generation: number,
+    force: boolean,
+  ): void {
+    if (this.isStale(generation, pair) || this.state.phase !== 'recording') return;
+    if (this.finalizedSegments.has(segmentId)) return; // FINAL supersedes provisional
+    const throttleMs = this.deps.provisionalThrottleMs ?? PROVISIONAL_THROTTLE_MS;
+    const now = this.deps.now ?? Date.now;
+    let st = this.provisional.get(segmentId);
+    if (!st) {
+      st = { lastDispatchedAt: 0, lastScheduledText: null, inFlight: false, dirty: false, pendingText: null };
+      this.provisional.set(segmentId, st);
+    }
+    if (st.inFlight) {
+      st.dirty = true;
+      st.pendingText = text;
+      return;
+    }
+    if (!isMaterialPartialChange(st.lastScheduledText, text)) return;
+    if (!force && now() - st.lastDispatchedAt < throttleMs) return;
+    st.lastDispatchedAt = now();
+    st.lastScheduledText = text;
+    st.inFlight = true;
+    void this.runProvisional(segmentId, text, pair, generation);
+  }
+
+  private async runProvisional(
+    segmentId: string,
+    text: string,
+    pair: LangPair,
+    generation: number,
+  ): Promise<void> {
+    try {
+      const mt = await this.deps.getMtEngine(pair);
+      const { from, to } = parsePair(pair);
+      const result = await translateWithTimings(mt, text, from, to);
+      if (this.isStale(generation, pair) || this.finalizedSegments.has(segmentId)) return;
+      this.dispatch({
+        type: 'TRANSLATED',
+        segmentId,
+        translatedText: result.text,
+        generation,
+        provisional: true,
+      });
+    } catch {
+      // Provisional failures stay silent-ish (no banner spam, AC issue #8):
+      // the final translation path owns error reporting; a failed provisional
+      // simply shows no provisional text.
+    } finally {
+      const st = this.provisional.get(segmentId);
+      if (st) {
+        st.inFlight = false;
+        const pending = st.pendingText;
+        st.pendingText = null;
+        st.dirty = false;
+        if (pending !== null) {
+          // Dirty re-run (bypasses the throttle — the MT pass already took
+          // its slot of the budget); the material gate still applies.
+          this.maybeScheduleProvisional(segmentId, pending ?? '', pair, generation, true);
+        }
+      }
+    }
   }
 
   private async handleFinal(
@@ -117,6 +234,9 @@ export class AsrPipeline {
     generation: number,
   ): Promise<void> {
     if (this.isStale(generation, pair)) return;
+    // From here on, the FINAL owns this segment: any in-flight or later
+    // provisional result is dead and must not overwrite the final (AC-PT-2).
+    this.finalizedSegments.add(segmentId);
     this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
 
     // Translation runs async; a switch mid-translation drops the result (AC-8).
@@ -147,11 +267,14 @@ export class AsrPipeline {
         console.error('translation failed:', err);
         this.deps.onTranslationError?.(message);
       }
+    } finally {
+      this.provisional.delete(segmentId);
     }
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.resetProvisionalState();
     this.dispatch({ type: 'STOP' });
   }
 
@@ -165,6 +288,7 @@ export class AsrPipeline {
 
   /** Hot language switch (AC-8): bumps generation, swaps engine, clears captions. */
   async switchPair(pair: LangPair): Promise<void> {
+    this.resetProvisionalState(); // in-flight provisional work is stale (AC-PT-4)
     this.dispatch({ type: 'SWITCH_PAIR', pair });
     const generation = this.state.generation;
     this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
@@ -172,7 +296,14 @@ export class AsrPipeline {
   }
 
   dispose(): void {
+    this.resetProvisionalState();
     this.engine?.dispose();
     this.engine = null;
+  }
+
+  /** Drops all provisional bookkeeping (stop/pair-switch/dispose, AC-PT-4). */
+  private resetProvisionalState(): void {
+    this.provisional.clear();
+    this.finalizedSegments.clear();
   }
 }

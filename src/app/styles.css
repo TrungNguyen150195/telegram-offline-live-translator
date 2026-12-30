@@ -15,6 +15,8 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 .captions li { margin: 6px 0; }
 .captions .partial { color: var(--hint); font-style: italic; }
 .captions .translation { color: var(--accent); display: block; }
+/* Issue #8 (AC-PT-1): provisional streaming translation is visually distinct. */
+.captions .translation.provisional { opacity: 0.55; font-style: italic; }
 .selector { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 .selector button {
   padding: 8px 12px; border-radius: 8px; border: 1px solid var(--hint);

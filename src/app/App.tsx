@@ -17,25 +17,19 @@ import { MockAsrEngine } from '../asr/engine';
 import { PivotTranslator, type MtEngine } from '../mt/translator';
 import { ModelStore } from '../models/store';
 import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
-import { requiredPackIds } from '../models/packIds';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
-import { AppError, ErrorCode, toAppError } from '../shared/errors';
-import type { Caption, Lang, LangPair, ModelPackDescriptor } from '../shared/types';
-import { CaptionsView, LanguageSelector, StoragePanel } from './components';
+import { ErrorCode, toAppError } from '../shared/errors';
+import type { Caption, Lang, LangPair } from '../shared/types';
+import { CaptionsView, LanguageSelector, OfflineBanner, StoragePanel } from './components';
+import { ensureModelsForPair } from './modelGate';
+import { assetUrl } from '../shared/assetUrl';
 
 type Screen =
   | { kind: 'loading' }
   | { kind: 'unsupported'; missing: string[] }
   | { kind: 'session-invalid'; reason: string }
   | { kind: 'ready' };
-
-/** Release manifest (GitHub Releases, BA Resolved Decision 4). */
-async function fetchManifest(fetchFn: typeof fetch): Promise<ModelPackDescriptor[]> {
-  const res = await fetchFn('/models/manifest.json');
-  if (!res.ok) throw new Error(`manifest fetch failed: HTTP ${res.status}`);
-  return (await res.json()) as ModelPackDescriptor[];
-}
 
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
@@ -120,53 +114,24 @@ export function App() {
   }, [screen.kind]);
 
   async function ensureModels(targetPair: LangPair): Promise<boolean> {
-    // AC-14: cache-first. A fully cached pair starts with zero network
-    // calls; only genuinely missing packs hit the manifest/download path,
-    // and any failure there degrades to the dismissible offline banner
-    // instead of blocking the session (AC-14/AC-15).
+    // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
+    // src/models/planner.ts). A fully cached pair starts with ZERO network
+    // calls; only genuinely missing packs hit the manifest/download path, and
+    // a network failure there degrades to the dismissible non-blocking
+    // offline banner instead of blocking the session.
     const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
-    const installed = await store.listInstalled();
-    const have = new Set(installed.map((m) => m.id));
-    const missing = requiredPackIds(targetPair).filter((id) => !have.has(id));
-    if (missing.length === 0) {
-      setOffline(false);
-      await refreshStorage();
-      return true;
-    }
-    try {
-      const manifest = await fetchManifest(fetch);
-      const toInstall = manifest.filter((p) => missing.includes(p.id));
-      for (const pack of toInstall) {
-        setDownload({ id: pack.id, fraction: 0 });
-        await store.install(pack, (p) =>
-          setDownload({ id: pack.id, fraction: p.fraction }),
-        );
-      }
-      setDownload(null);
-      await refreshStorage();
-      return true;
-    } catch (err) {
-      const appErr = toAppError(err);
-      setDownload(null);
-      // AC-14: cached packs keep the session usable without the network.
-      if (appErr.code === ErrorCode.NetworkOffline) {
-        setOffline(true); // dismissible, non-blocking banner (AC-14)
-        return true;
-      }
-      // AC-15: actionable error (quota guidance / retry later).
-      setDownloadError(appErrorMessage(appErr));
-      return false;
-    }
-  }
-
-  function appErrorMessage(err: AppError): string {
-    if (err.code === ErrorCode.StorageQuotaExceeded) {
-      return 'Not enough storage for models. Free up space (or clear cached models below) and retry.';
-    }
-    if (err.code === ErrorCode.ChecksumMismatch) {
-      return 'Model download was corrupted. Tap Start again to retry.';
-    }
-    return `${err.message} You can retry later.`;
+    const result = await ensureModelsForPair(
+      {
+        store,
+        onProgress: (id, p) => setDownload({ id, fraction: p.fraction }),
+      },
+      targetPair,
+    );
+    setDownload(null);
+    setOffline(result.offline);
+    if (result.error) setDownloadError(result.error);
+    await refreshStorage();
+    return result.ok;
   }
 
   async function startSession() {
@@ -190,7 +155,9 @@ export function App() {
     const capture = new MicCapture({
       getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
       createAudioContext: () => new AudioContext({ sampleRate: 16000 }),
-      workletUrl: '/worklets/pcm-capture.js',
+      // Base-aware: the absolute '/worklets/...' path would break on the
+      // GitHub Pages demo subpath (QA loop-2, vite base: './').
+      workletUrl: assetUrl('worklets/pcm-capture.js'),
     });
     try {
       await pipeline.start();
@@ -255,11 +222,7 @@ export function App() {
           🎭 Demo mode — running outside Telegram with mock engines
         </div>
       )}
-      {offline && (
-        <div class="banner offline">
-          Offline — running with cached models. Captions keep working; no cloud calls.
-        </div>
-      )}
+      {offline && <OfflineBanner onDismiss={() => setOffline(false)} />}
       {resumedBanner && (
         <div class="banner offline">
           Session resumed after backgrounding. Transcript preserved.

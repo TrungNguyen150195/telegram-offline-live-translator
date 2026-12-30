@@ -8,11 +8,52 @@
     "bytes": 33000000
   },
   {
+    "id": "tinyasr-en",
+    "kind": "asr",
+    "langs": ["en"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tinyasr-en.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 33000000
+  },
+  {
+    "id": "tinyasr-vi",
+    "kind": "asr",
+    "langs": ["vi"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tinyasr-vi.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 33000000
+  },
+  {
+    "id": "bergamot-de-en",
+    "kind": "mt",
+    "langs": ["de", "en"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-de-en.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 45000000
+  },
+  {
     "id": "bergamot-en-de",
     "kind": "mt",
-    "langs": ["en", "de"],
+    "langs": ["de", "en"],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-en-de.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 45000000
+  },
+  {
+    "id": "bergamot-en-vi",
+    "kind": "mt",
+    "langs": ["en", "vi"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-en-vi.bin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 45000000
+  },
+  {
+    "id": "bergamot-vi-en",
+    "kind": "mt",
+    "langs": ["en", "vi"],
+    "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-vi-en.bin",
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "bytes": 45000000
   }
 ]
+

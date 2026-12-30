@@ -8,25 +8,33 @@
  * a non-blocking offline state instead of blocking the session.
  */
 import type { LangPair, ModelPackDescriptor } from '../shared/types';
-import { isDirectPair, parsePair } from '../shared/languages';
 import { AppError, ErrorCode } from '../shared/errors';
 import type { ModelStore } from './store';
 import type { DownloadProgress } from './downloader';
 import { assetUrl } from '../shared/assetUrl';
+import { requiredPackIds } from './packIds';
+
+// packIds.ts is the single source of truth for the id convention; re-exported
+// here so planner consumers have one import site.
+export { requiredPackIds };
 
 /**
- * Pack ids required for a pair, derivable without the manifest so the cache
- * can be checked offline (naming convention used by the release manifest).
+ * AC-14 gate: cache-first readiness check with checksum-verified reads
+ * (non-regression invariant). Verifies required packs via ModelStore.load()
+ * (which re-verifies the SHA-256 on every read and evicts corrupt entries)
+ * before any network access, and reports what is missing so the caller can
+ * download just the gap (progress per pack, AC-9) or show the non-blocking
+ * offline banner (AC-14) with retryable errors (AC-15).
  */
-export function requiredPackIds(pair: LangPair): string[] {
-  const { from, to } = parsePair(pair);
-  const ids = [`tinyasr-${from}`];
-  if (isDirectPair(pair)) {
-    ids.push(`bergamot-${from}-${to}`);
-  } else {
-    ids.push(`bergamot-${from}-en`, `bergamot-en-${to}`);
+export async function packsReadyOrOffline(
+  store: ModelStore,
+  pair: LangPair,
+): Promise<{ ready: boolean; missing: string[] }> {
+  const missing: string[] = [];
+  for (const id of requiredPackIds(pair)) {
+    if (!(await store.load(id))) missing.push(id);
   }
-  return ids;
+  return { ready: missing.length === 0, missing };
 }
 
 export interface ManifestFetcher {

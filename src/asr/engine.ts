@@ -46,14 +46,20 @@ export class MockAsrEngine implements AsrEngine {
   feed(samples: Float32Array, timestampMs: number): void {
     if (samples.length === 0) return;
     const isFinal = samples[samples.length - 1] === 1;
-    const idx = Math.min(this.partialTexts.length - 1, 0);
+    // Advance the scripted hypothesis so the partial-caption UI path is
+    // exercised in dev/demo (AC-5); index capped at the last script entry.
+    const idx = Math.min(this.feedCount, this.partialTexts.length - 1);
+    this.feedCount += 1;
     if (!isFinal) {
       this.cb.onPartial(this.segmentId, this.partialTexts[idx], timestampMs);
     } else {
-      this.cb.onFinal(this.segmentId, this.partialTexts[this.partialTexts.length - 1], timestampMs, this.now());
+      this.cb.onFinal(this.segmentId, this.partialTexts[idx], timestampMs, this.now());
       this.segmentId = nextSegmentId();
+      this.feedCount = 0;
     }
   }
+
+  private feedCount = 0;
 
   async reset(): Promise<void> {
     this.segmentId = nextSegmentId();

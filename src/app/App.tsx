@@ -17,6 +17,7 @@ import { MockAsrEngine } from '../asr/engine';
 import { PivotTranslator, type MtEngine } from '../mt/translator';
 import { ModelStore } from '../models/store';
 import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
+import { requiredPackIds } from '../models/packIds';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { AppError, ErrorCode, toAppError } from '../shared/errors';
@@ -48,6 +49,8 @@ export function App() {
   const [storageBytes, setStorageBytes] = useState(0);
   const [resumedBanner, setResumedBanner] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
+  const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
 
   const latency = useMemo(() => new LatencyRecorder(), []);
   const captureRef = useRef<{ stop(): Promise<void>; stream: MediaStream } | null>(null);
@@ -58,7 +61,8 @@ export function App() {
   // and go straight to 'ready' so the UI can be explored on any static host.
   useEffect(() => {
     void (async () => {
-      const { initData } = initTelegramApp();
+      const { webApp, initData } = initTelegramApp();
+      webAppRef.current = webApp;
       const report = detectFeatures(probeEnvironment());
       if (!report.supported) {
         setScreen({ kind: 'unsupported', missing: report.missing });
@@ -80,7 +84,7 @@ export function App() {
   // AC-16: deterministic stop/pause on backgrounding, clean resume on return.
   useEffect(() => {
     if (screen.kind !== 'ready') return;
-    return registerBackgroundingHooks(null, {
+    return registerBackgroundingHooks(webAppRef.current, {
       onBackground: () => {
         if (phase === 'recording') {
           void captureRef.current?.stop();
@@ -110,28 +114,37 @@ export function App() {
   }, [screen.kind]);
 
   async function ensureModels(targetPair: LangPair): Promise<boolean> {
+    // AC-14: cache-first. A fully cached pair starts with zero network
+    // calls; only genuinely missing packs hit the manifest/download path,
+    // and any failure there degrades to the dismissible offline banner
+    // instead of blocking the session (AC-14/AC-15).
     const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
+    const installed = await store.listInstalled();
+    const have = new Set(installed.map((m) => m.id));
+    const missing = requiredPackIds(targetPair).filter((id) => !have.has(id));
+    if (missing.length === 0) {
+      setOffline(false);
+      await refreshStorage();
+      return true;
+    }
     try {
       const manifest = await fetchManifest(fetch);
-      const needed = manifest.filter((p) => manifestNeeds(p, targetPair));
-      for (const pack of needed) {
-        const cached = await store.load(pack.id);
-        if (cached) continue;
+      const toInstall = manifest.filter((p) => missing.includes(p.id));
+      for (const pack of toInstall) {
         setDownload({ id: pack.id, fraction: 0 });
         await store.install(pack, (p) =>
           setDownload({ id: pack.id, fraction: p.fraction }),
         );
       }
       setDownload(null);
-      setOffline(false);
       await refreshStorage();
       return true;
     } catch (err) {
       const appErr = toAppError(err);
       setDownload(null);
-      // AC-14: offline but models cached -> non-blocking banner, session works.
+      // AC-14: cached packs keep the session usable without the network.
       if (appErr.code === ErrorCode.NetworkOffline) {
-        setOffline(true);
+        setOffline(true); // dismissible, non-blocking banner (AC-14)
         return true;
       }
       // AC-15: actionable error (quota guidance / retry later).

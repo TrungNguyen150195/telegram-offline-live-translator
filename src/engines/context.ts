@@ -10,7 +10,7 @@ import type { LangPair } from '../shared/types';
 import type { AsrCallbacks, AsrEngine } from '../asr/engine';
 import { MockAsrEngine } from '../asr/engine';
 import { RealAsrEngine, createTinyAsrWorker, type AsrWorkerFactory } from '../asr/real';
-import { PivotTranslator, type MtEngine } from '../mt/translator';
+import { type MtEngine } from '../mt/translator';
 import { BergamotMtEngine, type MtWorkerFactory } from '../mt/real';
 import { MockMtEngine } from '../mt/mock';
 import type { ModelStore } from '../models/store';
@@ -47,7 +47,10 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
         return new MockAsrEngine(parsePair(pair).from, callbacks);
       },
       async getMt() {
-        return new PivotTranslator(new MockMtEngine());
+        // Raw engine: the pipeline orchestrates the pivot itself
+        // (translateWithTimings walks pivotPath per hop). Wrapping engines
+        // that are already pivot-aware caused nested double-pivot paths.
+        return new MockMtEngine();
       },
       dispose() {
         /* mocks hold no resources */
@@ -89,8 +92,12 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
     },
 
     async getMt(pair: LangPair): Promise<MtEngine> {
+      // Raw engine (single-pass translate); the pipeline orchestrates the
+      // pivot via translateWithTimings. Never hand out a pivot-aware wrapper
+      // here: the pipeline walks pivotPath per hop and a nested pivot
+      // orchestrator produced degenerate en->en hops.
       await mt.loadPair(pair);
-      return new PivotTranslator(mt);
+      return mt;
     },
 
     dispose() {

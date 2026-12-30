@@ -31,3 +31,12 @@
 
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 153/153 ✅ (23 files), build ✅. CI intentionally not watched per instructions.
+
+## QA Verification (issue #7, head `325e3f2`)
+- **Verdict: PASS** (code-level, headless). Clean detached worktree at exactly `325e3f2` (matches PR #6 headRefOid), `npm ci` first. No CI watched (user exclusion), no state changed.
+- **Gates:** lint PASS · typecheck PASS · `npm test` PASS — **23 files / 153 tests** (136 + 17 new: speech 14, pipeline-tts 3) · build PASS (shell 49.22 kB / 18.20 kB gzip).
+- **Scope:** `git diff 9aa30a8...325e3f2` = 8 files, +605/−2, all declared; server/src/server/models/ASR-worker internals 0-diff; pipeline change additive only.
+- **AC-TTS-1..6 all PASS** (persistence key `speech.v1` no-collision; exactly-once dedupe by segment id; partials structurally excluded; cancel on stop/backgrounding/switch; zero network calls in the TTS path — grep clean; fallback voice + one-time hint; missing speechSynthesis → no crash).
+- **Regression invariants hold:** pipeline AC-8 semantics unchanged; hook ordering clean (TDZ fixed); all prior regression suites (pivot, initialPair, pair-switch, MT-timeout) present and green.
+- **Coordinator E2E (real Chrome, fake German mic, real engines):** toggle works; with TTS on + de→vi, every finalized translation spoken with Vietnamese text + `vi-VN` locale; toggle off → zero calls; state persists across reload.
+- **Non-blocking follow-ups:** (1) speech queue is unbounded — consider speak-only-latest policy; (2) Chrome async voice loading may cause one spurious no-voice hint per language per session (no `voiceschanged` listener); (3) hint state is per-session, decide if once-ever is wanted.

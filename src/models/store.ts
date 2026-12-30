@@ -1,0 +1,114 @@
+/**
+ * ModelStore: model pack lifecycle over a PackCache (AC-9, AC-10, AC-15).
+ *
+ * - install(): download (progress) -> atomic install -> metadata entry.
+ * - load(): returns cached pack bytes, re-verifying the checksum on every
+ *   load (non-regression invariant); corrupted entries are removed.
+ * - listInstalled()/totalBytes(): storage indicator.
+ * - clearAll(): deletes ONLY model keys — user transcripts live in a
+ *   separate namespace and are never touched.
+ */
+import type { ModelPackDescriptor, PackMeta } from '../shared/types';
+import { AppError, ErrorCode } from '../shared/errors';
+import { verifyChecksum } from './checksum';
+import { Downloader, type DownloadProgress } from './downloader';
+import { AtomicInstaller, type PackCache } from './installer';
+
+const META_PREFIX = 'meta:';
+const PACK_PREFIX = 'pack:';
+
+export class ModelStore {
+  constructor(
+    private readonly cache: PackCache,
+    private readonly downloader: Downloader = new Downloader(),
+    private readonly installer: AtomicInstaller | null = null,
+  ) {}
+
+  private get installer_(): AtomicInstaller {
+    return this.installer ?? new AtomicInstaller(this.cache);
+  }
+
+  /** Download + atomic install a pack. Progress reports 0..1 (AC-9). */
+  async install(
+    pack: ModelPackDescriptor,
+    onProgress?: (p: DownloadProgress) => void,
+  ): Promise<PackMeta> {
+    try {
+      const data = await this.downloader.download(pack.url, {
+        expectedSha256: pack.sha256,
+        totalBytes: pack.bytes,
+        onProgress,
+      });
+      const { meta } = await this.installer_.install(pack.id, data, pack.sha256);
+      await this.cache.put(
+        `${META_PREFIX}${pack.id}`,
+        new TextEncoder().encode(JSON.stringify(meta)),
+      );
+      return meta;
+    } catch (err) {
+      await this.installer_.cleanupAborted(pack.id);
+      throw err;
+    }
+  }
+
+  /** Load an installed pack, re-verifying its checksum (corrupt -> removed). */
+  async load(packId: string): Promise<Uint8Array | undefined> {
+    const data = await this.cache.get(`${PACK_PREFIX}${packId}`);
+    if (!data) return undefined;
+    const meta = await this.getMeta(packId);
+    if (meta && !(await verifyChecksum(data, meta.sha256))) {
+      await this.cache.delete(`${PACK_PREFIX}${packId}`);
+      await this.cache.delete(`${META_PREFIX}${packId}`);
+      throw new AppError(ErrorCode.ChecksumMismatch, `Cached pack ${packId} is corrupt; reinstall required`, true);
+    }
+    return data;
+  }
+
+  async getMeta(packId: string): Promise<PackMeta | undefined> {
+    const raw = await this.cache.get(`${META_PREFIX}${packId}`);
+    if (!raw) return undefined;
+    return JSON.parse(new TextDecoder().decode(raw)) as PackMeta;
+  }
+
+  /** Storage indicator (AC-10): installed packs + total bytes. */
+  async listInstalled(): Promise<PackMeta[]> {
+    const metas: PackMeta[] = [];
+    for (const key of await this.cache.keys()) {
+      if (key.startsWith(META_PREFIX)) {
+        const meta = await this.getMeta(key.slice(META_PREFIX.length));
+        if (meta) metas.push(meta);
+      }
+    }
+    return metas.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  async totalBytes(): Promise<number> {
+    const metas = await this.listInstalled();
+    return metas.reduce((n, m) => n + m.bytes, 0);
+  }
+
+  /**
+   * Clear cached models (AC-10). Only keys with the model/meta prefixes are
+   * deleted; transcripts (stored outside the model cache) are untouched.
+   */
+  async clearAll(): Promise<void> {
+    const keys = await this.cache.keys();
+    for (const key of keys) {
+      if (key.startsWith(PACK_PREFIX) || key.startsWith(META_PREFIX) || key.startsWith('partial:')) {
+        await this.cache.delete(key);
+      }
+    }
+  }
+
+  /** True when every pack required for the pair is installed (AC-14 gate). */
+  async isPairReady(
+    pack: ModelPackDescriptor,
+    requiredIds: string[],
+  ): Promise<boolean> {
+    void pack;
+    for (const id of requiredIds) {
+      if (!(await this.cache.get(`${PACK_PREFIX}${id}`))) return false;
+    }
+    return true;
+  }
+}

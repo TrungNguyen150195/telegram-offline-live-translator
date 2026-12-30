@@ -1,0 +1,63 @@
+/** Presentational components (AC-5..AC-10 UI surfaces). */
+import type { Caption, LangPair } from '../shared/types';
+import { SUPPORTED_PAIRS } from '../shared/languages';
+
+export function CaptionsView({ captions }: { captions: Caption[] }) {
+  if (captions.length === 0) {
+    return <p class="hint">Speak to see live captions…</p>;
+  }
+  return (
+    <ul class="captions">
+      {captions.map((c) => (
+        <li key={c.id} class={c.isPartial ? 'partial' : ''}>
+          {c.sourceText}
+          {c.translatedText !== null && <span class="translation">{c.translatedText}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function LanguageSelector({
+  pair,
+  enabled,
+  onSelect,
+}: {
+  pair: LangPair;
+  enabled: boolean;
+  onSelect: (pair: LangPair) => void;
+}) {
+  return (
+    <div class="selector" role="radiogroup" aria-label="Language pair">
+      {SUPPORTED_PAIRS.map((p) => (
+        <button
+          key={p}
+          role="radio"
+          aria-checked={p === pair}
+          class={p === pair ? 'active' : ''}
+          disabled={!enabled}
+          onClick={() => onSelect(p)}
+        >
+          {p}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function StoragePanel({
+  bytes,
+  onClear,
+}: {
+  bytes: number;
+  onClear: () => void;
+}) {
+  return (
+    <p class="storage">
+      Cached models: {(bytes / (1024 * 1024)).toFixed(1)} MB{' '}
+      <button class="link" onClick={onClear}>
+        Clear cached models
+      </button>
+    </p>
+  );
+}

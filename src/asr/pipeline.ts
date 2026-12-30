@@ -1,0 +1,121 @@
+/**
+ * Streaming pipeline wiring: mic PCM -> ASR engine -> captions -> MT.
+ * Each engine instance is bound to the (pair, generation) it was created for;
+ * events arriving after a language switch are dropped (AC-8).
+ */
+import type { PcmChunk } from '../audio/capture';
+import type { AsrCallbacks, AsrEngine } from './engine';
+import type { LatencyRecorder } from '../shared/latency';
+import type { LangPair } from '../shared/types';
+import { parsePair } from '../shared/languages';
+import { translateWithTimings, type MtEngine } from '../mt/translator';
+import { reduceSession, type SessionState, type SessionAction } from '../session/sessionStore';
+
+export interface PipelineDeps {
+  /** Factory must wire the given callbacks into the engine. */
+  getAsrEngine: (pair: LangPair, generation: number, callbacks: AsrCallbacks) => AsrEngine;
+  getMtEngine: (pair: LangPair) => Promise<MtEngine>;
+  latency: LatencyRecorder;
+  onState: (state: SessionState) => void;
+}
+
+export class AsrPipeline {
+  private state: SessionState = {
+    pair: 'de->en',
+    phase: 'idle',
+    captions: [],
+    generation: 0,
+  };
+  private engine: AsrEngine | null = null;
+  private stopped = true;
+
+  constructor(private readonly deps: PipelineDeps) {}
+
+  getState(): SessionState {
+    return this.state;
+  }
+
+  private dispatch(action: SessionAction): void {
+    this.state = reduceSession(this.state, action);
+    this.deps.onState(this.state);
+  }
+
+  private isStale(generation: number, pair: LangPair): boolean {
+    return this.stopped || this.state.generation !== generation || this.state.pair !== pair;
+  }
+
+  /** Callbacks capture the pair/generation of THEIR engine instance (AC-8). */
+  private wireCallbacks(pair: LangPair, generation: number): AsrCallbacks {
+    return {
+      onPartial: (id, text) => this.handlePartial(id, text, pair, generation),
+      onFinal: (id, text) => void this.handleFinal(id, text, pair, generation),
+    };
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    const { pair, generation } = this.state;
+    this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
+    this.dispatch({ type: 'START' });
+  }
+
+  /** Feed one PCM chunk from the capture layer (AC-3). */
+  handleAudioChunk(chunk: PcmChunk): void {
+    if (this.stopped || !this.engine) return;
+    // AudioContext.currentTime shares its origin with performance.now(), so
+    // chunk timestamps are comparable with recorder "now" (AC-11 hooks).
+    this.deps.latency.markAudioSpoken('live', chunk.timestampMs);
+    this.engine.feed(chunk.samples, chunk.timestampMs);
+  }
+
+  private handlePartial(segmentId: string, text: string, pair: LangPair, generation: number): void {
+    if (this.isStale(generation, pair)) return;
+    this.deps.latency.markPartialRendered(segmentId);
+    this.dispatch({ type: 'PARTIAL', segmentId, text, pair, generation });
+  }
+
+  private async handleFinal(
+    segmentId: string,
+    text: string,
+    pair: LangPair,
+    generation: number,
+  ): Promise<void> {
+    if (this.isStale(generation, pair)) return;
+    this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
+
+    // Translation runs async; a switch mid-translation drops the result (AC-8).
+    const mt = await this.deps.getMtEngine(pair);
+    const { from, to } = parsePair(pair);
+    const result = await translateWithTimings(mt, text, from, to);
+    if (this.isStale(generation, pair)) return;
+    this.deps.latency.markSegmentFinalized(segmentId, result.passes);
+    this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
+    this.deps.latency.markTranslationRendered(segmentId);
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.dispatch({ type: 'STOP' });
+  }
+
+  pause(): void {
+    if (this.state.phase === 'recording') this.dispatch({ type: 'PAUSE' });
+  }
+
+  resume(): void {
+    if (this.state.phase === 'paused') this.dispatch({ type: 'RESUME' });
+  }
+
+  /** Hot language switch (AC-8): bumps generation, swaps engine, clears captions. */
+  async switchPair(pair: LangPair): Promise<void> {
+    this.dispatch({ type: 'SWITCH_PAIR', pair });
+    const generation = this.state.generation;
+    this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
+    await this.engine.reset();
+  }
+
+  dispose(): void {
+    this.engine?.dispose();
+    this.engine = null;
+  }
+}

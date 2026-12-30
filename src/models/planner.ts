@@ -12,6 +12,7 @@ import { isDirectPair, parsePair } from '../shared/languages';
 import { AppError, ErrorCode } from '../shared/errors';
 import type { ModelStore } from './store';
 import type { DownloadProgress } from './downloader';
+import { assetUrl } from '../shared/assetUrl';
 
 /**
  * Pack ids required for a pair, derivable without the manifest so the cache
@@ -39,7 +40,8 @@ export interface ManifestFetcher {
  */
 export async function fetchPackManifest(
   fetchFn: typeof fetch,
-  url = '/models/manifest.json',
+  // Deploy-base-aware (GitHub Pages subpath); resolves to /models/manifest.json at the root.
+  url: string = assetUrl('models/manifest.json'),
 ): Promise<ModelPackDescriptor[]> {
   let res: Response;
   try {

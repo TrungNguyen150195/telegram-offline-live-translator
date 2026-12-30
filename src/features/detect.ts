@@ -31,6 +31,18 @@ export interface FeatureReport {
   missing: string[];
 }
 
+export interface DetectOptions {
+  /**
+   * Outside Telegram the SDK script hardcodes WebApp.version = '6.0', so the
+   * version gate alone must not report every plain browser as unsupported
+   * (demo mode, amended AC-2). When set, ONLY the Telegram client version
+   * gate is skipped; every other capability check still applies. Real
+   * Telegram clients always carry initData, so the full AC-13 check
+   * (including the version gate) applies there.
+   */
+  skipTelegramVersionGate?: boolean;
+}
+
 function compareVersions(a: string, b: string): number {
   const pa = a.split('.').map((n) => Number.parseInt(n, 10));
   const pb = b.split('.').map((n) => Number.parseInt(n, 10));
@@ -41,7 +53,7 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export function detectFeatures(env: FeatureEnv): FeatureReport {
+export function detectFeatures(env: FeatureEnv, options: DetectOptions = {}): FeatureReport {
   const missing: string[] = [];
   if (!env.hasWebAssembly) missing.push('WebAssembly');
   if (!env.hasSimd) missing.push('WebAssembly SIMD');
@@ -50,8 +62,9 @@ export function detectFeatures(env: FeatureEnv): FeatureReport {
   if (!env.hasGetUserMedia) missing.push('getUserMedia (microphone)');
   if (!env.isSecureContext) missing.push('secure context (HTTPS)');
   if (
-    env.telegramVersion === null ||
-    compareVersions(env.telegramVersion, MIN_TELEGRAM_VERSION) < 0
+    !options.skipTelegramVersionGate &&
+    (env.telegramVersion === null ||
+      compareVersions(env.telegramVersion, MIN_TELEGRAM_VERSION) < 0)
   ) {
     missing.push(`Telegram client >= ${MIN_TELEGRAM_VERSION} (current: ${env.telegramVersion ?? 'unknown'})`);
   }

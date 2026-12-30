@@ -63,7 +63,13 @@ export function App() {
     void (async () => {
       const { webApp, initData } = initTelegramApp();
       webAppRef.current = webApp;
-      const report = detectFeatures(probeEnvironment());
+      // Outside Telegram (no initData) the SDK script hardcodes WebApp.version
+      // = '6.0', so the client-version gate would block demo mode everywhere;
+      // skip only that gate there (amended AC-2). Real Telegram clients always
+      // carry initData and get the full AC-13 check.
+      const report = detectFeatures(probeEnvironment(), {
+        skipTelegramVersionGate: !initData,
+      });
       if (!report.supported) {
         setScreen({ kind: 'unsupported', missing: report.missing });
         return;
@@ -279,11 +285,6 @@ export function App() {
       <StoragePanel bytes={storageBytes} onClear={() => void clearModels()} />
     </div>
   );
-}
-
-function manifestNeeds(pack: ModelPackDescriptor, pair: LangPair): boolean {
-  const [from, to] = pair.split('->') as ['de' | 'en' | 'vi', 'de' | 'en' | 'vi'];
-  return pack.langs.includes(from) || pack.langs.includes(to);
 }
 
 /** Dev/test MT stub used until the Bergamot artifacts ship (see README). */

@@ -19,22 +19,17 @@ import { ModelStore } from '../models/store';
 import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
-import { AppError, ErrorCode, toAppError } from '../shared/errors';
-import type { Caption, Lang, LangPair, ModelPackDescriptor } from '../shared/types';
-import { CaptionsView, LanguageSelector, StoragePanel } from './components';
+import { ErrorCode, toAppError } from '../shared/errors';
+import type { Caption, Lang, LangPair } from '../shared/types';
+import { CaptionsView, LanguageSelector, OfflineBanner, StoragePanel } from './components';
+import { ensureModelsForPair } from './modelGate';
+import { assetUrl } from '../shared/assetUrl';
 
 type Screen =
   | { kind: 'loading' }
   | { kind: 'unsupported'; missing: string[] }
   | { kind: 'session-invalid'; reason: string }
   | { kind: 'ready' };
-
-/** Release manifest (GitHub Releases, BA Resolved Decision 4). */
-async function fetchManifest(fetchFn: typeof fetch): Promise<ModelPackDescriptor[]> {
-  const res = await fetchFn('/models/manifest.json');
-  if (!res.ok) throw new Error(`manifest fetch failed: HTTP ${res.status}`);
-  return (await res.json()) as ModelPackDescriptor[];
-}
 
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
@@ -48,6 +43,8 @@ export function App() {
   const [storageBytes, setStorageBytes] = useState(0);
   const [resumedBanner, setResumedBanner] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
+  const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
 
   const latency = useMemo(() => new LatencyRecorder(), []);
   const captureRef = useRef<{ stop(): Promise<void>; stream: MediaStream } | null>(null);
@@ -58,8 +55,15 @@ export function App() {
   // and go straight to 'ready' so the UI can be explored on any static host.
   useEffect(() => {
     void (async () => {
-      const { initData } = initTelegramApp();
-      const report = detectFeatures(probeEnvironment());
+      const { webApp, initData } = initTelegramApp();
+      webAppRef.current = webApp;
+      // Outside Telegram (no initData) the SDK script hardcodes WebApp.version
+      // = '6.0', so the client-version gate would block demo mode everywhere;
+      // skip only that gate there (amended AC-2). Real Telegram clients always
+      // carry initData and get the full AC-13 check.
+      const report = detectFeatures(probeEnvironment(), {
+        skipTelegramVersionGate: !initData,
+      });
       if (!report.supported) {
         setScreen({ kind: 'unsupported', missing: report.missing });
         return;
@@ -80,7 +84,7 @@ export function App() {
   // AC-16: deterministic stop/pause on backgrounding, clean resume on return.
   useEffect(() => {
     if (screen.kind !== 'ready') return;
-    return registerBackgroundingHooks(null, {
+    return registerBackgroundingHooks(webAppRef.current, {
       onBackground: () => {
         if (phase === 'recording') {
           void captureRef.current?.stop();
@@ -110,44 +114,24 @@ export function App() {
   }, [screen.kind]);
 
   async function ensureModels(targetPair: LangPair): Promise<boolean> {
+    // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
+    // src/models/planner.ts). A fully cached pair starts with ZERO network
+    // calls; only genuinely missing packs hit the manifest/download path, and
+    // a network failure there degrades to the dismissible non-blocking
+    // offline banner instead of blocking the session.
     const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
-    try {
-      const manifest = await fetchManifest(fetch);
-      const needed = manifest.filter((p) => manifestNeeds(p, targetPair));
-      for (const pack of needed) {
-        const cached = await store.load(pack.id);
-        if (cached) continue;
-        setDownload({ id: pack.id, fraction: 0 });
-        await store.install(pack, (p) =>
-          setDownload({ id: pack.id, fraction: p.fraction }),
-        );
-      }
-      setDownload(null);
-      setOffline(false);
-      await refreshStorage();
-      return true;
-    } catch (err) {
-      const appErr = toAppError(err);
-      setDownload(null);
-      // AC-14: offline but models cached -> non-blocking banner, session works.
-      if (appErr.code === ErrorCode.NetworkOffline) {
-        setOffline(true);
-        return true;
-      }
-      // AC-15: actionable error (quota guidance / retry later).
-      setDownloadError(appErrorMessage(appErr));
-      return false;
-    }
-  }
-
-  function appErrorMessage(err: AppError): string {
-    if (err.code === ErrorCode.StorageQuotaExceeded) {
-      return 'Not enough storage for models. Free up space (or clear cached models below) and retry.';
-    }
-    if (err.code === ErrorCode.ChecksumMismatch) {
-      return 'Model download was corrupted. Tap Start again to retry.';
-    }
-    return `${err.message} You can retry later.`;
+    const result = await ensureModelsForPair(
+      {
+        store,
+        onProgress: (id, p) => setDownload({ id, fraction: p.fraction }),
+      },
+      targetPair,
+    );
+    setDownload(null);
+    setOffline(result.offline);
+    if (result.error) setDownloadError(result.error);
+    await refreshStorage();
+    return result.ok;
   }
 
   async function startSession() {
@@ -171,7 +155,9 @@ export function App() {
     const capture = new MicCapture({
       getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
       createAudioContext: () => new AudioContext({ sampleRate: 16000 }),
-      workletUrl: '/worklets/pcm-capture.js',
+      // Base-aware: the absolute '/worklets/...' path would break on the
+      // GitHub Pages demo subpath (QA loop-2, vite base: './').
+      workletUrl: assetUrl('worklets/pcm-capture.js'),
     });
     try {
       await pipeline.start();
@@ -236,11 +222,7 @@ export function App() {
           🎭 Demo mode — running outside Telegram with mock engines
         </div>
       )}
-      {offline && (
-        <div class="banner offline">
-          Offline — running with cached models. Captions keep working; no cloud calls.
-        </div>
-      )}
+      {offline && <OfflineBanner onDismiss={() => setOffline(false)} />}
       {resumedBanner && (
         <div class="banner offline">
           Session resumed after backgrounding. Transcript preserved.
@@ -266,11 +248,6 @@ export function App() {
       <StoragePanel bytes={storageBytes} onClear={() => void clearModels()} />
     </div>
   );
-}
-
-function manifestNeeds(pack: ModelPackDescriptor, pair: LangPair): boolean {
-  const [from, to] = pair.split('->') as ['de' | 'en' | 'vi', 'de' | 'en' | 'vi'];
-  return pack.langs.includes(from) || pack.langs.includes(to);
 }
 
 /** Dev/test MT stub used until the Bergamot artifacts ship (see README). */

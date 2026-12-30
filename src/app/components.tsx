@@ -18,6 +18,22 @@ export function CaptionsView({ captions }: { captions: Caption[] }) {
   );
 }
 
+/**
+ * Non-blocking, dismissible offline banner (AC-14): shown when the session
+ * runs from cached packs without network; dismissible without interrupting
+ * the session.
+ */
+export function OfflineBanner({ onDismiss }: { onDismiss: () => void }) {
+  return (
+    <div class="banner offline" role="status" aria-live="polite">
+      <span>Offline — running with cached models. Captions keep working; no cloud calls.</span>{' '}
+      <button class="link" onClick={onDismiss}>
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 export function LanguageSelector({
   pair,
   enabled,

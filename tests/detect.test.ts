@@ -54,4 +54,29 @@ describe('detectFeatures', () => {
     expect(report.supported).toBe(false);
     expect(report.missing).toContain('WebAssembly');
   });
+
+  // Loop 3 (amended AC-2): outside Telegram the SDK hardcodes version '6.0';
+  // demo mode must skip ONLY the version gate.
+  it('demo mode: skipTelegramVersionGate accepts the SDK-hardcoded 6.0 version', () => {
+    const report = detectFeatures({ ...GOOD, telegramVersion: '6.0' }, {
+      skipTelegramVersionGate: true,
+    });
+    expect(report).toEqual({ supported: true, missing: [] });
+  });
+
+  it('demo mode: every non-version check still applies when the gate is skipped', () => {
+    const report = detectFeatures(
+      { ...GOOD, telegramVersion: '6.0', hasSimd: false, hasAudioWorklet: false },
+      { skipTelegramVersionGate: true },
+    );
+    expect(report.supported).toBe(false);
+    expect(report.missing).toEqual(['WebAssembly SIMD', 'AudioWorklet']);
+  });
+
+  it('AC-13 intact: the version gate applies by default (real Telegram clients)', () => {
+    expect(detectFeatures({ ...GOOD, telegramVersion: '6.0' }).supported).toBe(false);
+    expect(
+      detectFeatures({ ...GOOD, telegramVersion: '6.0' }, {}).supported,
+    ).toBe(false);
+  });
 });

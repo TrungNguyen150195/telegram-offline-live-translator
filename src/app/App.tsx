@@ -23,6 +23,7 @@ import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
 import { CaptionsView, LanguageSelector, OfflineBanner, StoragePanel } from './components';
 import { ensureModelsForPair } from './modelGate';
+import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
 
 type Screen =
@@ -45,6 +46,7 @@ export function App() {
   const [demoMode, setDemoMode] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>('mock');
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [switchingPair, setSwitchingPair] = useState(false);
   const [mtError, setMtError] = useState<string | null>(null);
   const engineRef = useRef<EngineContext | null>(null);
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
@@ -117,7 +119,7 @@ export function App() {
     if (screen.kind === 'ready') void refreshStorage();
   }, [screen.kind]);
 
-  async function ensureModels(targetPair: LangPair): Promise<boolean> {
+  async function ensureModels(targetPair: LangPair): Promise<{ ok: boolean; error: string | null }> {
     // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
     // src/models/planner.ts). A fully cached pair starts with ZERO network
     // calls; only genuinely missing packs hit the manifest/download path, and
@@ -135,13 +137,13 @@ export function App() {
     setOffline(result.offline);
     if (result.error) setDownloadError(result.error);
     await refreshStorage();
-    return result.ok;
+    return { ok: result.ok, error: result.error };
   }
 
   async function startSession() {
     setMicError(null);
     setDownloadError(null);
-    if (!(await ensureModels(pair))) return;
+    if (!(await ensureModels(pair)).ok) return;
     // Engine selection (issue #2): real TinyASR/Bergamot WASM engines whenever
     // the packs are cached and the WASM runtimes are present — including demo
     // mode (a plain browser is exactly how real engines get verified). Mocks
@@ -203,10 +205,47 @@ export function App() {
     setPhase('stopped');
   }
 
-  async function switchPair(next: LangPair) {
-    if (next === pair) return;
-    setPair(next);
-    await pipelineRef.current?.switchPair(next); // AC-8 hot switch, no reload
+  const switchingRef = useRef(false);
+
+  async function switchPair(next: LangPair): Promise<void> {
+    if (next === pair || switchingRef.current) return;
+    switchingRef.current = true;
+    setSwitchingPair(true);
+    try {
+      // Self-sufficient hot switch (issue-2 follow-up): packs first, then
+      // engine re-selection/rebuild, then the AC-8 pipeline switch. On
+      // failure the session stays on the current pair (no broken mixed
+      // state) with an actionable error; recovery = tap the pair again.
+      await hotSwitchPair(
+        {
+          ensureModels,
+          selectMode: (p) =>
+            selectEngineMode(new ModelStore(new CacheStoragePackCache()), p, {
+              probeRuntime: httpRuntimeProbe(),
+            }),
+          currentMode: engineRef.current?.mode ?? engineMode,
+          rebuildContext: (mode) => {
+            setEngineMode(mode);
+            engineRef.current?.dispose();
+            engineRef.current = createEngineContext({
+              mode,
+              store: new ModelStore(new CacheStoragePackCache()),
+              onEngineError: setEngineError,
+            });
+          },
+          applySwitch: async (nextPair) => {
+            setPair(nextPair);
+            await pipelineRef.current?.switchPair(nextPair); // AC-8, no reload
+          },
+          reportError: setDownloadError,
+        },
+        next,
+        pair,
+      );
+    } finally {
+      switchingRef.current = false;
+      setSwitchingPair(false);
+    }
   }
 
   async function clearModels() {
@@ -267,7 +306,7 @@ export function App() {
       {download && (
         <div class="banner">Downloading {download.id}: {Math.round(download.fraction * 100)}%</div>
       )}
-      <LanguageSelector pair={pair} enabled onSelect={(p) => void switchPair(p)} />
+      <LanguageSelector pair={pair} enabled={!switchingPair} onSelect={(p) => void switchPair(p)} />
       <CaptionsView captions={captions} />
       <div class="controls">
         {recording && <span class="record-dot" aria-label="recording" />}

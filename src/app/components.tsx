@@ -40,6 +40,28 @@ export function OfflineBanner({ onDismiss }: { onDismiss: () => void }) {
   );
 }
 
+/**
+ * One-click neural-voice download offer (issue #9, AC-NTTS-2): shown when
+ * TTS is enabled but the tts-<lang> pack for the current target language is
+ * missing. After the download, subsequent speaks use the neural voice.
+ */
+export function NeuralVoiceOffer({
+  bytes,
+  onDownload,
+}: {
+  bytes: number;
+  onDownload: () => void;
+}) {
+  return (
+    <div class="banner info" role="status">
+      🗣️ Natural (neural) voice available for the target language —{' '}
+      <button class="link" onClick={onDownload}>
+        Download neural voice (~{(bytes / (1024 * 1024)).toFixed(0)} MB)
+      </button>
+    </div>
+  );
+}
+
 export function LanguageSelector({
   pair,
   enabled,

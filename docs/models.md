@@ -31,6 +31,16 @@ npm run fetch:models # approx. 260 MB, needs network once
    same intgemm models Firefox Translations ships): `de-en`, `en-de`,
    `en-vi`, `vi-en` (model + lexicon shortlist + sentencepiece vocab; the
    model sha256 is verified against the registry).
+4. **Piper neural TTS** (issue #9) — OPTIONAL packs, never required to start
+   a session:
+   - runtime → `public/wasm/piper/` (from the npm package `piper-tts-web`):
+     the engine bundle (`piper-tts-web.js`, lazily imported by the worker),
+     `piper_phonemize.{wasm,data}` (espeak-ng-data included) and the
+     onnxruntime-web wasm binaries under `piper/onnx/`.
+   - voice packs (HuggingFace `rhasspy/piper-voices`): `tts-vi`
+     (vi_VN-vais1000-medium), `tts-de` (de_DE-thorsten-medium), `tts-en`
+     (en_US-amy-medium) — each `.onnx` (~63 MB) + `.onnx.json` config in one
+     BTPK container.
 
 Every pack is written as **one `.pack` container** (custom `BTPK` format —
 see `src/models/packArchive.ts`) so the existing `ModelStore` pipeline keeps
@@ -53,8 +63,9 @@ every load, atomic install.
 At session start (`src/engines/selection.ts`) the app uses:
 
 - **real engines** when all packs required for the language pair are installed
-  in the on-device cache **and** the WASM runtimes are present;
-- **mock engines** otherwise (and always in demo mode outside Telegram).
+  in the on-device cache **and** the WASM runtimes are present — including
+  demo mode (a plain browser is exactly how real engines get verified);
+- **mock engines** otherwise.
 
 The active mode is visible in the header badge (`engine: real` /
 `engine: mock`).

@@ -15,6 +15,14 @@
  *      each ASR pack also embeds the Silero VAD onnx (required by tinyasr_load)
  *   3. Bergamot MT models from Mozilla's model registry ("Release" intgemm
  *      builds, the same models Firefox ships): de-en, en-de, en-vi, vi-en.
+ *   4. Piper neural TTS (issue #9):
+ *      - runtime -> public/wasm/piper/ (from the npm package piper-tts-web):
+ *        piper-tts-web.js (engine bundle, lazily imported by the worker),
+ *        piper_phonemize.{wasm,data}, ort wasm binaries, sub-worker scripts
+ *      - voice packs tts-vi / tts-de / tts-en (HuggingFace rhasspy/piper-voices):
+ *        vi_VN-vais1000-medium / de_DE-thorsten-medium / en_US-amy-medium,
+ *        each .onnx (~63 MB) + .onnx.json config in one BTPK container.
+ *      TTS packs are OPTIONAL (never required to start a session, AC-NTTS-5).
  *
  * Each pack is packed into ONE .pack container (BTPK format, mirrored from
  * src/models/packArchive.ts) so the existing single-blob ModelStore pipeline
@@ -55,6 +63,15 @@ const ASR_PACKS = [
   { id: 'tinyasr-vi', file: 'vi.tzf.gz', langs: ['vi'] },
 ];
 const MT_DIRECTIONS = ['de-en', 'en-de', 'en-vi', 'vi-en'];
+
+// Piper neural TTS voices (issue #9) — HuggingFace rhasspy/piper-voices.
+// Vietnamese EXISTS (vi_VN/vais1000 medium) — verified before implementing.
+const HF_PIPER_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main';
+const TTS_VOICES = [
+  { id: 'tts-vi', path: 'vi/vi_VN/vais1000/medium', model: 'vi_VN-vais1000-medium', langs: ['vi'] },
+  { id: 'tts-de', path: 'de/de_DE/thorsten/medium', model: 'de_DE-thorsten-medium', langs: ['de'] },
+  { id: 'tts-en', path: 'en/en_US/amy/medium', model: 'en_US-amy-medium', langs: ['en'] },
+];
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
@@ -172,6 +189,53 @@ async function main() {
       { name: 'vocab.spm', bytes: files.vocab },
     ]);
     writePack(`bergamot-${dir}`, 'mt', [dir.slice(0, 2), dir.slice(3)], container, packs);
+  }
+
+  // 3b. Piper neural TTS runtime (npm package piper-tts-web, issue #9) ------
+  console.log('[3b/4] Piper neural TTS runtime (npm package piper-tts-web)');
+  {
+    const require = createRequire(import.meta.url);
+    let pkgDir;
+    try {
+      pkgDir = dirname(require.resolve('piper-tts-web/package.json'));
+    } catch {
+      throw new Error('piper-tts-web is not installed — run `npm install` first (it is a declared dependency)');
+    }
+    mkdirSync(join(WASM_DIR, 'piper', 'onnx'), { recursive: true });
+    const copies = [
+      // engine bundle, lazily imported by src/speech/neural.worker.ts
+      ['dist/piper-tts-web.js', join('piper', 'piper-tts-web.js'), 1_000_000],
+      // piper-phonemize WASM + espeak-ng-data payload
+      ['dist/piper/piper_phonemize.wasm', join('piper', 'piper_phonemize.wasm'), 100_000],
+      ['dist/piper/piper_phonemize.data', join('piper', 'piper_phonemize.data'), 1_000_000],
+      // onnxruntime-web wasm binaries (basePath wasm/piper/onnx/)
+      ['dist/onnx/ort-wasm-simd-threaded.wasm', join('piper', 'onnx', 'ort-wasm-simd-threaded.wasm'), 1_000_000],
+      [
+        'dist/onnx/ort-wasm-simd-threaded.jsep.wasm',
+        join('piper', 'onnx', 'ort-wasm-simd-threaded.jsep.wasm'),
+        1_000_000,
+      ],
+    ];
+    for (const [rel, dest, min] of copies) {
+      const buf = readFileSync(join(pkgDir, rel));
+      checkSize(buf, min, rel);
+      writeFileSync(join(WASM_DIR, dest), buf);
+      console.log(`  ok ${dest} (${(buf.length / 1e6).toFixed(1)} MB)`);
+    }
+  }
+
+  // 3c. Piper neural voice packs (HuggingFace rhasspy/piper-voices) ---------
+  console.log('[3c/4] Piper neural voice packs (HuggingFace: rhasspy/piper-voices)');
+  for (const voice of TTS_VOICES) {
+    const model = await download(`${HF_PIPER_BASE}/${voice.path}/${voice.model}.onnx`);
+    checkSize(model, 20_000_000, `${voice.id} onnx`);
+    const config = await download(`${HF_PIPER_BASE}/${voice.path}/${voice.model}.onnx.json`);
+    checkSize(config, 1_000, `${voice.id} config`);
+    const container = packFiles([
+      { name: 'voice.onnx', bytes: model },
+      { name: 'voice.onnx.json', bytes: config },
+    ]);
+    writePack(voice.id, 'tts', voice.langs, container, packs);
   }
 
   // 4. Local manifest + checksum report -------------------------------------

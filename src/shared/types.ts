@@ -35,9 +35,9 @@ export type SessionPhase =
 
 /** A downloadable model pack advertised by a GitHub Releases manifest. */
 export interface ModelPackDescriptor {
-  /** Stable id, e.g. "tinyasr-de" or "bergamot-en-de". */
+  /** Stable id, e.g. "tinyasr-de", "bergamot-en-de" or "tts-vi" (neural voice, issue #9). */
   id: string;
-  kind: 'asr' | 'mt';
+  kind: 'asr' | 'mt' | 'tts';
   /** Languages the pack serves (ASR: source lang; MT: both directions). */
   langs: Lang[];
   /** Absolute download URL (GitHub Releases asset). */

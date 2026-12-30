@@ -21,12 +21,16 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, LanguageSelector, OfflineBanner, SpeechToggle, StoragePanel } from './components';
-import { ensureModelsForPair } from './modelGate';
+import { CaptionsView, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
+import { ensureModelsForPair, gateErrorMessage } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
 import { parsePair } from '../shared/languages';
 import { createSpeaker } from '../speech/tts';
+import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
+import { fetchManifestWithLocalOverride } from '../models/planner';
+import { neuralTtsPackId } from '../models/packIds';
+import type { Lang } from '../shared/types';
 
 type Screen =
   | { kind: 'loading' }
@@ -50,10 +54,36 @@ export function App() {
   const [engineError, setEngineError] = useState<string | null>(null);
   const [switchingPair, setSwitchingPair] = useState(false);
 
-  // Issue #7: speak finalized translations aloud (Web Speech API, offline).
+  // Issues #7 + #9: speak finalized translations aloud. The facade routes
+  // per-speak: neural Piper voice when the tts-<lang> pack is installed,
+  // Web Speech API otherwise. Enabled state + persistence (speech.v1) stay
+  // in the Web Speech speaker (AC-TTS-1/AC-NTTS-6 semantics unchanged).
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
-  const speaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
+  const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
+  const neuralSpeaker = useMemo(
+    () =>
+      createNeuralTtsSpeaker({
+        store: new ModelStore(new CacheStoragePackCache()),
+        // Neural synthesis failure -> actionable info banner + the failed
+        // utterance falls back to Web Speech (never silently lost).
+        onSynthesisError: (message, failed) => {
+          setSpeechHint(`Neural voice problem: ${message} — using the system voice instead.`);
+          webSpeaker.speakFinalized(failed.segmentId, failed.text, failed.lang);
+        },
+      }),
+    [],
+  );
+  const speaker = useMemo(
+    () =>
+      createAdaptiveSpeaker({
+        web: webSpeaker,
+        neural: neuralSpeaker,
+        onNeuralMissing: (lang) => void offerNeuralVoice(lang),
+      }),
+    [webSpeaker, neuralSpeaker],
+  );
   const effectiveSpeakOn = speakOn ?? speaker.enabled;
   const [mtError, setMtError] = useState<string | null>(null);
   const engineRef = useRef<EngineContext | null>(null);
@@ -124,9 +154,51 @@ export function App() {
     setStorageBytes(await store.totalBytes());
   }
 
+  // AC-NTTS-2: one-click neural-voice download offer. Fired (once per
+  // language) when TTS speaks but the tts-<lang> pack is missing; offline
+  // manifest failures keep the Web Speech fallback with no offer.
+  async function offerNeuralVoice(lang: Lang): Promise<void> {
+    if (neuralOffer || download) return;
+    try {
+      const manifest = await fetchManifestWithLocalOverride(fetch);
+      const pack = manifest.find((p) => p.id === neuralTtsPackId(lang));
+      if (pack) setNeuralOffer({ lang, bytes: pack.bytes });
+    } catch {
+      /* offline: Web Speech fallback stays, offer simply not shown */
+    }
+  }
+
+  /** Install the offered neural voice pack via the existing download pipeline. */
+  async function installNeuralVoice(): Promise<void> {
+    if (!neuralOffer) return;
+    const { lang } = neuralOffer;
+    const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
+    try {
+      const manifest = await fetchManifestWithLocalOverride(fetch);
+      const pack = manifest.find((p) => p.id === neuralTtsPackId(lang));
+      if (!pack) throw new Error(`Neural voice pack '${neuralTtsPackId(lang)}' is not in the manifest`);
+      await store.install(pack, (p) => setDownload({ id: pack.id, fraction: p.fraction }));
+      setDownload(null);
+      setNeuralOffer(null);
+      await refreshNeuralPacks(neuralSpeaker);
+      await refreshStorage(); // AC-NTTS-8: the storage panel now includes it
+    } catch (err) {
+      setDownload(null);
+      // Existing error taxonomy (AC-15): actionable, dismissible banner.
+      setDownloadError(gateErrorMessage(toAppError(err)));
+    }
+  }
+
+  /** Scan installed tts-<lang> packs into the neural speaker's routing view. */
+  async function refreshNeuralPacks(neural: NeuralTtsSpeaker): Promise<void> {
+    const store = new ModelStore(new CacheStoragePackCache());
+    await neural.refreshInstalled(async () => (await store.listInstalled()).map((m) => m.id));
+  }
+
   useEffect(() => {
     if (screen.kind === 'ready') void refreshStorage();
-  }, [screen.kind]);
+    if (screen.kind === 'ready') void refreshNeuralPacks(neuralSpeaker);
+  }, [screen.kind, neuralSpeaker]);
 
   async function ensureModels(targetPair: LangPair): Promise<{ ok: boolean; error: string | null }> {
     // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
@@ -329,6 +401,9 @@ export function App() {
             Dismiss
           </button>
         </div>
+      )}
+      {effectiveSpeakOn && neuralOffer && !download && (
+        <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
       )}
       <div class="row">
         <LanguageSelector pair={pair} enabled={!switchingPair} onSelect={(p) => void switchPair(p)} />

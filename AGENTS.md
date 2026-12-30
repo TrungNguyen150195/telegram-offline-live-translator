@@ -1,13 +1,12 @@
 # Project Agent Conventions
 
 ## Stack & Commands
-<!-- FILL IN: describe this project's real stack. Keep commands exact —
-     the dev and qa agents run them verbatim to verify their work. -->
-- Language/Runtime: <e.g. TypeScript (Node 22), Python 3.12, Go 1.22>
-- Project layout: <e.g. monorepo under src/: backend in src/server, frontend in src/client>
-- Local services: <e.g. PostgreSQL 16 via Docker (.devcontainer/docker-compose.yml), DATABASE_URL>
-- Test command: <e.g. cd src && npm test — must cover the whole codebase>
-- Lint/Typecheck command: <e.g. cd src && npm run lint (tsc --noEmit)>
+- Language/Runtime: TypeScript 5.7 (Vite 5 + Preact 10 web app; Node 22 for the backend and tests)
+- Project layout: Mini App frontend in src/ (app/, audio/, asr/, mt/, models/, session/, telegram/, features/, shared/); backend in server/index.mjs (Node http, no framework); unit/integration tests in tests/
+- Local services: none required. Backend needs TELEGRAM_BOT_TOKEN env (never hardcoded). Vite dev server on :5173, backend on :8787
+- Test command: npm test (vitest run — headless; mic/WASM/model layers mocked behind interfaces)
+- Lint/Typecheck command: npm run lint (eslint .) and npm run typecheck (tsc --noEmit)
+- Build command: npm run build (tsc --noEmit && vite build -> dist/)
 
 ## Git & GitHub Rules
 - Never commit directly to `main`.

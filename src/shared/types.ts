@@ -1,0 +1,51 @@
+/** Supported languages in v1. */
+export type Lang = 'de' | 'en' | 'vi';
+
+/** The four v1 language pairs (AC-8). */
+export type LangPair = 'de->en' | 'en->de' | 'de->vi' | 'vi->de';
+
+/** One caption line in the live captions view (AC-5 / AC-6). */
+export interface Caption {
+  /** ASR segment id, stable across partial -> final updates. */
+  id: string;
+  sourceText: string;
+  /** null until the MT pass for the finalized segment completes (AC-6). */
+  translatedText: string | null;
+  /** Partial hypotheses are rendered dimmed/italic (AC-5). */
+  isPartial: boolean;
+  /** The language pair this caption was produced under; used to reject stale content. */
+  pair: LangPair;
+  /** Session state generation at creation time (language switches bump it, AC-8). */
+  generation: number;
+}
+
+export type SessionPhase =
+  | 'idle'
+  | 'recording'
+  | 'paused'
+  | 'stopped'
+  | 'mic-error'
+  | 'unsupported';
+
+/** A downloadable model pack advertised by a GitHub Releases manifest. */
+export interface ModelPackDescriptor {
+  /** Stable id, e.g. "tinyasr-de" or "bergamot-en-de". */
+  id: string;
+  kind: 'asr' | 'mt';
+  /** Languages the pack serves (ASR: source lang; MT: both directions). */
+  langs: Lang[];
+  /** Absolute download URL (GitHub Releases asset). */
+  url: string;
+  /** SHA-256 of the complete file (hex). */
+  sha256: string;
+  /** Total size in bytes (from the release manifest, for progress + storage math). */
+  bytes: number;
+}
+
+/** Metadata persisted next to an installed pack. */
+export interface PackMeta {
+  id: string;
+  sha256: string;
+  bytes: number;
+  installedAt: number;
+}

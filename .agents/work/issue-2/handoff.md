@@ -288,3 +288,18 @@ Resulting pack containers (sha256 printed by the script; also in `models-local/C
 - Extra verification: real-WASM smoke test in node (TinyASR v10 loads the real vi pack
   from the BTPK container and runs a session); pack containers verified to round-trip
   through the TS unpacker with real sizes.
+
+## QA Verification — real engine integration (PR #6, head `81fcb35`)
+- **Verdict: PASS** (code-level, headless). Verified in a clean detached worktree at exactly `81fcb35` (`git rev-parse`-verified, `npm ci` first). No model downloads, no real WASM run, CI not watched (user exclusion), no state changed by QA.
+- **Gates (exact, clean worktree):** lint PASS (exit 0) · typecheck PASS (exit 0) · `npm test` PASS — **17 files / 110 tests, 0 failed** (72 pre-existing + 38 new: packArchive 6, real-asr 10, mt-real 9, engine-selection 9, manifest-override 4) · build PASS (tinyasr worker emitted as own chunk, 2.64 kB).
+- **Scope:** `git diff cf5a1bc...HEAD` = 27 files, +2290/−71 — all declared (only undeclared: `package-lock.json` +7, benign lockfile companion). `server/` + `src/server/` 0-diff (auth untouched). No model binaries committed; `.gitignore` covers all script write destinations, `git ls-files` clean.
+- **Regression invariants all hold:** demo mode reachable w/o initData (boot tests; selection hard-returns mock in demo); 401 session-invalid path intact; AC-14 cache-first start + dismissible banner intact (manifest override falls through on 404 only; network failure surfaces after exactly one fetch); cache-clear never touches transcripts; checksum verified on install AND load including the packArchive path (corrupt cached pack → mock fallback, tested); no cloud AI endpoints at runtime (external URLs exist only in `scripts/fetch-models.mjs`; runtime fetches are same-origin WASM runtimes only; model bytes always from Cache API, never URLs to workers); dispose/cleanup on stop + hot switch tested with transferred buffers; PivotTranslator 0-diff, single-pass + pivot legs regression-tested.
+- **New-feature correctness:** engine selection conservative (real iff not demo ∧ packs cached ∧ runtimes present; any doubt → mock); BTPK container strict (magic/version/truncation/duplicate-name checks, actionable errors); worker buffering until `ready` then flush-in-order; 38 new tests assert behavior, not implementation trivia.
+- **AC impact:** AC-3/4/5/6 improved (real engines wired, worker lifecycle tested); AC-7/8/9/10/13/14/15/16 unchanged-or-improved; AC-11 device numbers remain human items.
+- **Minor follow-ups (non-blocking):** (1) runtime probe not offline-tolerant on cold start → cached-packs offline start lands on mock (AC-14 strengthener: `cache: 'force-cache'`/Cache API check); (2) engine selection not re-run on hot `switchPair` — switching to a pair with un-installed packs degrades to error banners instead of mock fallback (AC-8 edge; recovery = stop→Start); (3) engine badge can show `real` when a real engine fails to load post-selection; (4) BTPK writer in `fetch-models.mjs` is a hand-mirrored duplicate of `packArchive.ts` (drift risk); (5) `docs/models.md` package-name typo. Dev's real-WASM smoke claim: dev-verified, not independently reproduced by QA.
+
+## Coordinator close-out (real engine integration)
+1. QA PASS summary posted on issue #2 (structured comment).
+2. PR #6 marked ready for review (isDraft = false).
+3. Board fallback: issue #2 keeps `ready-for-review` label.
+4. Awaiting human final merge approval. Post-merge reminders: browser verification steps (npm install → npm run fetch:models → npm run dev), device checklist (AC-3/4/6/11/12/16 + AC-14 network-log audit), manifest sha256 fill-in when Release artifacts ship, and the 5 non-blocking follow-ups above.

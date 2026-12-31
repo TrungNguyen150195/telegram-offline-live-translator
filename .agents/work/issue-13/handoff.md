@@ -2,7 +2,7 @@
 - **Type:** Bug
 - **Issue:** #13 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/13)
 - **Branch:** `fix/issue-13-tts-skipped-lines` (fix to be delivered on PR #12 branch `feat/issue-11-per-speaker-voices` — regression introduced there, PR still open)
-- **Current Stage:** READY_FOR_MERGE
+- **Current Stage:** MERGED (PR #12 -> main, commit 0994784)
 - **QA Retry Count:** 1 / 2
 
 ## BA Specification

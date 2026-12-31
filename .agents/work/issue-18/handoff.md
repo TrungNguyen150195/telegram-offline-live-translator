@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #18 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/18)
 - **Branch:** `feat/issue-18-speech-rate-slider` (delivered as additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` — PR body will gain `Closes #18`)
-- **Current Stage:** READY_FOR_MERGE
+- **Current Stage:** MERGED (PR #12 -> main, commit 0994784)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification

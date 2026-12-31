@@ -2,7 +2,7 @@
 - **Type:** Bug
 - **Issue:** #15 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/15)
 - **Branch:** additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` (regression of #14 scope, PR still open; PR body will gain `Fixes #15`)
-- **Current Stage:** DEV
+- **Current Stage:** MERGED (PR #12 -> main, commit 0994784)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification

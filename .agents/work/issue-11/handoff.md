@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #11 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/11)
 - **Branch:** `feat/issue-11-per-speaker-voices`
-- **Current Stage:** READY_FOR_MERGE
+- **Current Stage:** MERGED (PR #12 -> main, commit 0994784)
 - **QA Retry Count:** 1 / 2
 
 ## BA Specification

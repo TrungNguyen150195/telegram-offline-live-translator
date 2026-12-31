@@ -2,7 +2,7 @@
 - **Type:** Bug (AC-9 distinctness promise not met perceptually) + new pack scope
 - **Issue:** #14 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/14)
 - **Branch:** delivered as additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` (depends on its variant/voice-plan plumbing; PR body will gain `Fixes #14`)
-- **Current Stage:** READY_FOR_MERGE (pending release asset upload)
+- **Current Stage:** MERGED (PR #12 -> main, commit 0994784)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification

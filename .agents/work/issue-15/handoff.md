@@ -59,7 +59,19 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (`Fixes #15`)**
 
 ## QA Verification
-- **Verdict:** PENDING
+- **Verdict:** PASS (routing poison fixed + offer gated; all gates green; reported repro addressed)
 - **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+  - **AC-1 PASS:** `refreshInstalled` now marks a language neural-capable ONLY when the base `tts-<lang>` pack is present (src/speech/neural.ts — base gate on the variant scan); variant-only install leaves `canSpeak === false` (tests/variant-routing.test.ts AC-1 cases).
+  - **AC-2 PASS:** variant-only install → adaptive speaker routes directly to Web Speech, no neural attempt, no "pack not installed" banner, line spoken exactly once; per-speaker pitch/rate offsets still apply (tests/variant-routing.test.ts AC-2 + fallback-routing tests).
+  - **AC-3 PASS:** installing the base after the variants yields full per-speaker distinctness with ZERO re-download — `loads` shows only the variant-1 load, never a base re-read (tests/variant-routing.test.ts AC-3).
+  - **AC-4 PASS:** base removal/eviction silently degrades to Web Speech (no crash, no spurious banner); reinstalling the base restores the neural path (tests/variant-routing.test.ts AC-4).
+  - **AC-5 PASS:** variant offer fires only when `neuralSpeaker.canSpeak(...)` is true (App.tsx onTranslated gate); without the base pack the offer never appears.
+  - **AC-6 PASS:** with the base missing, the single prompt path is the existing base-pack offer (`onNeuralMissing` → `NeuralVoiceOffer`); the bogus "not installed" banner is gone because the poisoned neural attempt no longer happens (routing fixed at the source).
+  - **AC-7 PASS:** decline keeps the Web Speech fallback; the once-per-language policy (issue #14) is untouched — the gate only decides whether the offer mechanism runs, not its one-time semantics.
+  - **AC-8 PASS:** accepting the offer installs via the consented pipeline; a failed/missing manifest asset surfaces the existing AC-15 actionable error (installVariantVoice catch → setDownloadError) and leaves no unusable state (unchanged from the #14 flow, now reachable only with the base installed).
+  - **AC-9 PASS (non-regression):** per-speaker mapping, wrap offsets, Speaker-1 baseline, toggle/pair-switch behavior unchanged (full suite green).
+  - **AC-10 PASS (non-regression):** #13 queue/cache semantics unchanged — the fix only narrowed the routing gate + offer predicate; queue, dedupe, cancel/epoch paths untouched.
+  - **AC-11 PASS (non-regression):** offer-once policy, consent-before-download, offline no-prompt, variant-packs-out-of-requiredPackIds all unchanged.
+  - **AC-12 PASS (non-regression):** zero-cloud invariant intact (speak path never touches the network); full suite passes; new tests are headless-deterministic.
+- **Regression Suite Status:** `npm test` **316 passed (33 files)** — matches dev's claim; `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0. Tests purely additive vs the previous PR #12 head (+186 lines: tests/variant-routing.test.ts; no deletions, no weakened assertions).
+- **Failure Details (if FAIL):** none.

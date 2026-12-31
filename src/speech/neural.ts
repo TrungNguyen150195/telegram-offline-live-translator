@@ -462,6 +462,9 @@ export class NeuralTtsSpeaker {
         id: loadId,
         config,
         model,
+        // Issue #16 (AC-1/AC-7): the worker prefixes its error messages with
+        // this so the App banner / QA logs identify WHICH voice failed.
+        packId: `tts-${lang}-${variant}`.replace('-0', ''),
         piperBase: resolveBase('wasm/piper/'),
         onnxBase: resolveBase('wasm/piper/onnx/'),
       },

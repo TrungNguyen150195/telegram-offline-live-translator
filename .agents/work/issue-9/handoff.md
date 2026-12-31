@@ -111,3 +111,11 @@ The neural worker loaded piper-tts-web at RUNTIME via `import('/wasm/piper/piper
 
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 204/204 ✅ (25 files), build ✅ (11.0 s; neural worker chunk emitted). CI intentionally not watched.
+
+## QA Re-verification (issue #9, head `ead5d30`) — PASS
+- **Verdict: PASS** (was FAIL on D1; both defects verified fixed and test-pinned). Clean worktree at `ead5d30` = PR #6 headRefOid, `npm ci`, headless only, no CI, no state changes.
+- **Gates:** lint PASS · typecheck PASS · `npm test` PASS — **25 files / 204 tests** · build PASS (main bundle 57.69 kB / 20.85 gzip; `neural.worker-*.js` 46 MB lazy chunk, fetched only on first neural use).
+- **D1 fixed:** facade `setEnabled(false)` cancels neural (parity with Web Speech semantics, test-pinned). **D2 fixed:** refs for `neuralOffer`/`download` in the memoized speaker closures. **D2b (coordinator-found concurrent-install race) fixed:** module-level single-flight registry in `store.ts` (dedupes across instances) + same-id serialization in `installer.ts`; 4-quadrant test coverage.
+- **Build-time bundling fix verified:** piper-tts-web (bundler-targeted build: bare `@huggingface/transformers` import + package-relative chunks — could never load from `/wasm/piper/`) now bundled into the worker by Vite; runtime dynamic import removed; zero-cloud audit of the BUILT chunk passes (single jsdelivr string is the inert library default; three `wasmPaths` writes all same-origin; final re-assert immediately after engine construction; no HF voice provider — test-pinned).
+- **AC-NTTS-1..8:** all PASS except NTTS-7 (device latency) DEFERRED per spec — E2E confirms functional synthesis (coordinator: 0 Web Speech calls post-install, 2 WebAudio playbacks of synthesized buffers, no errors).
+- **Non-blocking follow-ups:** declare `onnxruntime-web` explicitly in package.json; long-text synthesis chunking/cap; AC-NTTS-7 device numbers; handoff bundle-size wording; duplicate ort wasm in dist/assets (harmless).

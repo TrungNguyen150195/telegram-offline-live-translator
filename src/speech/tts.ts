@@ -148,7 +148,7 @@ export interface Speaker {
 }
 
 const FALLBACK_HINT = (locale: string) =>
-  `No ${locale} speech voice is installed on this device — speech uses the default voice. Install a ${locale} system voice for correct pronunciation: macOS: System Settings > Accessibility > Spoken Content > System voice > Manage Voices; Windows: Settings > Time & Language > Speech; Linux: your speech-dispatcher/TTS settings.`;
+  `No ${locale} speech voice is installed on this device — speech uses the default voice. Install a ${locale} system voice for correct pronunciation: iOS: Settings > Accessibility > Read & Speak (Spoken Content on older iOS) > Voices > ${locale}; macOS: System Settings > Accessibility > Spoken Content > System voice > Manage Voices; Windows: Settings > Time & Language > Speech; Linux: your speech-dispatcher/TTS settings.`;
 
 /** Grace period before an EMPTY voice list counts as "no voice installed". */
 const DEFAULT_GRACE_MS = 2000;

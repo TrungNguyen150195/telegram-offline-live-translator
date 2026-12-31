@@ -43,8 +43,30 @@ const log = (step: string, extra = ''): void => {
   show(`${step}${extra ? ' — ' + extra : ''}`);
 };
 
+
+/** Dump speechSynthesis availability + full voice list (device TTS debugging). */
+function dumpVoices(): void {
+  const synth = typeof globalThis !== 'undefined' ? globalThis.speechSynthesis : undefined;
+  if (!synth) {
+    show('speechSynthesis: NOT AVAILABLE in this WebView ❌');
+    return;
+  }
+  const voices = synth.getVoices() ?? [];
+  show(`speechSynthesis: available, ${voices.length} voices`);
+  const vi = voices.filter((v) => /^vi/i.test(v.lang ?? ''));
+  const de = voices.filter((v) => /^de/i.test(v.lang ?? ''));
+  const fmt = (v: { name?: string; lang?: string; localService?: boolean }) =>
+    `  - ${v.name} [${v.lang}] local=${String(v.localService)}`;
+  if (vi.length === 0) show('  vi voices: NONE — install: Cai dat > Tro nen > Noi dung duoc noi > Giong noi > Tieng Viet');
+  else vi.forEach((v) => show(fmt(v)));
+  if (de.length === 0) show('  de voices: NONE (German system voice not installed)');
+  else de.slice(0, 4).forEach((v) => show(fmt(v)));
+  show(`  (total voices listed: ${voices.length})`);
+}
+
 export async function runSelfTest(pair: LangPair): Promise<void> {
   log('start', `pair=${pair}`);
+  dumpVoices();
   try {
     const store = new ModelStore(new CacheStoragePackCache());
     log('model-gate: downloading missing packs…');

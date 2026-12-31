@@ -51,6 +51,25 @@ type Screen =
   | { kind: 'session-invalid'; reason: string }
   | { kind: 'ready' };
 
+/**
+ * Test-only since #32 (clean refresh): no production consumer — boot/pipeline
+ * restore was removed. Kept for the storage-only transcripts design and a
+ * future history UI; do not delete in this issue.
+ *
+ * Semantics unchanged from the pre-#32 helper: capped restore of the most
+ * recent persisted history for the pair (best-effort; never throws).
+ */
+export function restoreCaptions(transcripts: TranscriptsStore, forPair: LangPair): Caption[] {
+  try {
+    return transcripts
+      .listRecent(CAPTION_WINDOW_CAP)
+      .filter((t) => t.pair === forPair)
+      .map(transcriptToCaption);
+  } catch {
+    return []; // restore is best-effort; never blocks boot or a session
+  }
+}
+
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
   const [pair, setPair] = useState<LangPair>('de->en');
@@ -83,18 +102,6 @@ export function App() {
   function transcripts(): TranscriptsStore {
     if (!transcriptsRef.current) transcriptsRef.current = new TranscriptsStore();
     return transcriptsRef.current;
-  }
-
-  /** Issue #24 (AC-2): capped restore of persisted history for the pair. */
-  function restoreCaptions(forPair: LangPair): Caption[] {
-    try {
-      return transcripts()
-        .listRecent(CAPTION_WINDOW_CAP)
-        .filter((t) => t.pair === forPair)
-        .map(transcriptToCaption);
-    } catch {
-      return []; // restore is best-effort; never blocks boot or a session
-    }
   }
 
   // Issues #7 + #9: speak finalized translations aloud. The facade routes
@@ -202,9 +209,9 @@ export function App() {
       } else {
         setDemoMode(true);
       }
-      // Issue #24 (AC-2): boot restore — at most the most recent
-      // CAPTION_WINDOW_CAP entries enter memory; storage stays untouched.
-      setCaptions(restoreCaptions(pair));
+      // Issue #32 (clean refresh): boot renders a clean slate — zero captions,
+      // zero transcript reads. Persisted transcripts stay storage-only (#24
+      // machinery kept); they are never auto-rendered on boot.
       setScreen({ kind: 'ready' });
     })();
   }, []);
@@ -287,17 +294,17 @@ export function App() {
 
   // Issue #28: memory watchdog (AC-WD-1..6), started once the app reaches
   // the ready screen. Boot first consumes the `watchdog.reloading` marker
-  // left by an auto-reload (toast + clear; the #24 restore path above has
-  // already rehydrated the captions — nothing new is persisted), then the
-  // sampler runs (or disables itself with one debug log when
-  // `performance.memory` is absent, AC-WD-5).
+  // left by an auto-reload (toast + clear), then the sampler runs (or
+  // disables itself with one debug log when `performance.memory` is absent,
+  // AC-WD-5). Since #32 the post-reload view starts clean (no restored
+  // captions) — the toast wording reflects that.
   useEffect(() => {
     if (screen.kind !== 'ready') return;
     const storage = safeSessionStorage();
     const bootMarker = readReloadMarker(storage);
     clearReloadMarker(storage); // must not survive a subsequent manual reload
     if (bootMarker) {
-      setWatchdogToast('Reloaded to free memory');
+      setWatchdogToast('Restarted to free memory. Captions start fresh.');
       window.setTimeout(() => setWatchdogToast(null), BOOT_TOAST_MS);
     }
     const watchdog = createMemoryWatchdog({
@@ -385,9 +392,11 @@ export function App() {
     engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
       initialPair: pair, // honor a pre-Start pair selection (AC-8 start state)
-      // Issue #24 (AC-2): restore the persisted history window into pipeline
-      // state so the display survives Start/stop cycles (storage keeps all).
-      initialCaptions: restoreCaptions(pair),
+      // Issue #32 (clean refresh): the pipeline is no longer seeded with
+      // restored captions — every session starts empty; the first caption
+      // comes from live ASR. In-session stop/start memory semantics (#24
+      // AC-16) are unchanged.
+      initialCaptions: [],
       getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
       getMtEngine: (p) => engineCtx.getMt(p),
       latency,
@@ -621,7 +630,7 @@ export function App() {
         </div>
       )}
       {/* Issue #28 (AC-WD-4): small auto-dismissing toast after an
-          auto-reload (marker consumed; session restored from storage). */}
+          auto-reload (marker consumed; #32: the view starts fresh). */}
       {watchdogToast && (
         <div class="banner info" role="status">
           {watchdogToast}

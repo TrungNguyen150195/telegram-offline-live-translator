@@ -18,8 +18,9 @@
  *  - Reload flow: sessionStorage marker (`watchdog.reloading`) — best-effort,
  *    storage failures are caught and never abort the flow — then a ~3 s
  *    notice, then `location.reload()`. Boot consumes the marker and shows a
- *    small "reloaded to free memory" toast (the #24 restore path rehydrates
- *    the session; nothing new is persisted).
+ *    small "Restarted to free memory. Captions start fresh." toast (#32:
+ *    the post-reload view starts clean — no restored captions; nothing new
+ *    is persisted).
  *  - Reload-loop guard: if the marker was present at boot and the threshold
  *    is breached again within 2 minutes, the watchdog SUPPRESSES auto-reload
  *    for the rest of the session (warning log + persistent banner callback);

@@ -22,12 +22,20 @@ import { isLlmPair, LLM_MT_PACK_ID } from '../../models/packIds';
 import type { MtEngine, TranslationResult } from '../translator';
 import { buildLlmPrompt, LLM_MAX_TOKENS, LLM_TEMPERATURE, parseContextInput, sanitizeLlmOutput } from './prompt';
 import type { LlmRuntime, LlmRuntimeFactory } from './runtime';
+import { diagLog } from '../../shared/diag';
 
 export interface LlmMtEngineDeps {
   /** Builds the runtime (WebGPU or Wllama CPU); injectable for tests. */
   createRuntime: LlmRuntimeFactory;
   /** Loads the GGUF pack bytes from the ModelStore cache (SHA-verified). */
   loadPackBytes: (packId: string) => Promise<Uint8Array | undefined>;
+  /**
+   * Issue #46 device QA: preferred file-backed load (OPFS File). The wllama
+   * model loader reads a file-backed Blob lazily — loading a 462 MB model
+   * from an in-heap buffer jetsam-killed the WebView process. Optional; the
+   * bytes path stays as the fallback (and for tests).
+   */
+  loadPackFile?: (packId: string) => Promise<File | undefined>;
   /** Injectable clock for the per-pass timing (tests). */
   now?: () => number;
 }
@@ -44,6 +52,16 @@ export class LlmMtEngine implements MtEngine {
     }
     if (this.loadPromise) return this.loadPromise;
     this.loadPromise = (async () => {
+      diagLog('llm: reading model pack from store…');
+      const file = await this.deps.loadPackFile?.(LLM_MT_PACK_ID);
+      if (file) {
+        diagLog(`llm: file-backed pack (${(file.size / 1048576).toFixed(0)} MB), creating runtime…`);
+        const runtime = await this.deps.createRuntime();
+        await runtime.load(file);
+        this.runtime = runtime;
+        diagLog('llm: engine READY');
+        return;
+      }
       const bytes = await this.deps.loadPackBytes(LLM_MT_PACK_ID);
       if (!bytes) {
         throw new AppError(
@@ -52,9 +70,11 @@ export class LlmMtEngine implements MtEngine {
           true,
         );
       }
+      diagLog('llm: creating runtime (worker + wasm)…');
       const runtime = await this.deps.createRuntime();
       await runtime.load(bytes);
       this.runtime = runtime;
+      diagLog('llm: engine READY');
     })().catch((err: Error) => {
       // Allow a retry on the next call after a failed load (same pattern as
       // BergamotMtEngine's failed boot).
@@ -76,6 +96,7 @@ export class LlmMtEngine implements MtEngine {
     }
     const { context, sentence } = parseContextInput(text);
     const prompt = buildLlmPrompt(context, sentence, from, to);
+    diagLog(`llm: translating (${text.length} chars)…`);
     const raw = await runtime.generate({
       system: prompt.system,
       user: prompt.user,
@@ -83,6 +104,7 @@ export class LlmMtEngine implements MtEngine {
       temperature: LLM_TEMPERATURE,
     });
     const translation = sanitizeLlmOutput(raw);
+    diagLog('llm: translation done');
     // Context-carrying call: echo the input context lines verbatim ahead of
     // the fresh translation so the pipeline's stripContextTranslation extracts
     // exactly the final-sentence translation (AC-LLM-3, see file header).

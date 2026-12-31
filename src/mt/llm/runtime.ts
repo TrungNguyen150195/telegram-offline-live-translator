@@ -28,7 +28,7 @@ export interface LlmRuntime {
   /** Which runtime flavor this instance runs — drives the engine indicator. */
   readonly kind: 'webgpu' | 'cpu';
   /** Load the GGUF weights (bytes from the ModelStore cache — offline). */
-  load(modelBytes: Uint8Array): Promise<void>;
+  load(model: Uint8Array | Blob): Promise<void>;
   /** One bounded generation; resolves with the raw model output. */
   generate(request: LlmGenerateRequest): Promise<string>;
   /** Terminate the runtime worker(s) and free the weights/KV cache. */

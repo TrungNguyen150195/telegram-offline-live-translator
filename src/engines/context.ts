@@ -14,6 +14,7 @@ import { type MtEngine } from '../mt/translator';
 import { BergamotMtEngine, type MtWorkerFactory } from '../mt/real';
 import { MockMtEngine } from '../mt/mock';
 import { FallbackMtEngine } from '../mt/llm/llmFallback';
+import { NativeMtEngine } from '../mt/native/nativeEngine';
 import { LlmMtEngine } from '../mt/llm/llmEngine';
 import { createWllamaLlmRuntime } from '../mt/llm/wllamaRuntime';
 import type { LlmRuntimeFactory } from '../mt/llm/runtime';
@@ -26,6 +27,7 @@ import type { MtWorkerLike } from '../mt/real';
 
 /** UI label per LLM engine kind (#44 AC-LLM-5/13). */
 export const LLM_ENGINE_LABELS: Record<LlmEngineKind, string> = {
+  native: 'Apple · Native',
   'llm-webgpu': 'LLM · WebGPU',
   'llm-cpu': 'LLM · CPU',
 };
@@ -107,22 +109,43 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   /** Which routing the last getMt() call used (drives worker disposal on switch). */
   let lastMtRoute: 'llm' | 'bergamot' | null = null;
 
-  const createLlmEngine = (): FallbackMtEngine =>
+  const createLlmRuntimeEngine = (): FallbackMtEngine =>
     new FallbackMtEngine({
       primary: new LlmMtEngine({
         createRuntime:
           opts.createLlmRuntime ??
           (() =>
-            createWllamaLlmRuntime({ gpuLayers: mtEngineKind === 'llm-cpu' ? 0 : -1 })),
+            createWllamaLlmRuntime({ gpuLayers: -1 })),
         loadPackBytes: (packId) => opts.store.load(packId),
+        loadPackFile: (packId) => opts.store.loadFile(packId),
       }),
       createFallback: () => createBergamot(),
       onFallback: (reason) => {
-        // AC-LLM-7: NEVER a silent fallback — banner + indicator switch.
         opts.onMtEngineChange?.('Bergamot');
         opts.onEngineError?.(
           `LLM translation unavailable (${reason}) — switched to Bergamot.`,
         );
+      },
+    });
+
+  // Issue #44 device QA: the LLM engine is PRIMARY for de<->vi (context-aware,
+  // natural translations); the native system engine is the first fallback, then
+  // the bare Bergamot path below.
+  const createNativeEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new NativeMtEngine(),
+      createFallback: () => createLlmRuntimeEngine(),
+      onFallback: (reason) => {
+        opts.onEngineError?.(`Native translation unavailable (${reason}) — falling back.`);
+      },
+    });
+
+  const createLlmFirstEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: createLlmRuntimeEngine(),
+      createFallback: () => createNativeEngine(),
+      onFallback: (reason) => {
+        opts.onEngineError?.(`LLM primary unavailable (${reason}) — falling back to the native engine.`);
       },
     });
 
@@ -171,7 +194,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
           bergamotEngine.dispose();
           bergamotEngine = null;
         }
-        if (!llmFallbackEngine) llmFallbackEngine = createLlmEngine();
+        if (!llmFallbackEngine) llmFallbackEngine = createLlmFirstEngine();
         lastMtRoute = 'llm';
         await llmFallbackEngine.loadPair(pair);
         return llmFallbackEngine;

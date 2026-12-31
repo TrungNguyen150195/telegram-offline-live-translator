@@ -10,6 +10,22 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
+
+// The native (system Translation) bridge is stubbed so the de<->vi routing
+// exercises the same native-first chain the device build uses (issue #44).
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@capacitor/core')>();
+  return {
+    ...actual,
+    registerPlugin: (name: string) =>
+      name === 'TranslationBridge'
+        ? {
+            isSupported: async () => ({ supported: true }),
+            translate: async (opts: { text: string }) => ({ text: `[native] ${opts.text}` }),
+          }
+        : actual.registerPlugin(name),
+  };
+});
 import { App } from '../src/app/App';
 import { planModelsForPair } from '../src/app/modelGate';
 import { ModelStore } from '../src/models/store';
@@ -312,32 +328,19 @@ describe('App pair-switch consent flow (issue #10, AC-DL-4)', () => {
     buttonByText(container, 'Start')!.click();
     await waitFor(container, () => !!buttonByText(container, 'Stop'), 'session started');
 
-    // Hot-switch to de->vi (bergamot-en-vi missing) -> consent prompt, no download.
+    // Issue #44 device QA (Option A): the de<->vi switch now runs on the
+    // system translation engine — ZERO pack downloads, NO consent prompt
+    // (the old bergamot-en-vi consent flow is gone with the native path).
+    localStorage.setItem('llm-mt.v1', 'on'); // enable the native-first MT path
     const selectorButton = [...container.querySelectorAll('button')].find((b) => b.textContent === 'de->vi')!;
     selectorButton.click();
-    await waitFor(container, () => !!buttonByText(container, 'Download'), 'switch consent banner');
-    expect(container.textContent).toMatch(/bergamot-en-vi/);
-    expect(calls.filter((u) => u.includes('.bin'))).toEqual([]); // nothing downloaded yet
-    expect(!!buttonByText(container, 'Stop')).toBe(true); // session keeps running
-
-    // Cancel: stays on the current working pair, no broken state.
-    buttonByText(container, 'Cancel')!.click();
-    await waitFor(container, () => !container.textContent?.includes('Download now?'), 'banner dismissed');
-    expect(!!buttonByText(container, 'Stop')).toBe(true); // session intact
-    expect(calls.filter((u) => u.includes('.bin'))).toEqual([]);
-    const activePair = [...container.querySelectorAll('[role="radio"]')].find((b) => b.getAttribute('aria-checked') === 'true');
-    expect(activePair?.textContent).toBe('de->en'); // still on the old pair
-
-    // Confirm: download then the switch completes (AC-8 semantics).
-    selectorButton.click();
-    await waitFor(container, () => !!buttonByText(container, 'Download'), 'consent again');
-    buttonByText(container, 'Download')!.click();
     await waitFor(container, () => {
       const checked = [...container.querySelectorAll('[role="radio"]')].find((b) => b.getAttribute('aria-checked') === 'true');
       return checked?.textContent === 'de->vi';
-    }, 'switch completed');
-    expect(!!buttonByText(container, 'Stop')).toBe(true); // no reload, session continues
-    expect(container.textContent).not.toContain('Download now?');
+    }, 'switch completed without consent');
+    expect(container.textContent).not.toContain('Download now?'); // no prompt
+    expect(calls.filter((u) => u.includes('.bin'))).toEqual([]); // zero downloads
+    expect(!!buttonByText(container, 'Stop')).toBe(true); // session continues, no reload
   });
 });
 

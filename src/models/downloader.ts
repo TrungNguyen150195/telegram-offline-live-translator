@@ -4,6 +4,7 @@
  * from a previous partial buffer, and verifies the SHA-256 checksum before
  * the bytes are handed to the installer.
  */
+import { diagLog } from '../shared/diag';
 import { AppError, ErrorCode } from '../shared/errors';
 import { sha256Hex } from './checksum';
 
@@ -25,7 +26,9 @@ export interface DownloadOptions {
 }
 
 export class Downloader {
+  private lastQuarter = 0; // [diag] per-download milestone tracker
   async download(url: string, opts: DownloadOptions): Promise<Uint8Array> {
+    this.lastQuarter = 0; // [diag] per-download milestone tracker
     const fetchFn = opts.fetchFn ?? fetch;
     const headers: Record<string, string> = {};
     if (opts.resumeFrom && opts.resumeFrom.byteLength > 0) {
@@ -65,6 +68,14 @@ export class Downloader {
           totalBytes: opts.totalBytes,
           fraction: opts.totalBytes > 0 ? received / opts.totalBytes : 0,
         });
+        // [diag] milestone log every 25% (issue #46 investigation)
+        const quarter = Math.floor((received / Math.max(1, opts.totalBytes)) * 4);
+        if (quarter > (this.lastQuarter ?? 0)) {
+          this.lastQuarter = quarter;
+          // [diag] on-screen milestone (issue #46 investigation)
+          diagLog(`download ${(received / 1048576).toFixed(0)} MB / ${(opts.totalBytes / 1048576).toFixed(0)} MB`);
+          console.debug(`[model-gate] download progress: ${received} / ${opts.totalBytes} bytes`);
+        }
       }
     } catch (err) {
       throw new AppError(ErrorCode.NetworkOffline, 'Connection lost during download', true, err);

@@ -23,7 +23,7 @@ import {
   type EngineMode,
 } from '../engines/selection';
 import { ModelStore } from '../models/store';
-import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
+import { IndexedDbPackCache } from '../models/idbPackCache';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
@@ -37,10 +37,11 @@ import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { fetchManifestWithLocalOverride } from '../models/planner';
-import { neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
+import { isLlmPair, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
 import { llmMtForPair } from '../mt/llm/llmFlag';
 import { LLM_ENGINE_LABELS } from '../engines/context';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
+import { subscribeDiag, getDiagLines, getLastDiagLine, diagLog } from '../shared/diag';
 import { TranscriptsStore, transcriptToCaption } from '../session/transcripts';
 // Issue #28: memory watchdog (sampler + auto-soft-reload + boot toast).
 import {
@@ -52,6 +53,8 @@ import {
   safeSessionStorage,
 } from './memoryWatchdog';
 import type { Lang } from '../shared/types';
+import { LlmMtEngine } from '../mt/llm/llmEngine';
+import { createWllamaLlmRuntime } from '../mt/llm/wllamaRuntime';
 
 type Screen =
   | { kind: 'loading' }
@@ -76,6 +79,24 @@ export function restoreCaptions(transcripts: TranscriptsStore, forPair: LangPair
   } catch {
     return []; // restore is best-effort; never blocks boot or a session
   }
+}
+
+
+/** [diag] on-screen event overlay for device debugging (issue #46). */
+function DiagOverlay() {
+  const [lines, setLines] = useState<string[]>([]);
+  useEffect(() => {
+    const off = subscribeDiag(() => setLines(getDiagLines()));
+    return off;
+  }, []);
+  const last = getLastDiagLine();
+  if (!lines.length && !last) return null;
+  return (
+    <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 99999, background: 'rgba(0,0,0,0.85)', color: '#0f0', fontSize: '9px', fontFamily: 'monospace', padding: '4px', maxHeight: '40vh', overflow: 'hidden' }}>
+      {last && <div style={{ color: '#fbbf24' }}>LAST-CRASH: {last}</div>}
+      {lines.slice(-8).map((l, i) => <div key={i}>{l}</div>)}
+    </div>
+  );
 }
 
 export function App() {
@@ -155,7 +176,7 @@ export function App() {
   const neuralSpeaker = useMemo(
     () =>
       createNeuralTtsSpeaker({
-        store: new ModelStore(new CacheStoragePackCache()),
+        store: new ModelStore(new IndexedDbPackCache()),
         // Neural synthesis failure -> actionable info banner + the failed
         // utterance falls back to Web Speech (never silently lost).
         onSynthesisError: (message, failed) => {
@@ -255,7 +276,7 @@ export function App() {
   }, [latency]);
 
   async function refreshStorage() {
-    const store = new ModelStore(new CacheStoragePackCache());
+    const store = new ModelStore(new IndexedDbPackCache());
     setStorageBytes(await store.totalBytes());
   }
 
@@ -263,6 +284,20 @@ export function App() {
   // the pack-id derivation follows the path (LLM pack INSTEAD of the two
   // Bergamot pivot legs — AC-LLM-6).
   function packIdsForPair(target: LangPair): string[] {
+    // Issue #44 device QA (Option A): the system translation engine serves
+    // de<->vi without any pack download — require only the ASR pack; the
+    // Bergamot/LLM packs download on demand only if the native path is
+    // unavailable (feature-flagged opt-out via ?nonative=1 keeps the old set).
+    try {
+      const isLlm = isLlmPair(target);
+      if (isLlm || typeof sessionStorage === 'undefined' || !sessionStorage.getItem('diag-nonative')) {
+        if (isLlm) {
+          // Native/system path serves de<->vi with zero packs; ASR pack only.
+          return [`tinyasr-${parsePair(target).from}`];
+        }
+        return requiredPackIds(target);
+      }
+    } catch { /* storage unavailable -> keep the full requirement */ }
     return llmMtForPair(target) ? requiredPackIdsForLlm(target) : requiredPackIds(target);
   }
 
@@ -301,7 +336,7 @@ export function App() {
     const offer = neuralOfferRef.current;
     if (!offer) return;
     const { lang } = offer;
-    const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
+    const store = new ModelStore(new IndexedDbPackCache(), new Downloader());
     try {
       const manifest = await fetchManifestWithLocalOverride(fetch);
       const pack = manifest.find((p) => p.id === neuralTtsPackId(lang));
@@ -327,7 +362,7 @@ export function App() {
       await neural.refreshInstalled(async () => []);
       return;
     }
-    const store = new ModelStore(new CacheStoragePackCache());
+    const store = new ModelStore(new IndexedDbPackCache());
     await neural.refreshInstalled(async () => (await store.listInstalled()).map((m) => m.id));
   }
 
@@ -375,7 +410,7 @@ export function App() {
     // calls; only genuinely missing packs hit the manifest/download path, and
     // a network failure there degrades to the dismissible non-blocking
     // offline banner instead of blocking the session.
-    const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
+    const store = new ModelStore(new IndexedDbPackCache(), new Downloader());
     const result = await ensureModelsForPair(
       {
         store,
@@ -399,7 +434,7 @@ export function App() {
     // prompts and zero downloads; missing+online packs require consent;
     // offline+missing keeps the non-blocking banner path (no prompt).
     const plan = await planModelsForPair(
-      { store: new ModelStore(new CacheStoragePackCache()), packIds: packIdsForPair },
+      { store: new ModelStore(new IndexedDbPackCache()), packIds: packIdsForPair },
       pair,
     );
     if (plan.error) {
@@ -416,6 +451,15 @@ export function App() {
 
   /** Consent granted (or nothing to download): ensure packs, then start. */
   async function beginSession(): Promise<void> {
+    try {
+      await beginSessionInner();
+    } catch (err) {
+      diagLog(`session BOOT FAILED: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
+      throw err;
+    }
+  }
+
+  async function beginSessionInner(): Promise<void> {
     if (!(await ensureModels(pair)).ok) return;
     // Engine selection (issue #2): real TinyASR/Bergamot/LLM WASM engines
     // whenever the packs are cached and the runtimes are present — including
@@ -423,8 +467,10 @@ export function App() {
     // #44: de<->vi prefers the direct LLM engine (WebGPU -> CPU probe chain)
     // with a visible Bergamot fallback; mocks are the last-resort fallback.
     // The active mode shows in the badge.
-    const engineStore = new ModelStore(new CacheStoragePackCache());
+    const engineStore = new ModelStore(new IndexedDbPackCache());
+    diagLog('session: gate passed, opening pack store…');
     const selection = await selectEngines(engineStore, pair);
+    diagLog('session: engines selected, booting context…');
     const mode: EngineMode = selection.mode;
     setEngineMode(mode);
     setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
@@ -445,6 +491,7 @@ export function App() {
         }
       },
     });
+    diagLog('session: engine context ready, starting pipeline…');
     engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
       initialPair: pair, // honor a pre-Start pair selection (AC-8 start state)
@@ -544,7 +591,7 @@ export function App() {
         // Issue #10 (AC-DL-4): ask before downloading the new pair's packs.
         // #44: LLM-aware plan for de<->vi (LLM pack instead of pivot legs).
         const plan = await planModelsForPair(
-          { store: new ModelStore(new CacheStoragePackCache()), packIds: packIdsForPair },
+          { store: new ModelStore(new IndexedDbPackCache()), packIds: packIdsForPair },
           next,
         );
         if (plan.error) {
@@ -567,7 +614,7 @@ export function App() {
       await hotSwitchPair(
         {
           ensureModels,
-          selectMode: (p) => selectEngines(new ModelStore(new CacheStoragePackCache()), p),
+          selectMode: (p) => selectEngines(new ModelStore(new IndexedDbPackCache()), p),
           currentMode: engineRef.current?.mode ?? engineMode,
           // #44 D1 fix: rebuild also when the MT engine kind changes
           // (Bergamot <-> LLM) — not only on real<->mock mode flips.
@@ -578,7 +625,7 @@ export function App() {
             engineRef.current?.dispose();
             engineRef.current = createEngineContext({
               mode,
-              store: new ModelStore(new CacheStoragePackCache()),
+              store: new ModelStore(new IndexedDbPackCache()),
               onEngineError: setEngineError,
               mtEngineKind: selection.mtEngine,
               onMtEngineChange: (label) => {
@@ -627,7 +674,7 @@ export function App() {
   }
 
   async function clearModels() {
-    const store = new ModelStore(new CacheStoragePackCache());
+    const store = new ModelStore(new IndexedDbPackCache());
     await store.clearAll(); // never touches transcripts (separate namespace)
     await refreshStorage();
   }
@@ -665,8 +712,28 @@ export function App() {
       void import('./selfTest').then(({ runVoiceProbe }) => runVoiceProbe());
     }
   };
+  const runLlmSelfTest = async () => {
+    diagLog('selftest: LLM standalone begin');
+    try {
+      const store = new ModelStore(new IndexedDbPackCache());
+      const engine = new LlmMtEngine({
+        createRuntime: () => createWllamaLlmRuntime({ gpuLayers: 0 }),
+        loadPackBytes: (id) => store.load(id),
+        loadPackFile: (id) => store.loadFile(id),
+      });
+      await engine.loadPair('de->vi');
+      diagLog('selftest: loaded, translating…');
+      const t0 = performance.now();
+      const out = await engine.translate('Ich habe einen Hund.', 'de', 'vi');
+      diagLog(`selftest: OK in ${Math.round(performance.now() - t0)}ms -> "${out.slice(0, 40)}"`);
+    } catch (err) {
+      diagLog(`selftest: FAILED ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   return (
     <div>
+      <DiagOverlay />
+      <button onClick={() => void runLlmSelfTest()} style={{ position: 'fixed', top: 70, right: 16, zIndex: 99999, fontSize: '14px', padding: '10px 16px', background: '#ffcc00', color: '#000', borderRadius: 8, fontWeight: 'bold' }}>LLM test</button>
       <h1>
         Live Translator{' '}
         <span class="engine-badge" data-engine={mtEngineLabel ?? engineMode} onClick={onBadgeTap}>

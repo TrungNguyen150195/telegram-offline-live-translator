@@ -17,6 +17,7 @@ import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { ensurePairModels, fetchManifestWithLocalOverride, requiredPackIds } from '../models/planner';
 import type { DownloadProgress } from '../models/downloader';
+import { diagLog } from '../shared/diag';
 
 export interface ModelGateResult {
   /** True when the session may start (cached packs usable). */
@@ -46,6 +47,7 @@ export async function ensureModelsForPair(
   pair: LangPair,
 ): Promise<ModelGateResult> {
   try {
+    diagLog('gate: start ensurePairModels');
     await ensurePairModels(
       deps.store,
       pair,
@@ -54,14 +56,18 @@ export async function ensureModelsForPair(
       deps.onProgress,
       deps.packIds ? { packIds: deps.packIds } : undefined,
     );
+    diagLog('gate: ensurePairModels OK');
     return { ok: true, offline: false, error: null };
   } catch (err) {
     const appErr = toAppError(err);
     // AC-14: offline with cached packs is non-blocking — degrade to the
     // dismissible banner and start the session from cache.
+    diagLog(`gate: result=${appErr.code} ${appErr.message.slice(0, 80)}`);
     if (appErr.code === ErrorCode.NetworkOffline) {
       return { ok: true, offline: true, error: null };
     }
+    // [diag] surface gate failures in the device console (issue #46 investigation)
+    console.error('[model-gate] failed:', appErr.code, appErr.message);
     return { ok: false, offline: false, error: gateErrorMessage(appErr) };
   }
 }

@@ -36,6 +36,15 @@ import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
 import { TranscriptsStore, transcriptToCaption } from '../session/transcripts';
+// Issue #28: memory watchdog (sampler + auto-soft-reload + boot toast).
+import {
+  BOOT_TOAST_MS,
+  clearReloadMarker,
+  createMemoryWatchdog,
+  productionHeapBytes,
+  readReloadMarker,
+  safeSessionStorage,
+} from './memoryWatchdog';
 import type { Lang } from '../shared/types';
 
 type Screen =
@@ -62,6 +71,12 @@ export function App() {
   // Issue #24 (AC-6): transcript persistence failures surface as an
   // actionable banner — never a crash, and the session continues.
   const [storageError, setStorageError] = useState<string | null>(null);
+  // Issue #28 (AC-WD-4): watchdog notice (non-dismissable, ~3 s before the
+  // soft reload), boot toast after an auto-reload, and the reload-loop
+  // guard's persistent banner (AC-WD-6).
+  const [watchdogNotice, setWatchdogNotice] = useState(false);
+  const [watchdogToast, setWatchdogToast] = useState<string | null>(null);
+  const [watchdogSuppressed, setWatchdogSuppressed] = useState(false);
 
   // Issue #24: transcript persistence/restore (own namespace, separate from
   // the model cache). Full history is persisted; only the render window
@@ -270,6 +285,39 @@ export function App() {
   useEffect(() => {
     if (screen.kind === 'ready') void refreshStorage();
     if (screen.kind === 'ready') void refreshNeuralPacks(neuralSpeaker);
+  }, [screen.kind, neuralSpeaker]);
+
+  // Issue #28: memory watchdog (AC-WD-1..6), started once the app reaches
+  // the ready screen. Boot first consumes the `watchdog.reloading` marker
+  // left by an auto-reload (toast + clear; the #24 restore path above has
+  // already rehydrated the captions — nothing new is persisted), then the
+  // sampler runs (or disables itself with one debug log when
+  // `performance.memory` is absent, AC-WD-5).
+  useEffect(() => {
+    if (screen.kind !== 'ready') return;
+    const storage = safeSessionStorage();
+    const bootMarker = readReloadMarker(storage);
+    clearReloadMarker(storage); // must not survive a subsequent manual reload
+    if (bootMarker) {
+      setWatchdogToast('Reloaded to free memory');
+      window.setTimeout(() => setWatchdogToast(null), BOOT_TOAST_MS);
+    }
+    const watchdog = createMemoryWatchdog({
+      heapBytes: productionHeapBytes,
+      isBusy: () =>
+        neuralSpeaker.isBusy() ||
+        // Edge case: a consented model download in flight is deferred exactly
+        // like mid-synthesis (a reload must not abort it mid-download).
+        downloadRef.current !== null,
+      residentStats: () => neuralSpeaker.residentStats(),
+      storage,
+      bootMarkerSeen: bootMarker !== null,
+      reload: () => window.location.reload(),
+      onNotice: () => setWatchdogNotice(true),
+      onSuppressed: () => setWatchdogSuppressed(true),
+    });
+    watchdog.start();
+    return () => watchdog.stop();
   }, [screen.kind, neuralSpeaker]);
 
   /**
@@ -629,6 +677,28 @@ export function App() {
       {engineError && <div class="banner warn">{engineError}</div>}
       {micError && <div class="banner warn">{micError}</div>}
       {downloadError && <div class="banner warn">{downloadError}</div>}
+      {/* Issue #28 (AC-WD-4): non-dismissable watchdog notice — the tab is
+          about to soft-reload (3 s) to free memory before V8 OOM-kills it. */}
+      {watchdogNotice && (
+        <div class="banner warn" role="status" aria-live="polite">
+          Restarting to free memory…
+        </div>
+      )}
+      {/* Issue #28 (AC-WD-4): small auto-dismissing toast after an
+          auto-reload (marker consumed; session restored from storage). */}
+      {watchdogToast && (
+        <div class="banner info" role="status">
+          {watchdogToast}
+        </div>
+      )}
+      {/* Issue #28 (AC-WD-6): reload-loop guard — auto-reload suppressed for
+          this session; the user must recover manually. */}
+      {watchdogSuppressed && (
+        <div class="banner warn" role="status" aria-live="polite">
+          Memory is critically high and the automatic restart was suppressed for this session. Stop the session or
+          reopen the app to free memory.
+        </div>
+      )}
       {pendingConsent && (
         <DownloadConsent
           packIds={pendingConsent.packs.map((p) => p.id)}

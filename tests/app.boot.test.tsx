@@ -175,3 +175,48 @@ describe('App boot restore (issue #24, AC-2)', () => {
     window.localStorage.clear();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #28 (AC-WD-4): boot after an auto-soft-reload — the
+// `watchdog.reloading` sessionStorage marker becomes a small auto-dismissing
+// info toast and is consumed at boot (never survives a subsequent reload);
+// with no marker, boot UX is byte-identical to pre-#28 (no toast).
+// ---------------------------------------------------------------------------
+describe('App boot after memory-watchdog reload (issue #28, AC-WD-4)', () => {
+  it('shows the "reloaded to free memory" toast when the marker is present and clears the marker', async () => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.sessionStorage.setItem('watchdog.reloading', JSON.stringify({ at: 12345, heap: 600 * 1024 * 1024 }));
+    stubTelegram({ initData: '', version: '6.0' });
+    stubCapabilities();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }));
+
+    const container = mountApp();
+    await waitFor(container, 'Live Translator');
+
+    expect(container.textContent).toContain('Reloaded to free memory');
+    expect(window.sessionStorage.getItem('watchdog.reloading')).toBeNull(); // consumed at boot
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+  });
+
+  it('no toast when the marker is absent (byte-identical boot to pre-#28)', async () => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    stubTelegram({ initData: '', version: '6.0' });
+    stubCapabilities();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }));
+
+    const container = mountApp();
+    await waitFor(container, 'Live Translator');
+
+    expect(container.textContent).not.toContain('Reloaded to free memory');
+    expect(container.textContent).not.toContain('Restarting to free memory');
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+  });
+});

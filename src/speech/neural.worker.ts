@@ -29,6 +29,8 @@ import * as Ort from 'onnxruntime-web';
 import { OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine } from 'piper-tts-web';
 import { MAX_DROP_FRACTION, validPhonemeIds, type PhonemeIdMap } from './phonemeGuard';
 import { resolvePackSpeakerId, type PiperVoiceConfig } from './neural';
+// Issue #28 (WD-7): session options for the ORT namespace (arena off).
+import { withoutCpuMemArena } from './ortSessionOptions';
 
 /** Voice data handed to the piper engine: [config, onnx model bytes]. */
 type VoiceData = [
@@ -74,7 +76,12 @@ async function buildEngine(bases: { piperBase: string; onnxBase: string }): Prom
   engine = new PiperWebEngine({
     // numThreads 1: avoids SharedArrayBuffer/cross-origin-isolation
     // requirements inside the worker (ort falls back cleanly).
-    onnxRuntime: new OnnxWebRuntime({ ort: Ort, basePath: bases.onnxBase, numThreads: 1 }),
+    // Issue #28 (WD-7): the ort namespace handed to piper has
+    // `InferenceSession.create` wrapped so every session is created with
+    // `{ enableCpuMemArena: false }` — an onnxruntime-web wasm-backend
+    // session option (piper-tts-web has no option passthrough of its own;
+    // smoke-checked: accepted by the wasm backend, output bit-identical).
+    onnxRuntime: new OnnxWebRuntime({ ort: withoutCpuMemArena(Ort), basePath: bases.onnxBase, numThreads: 1 }),
     // Issue #16 (AC-2/AC-3): filter out-of-map phoneme ids BEFORE the ONNX
     // call — the raw espeak codes the phonemizer emits can exceed the voice
     // model's trained id space (crash class: Gather OOB). Degenerate

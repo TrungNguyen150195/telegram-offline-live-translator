@@ -8,6 +8,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { withoutCpuMemArena } from '../src/speech/ortSessionOptions';
 import {
   NEURAL_TTS_MODEL_FILE,
   NEURAL_TTS_CONFIG_FILE,
@@ -546,7 +547,9 @@ describe('neural worker zero-cloud configuration', () => {
   const workerSrc = readFileSync(new URL('../src/speech/neural.worker.ts', import.meta.url), 'utf8');
 
   it('pins ort wasmPaths to the main-thread-provided same-origin asset dir (explicit basePath + re-assert)', () => {
-    expect(workerSrc).toMatch(/new OnnxWebRuntime\(\{ ort: Ort, basePath: bases\.onnxBase/);
+    // Issue #28 (WD-7): the ort namespace is wrapped to force the
+    // enableCpuMemArena: false session option (see WD-7 describes below).
+    expect(workerSrc).toMatch(/new OnnxWebRuntime\(\{ ort: withoutCpuMemArena\(Ort\), basePath: bases\.onnxBase/);
     expect(workerSrc).toMatch(/Ort\.env\.wasm[\s\S]{0,60}wasmPaths\s*=\s*bases\.onnxBase/);
   });
 
@@ -772,5 +775,134 @@ describe('issue #26 — worker cache memory ceiling (AC-1..AC-4)', () => {
 
     expect(m.workers.length).toBeGreaterThan(0);
     expect(alive(m.workers)).toBe(0); // full teardown unchanged
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #28 — memory watchdog accessors (AC-WD-2/AC-WD-3): read-only
+// residentStats() / isBusy() on NeuralTtsSpeaker. The watchdog OBSERVES the
+// queue machine; these accessors must never mutate anything.
+// ---------------------------------------------------------------------------
+describe('issue #28 — NeuralTtsSpeaker watchdog accessors (AC-WD-2/AC-WD-3)', () => {
+  function sizedLoadVoice() {
+    const sizes: Record<Lang, number> = { de: 1000, en: 2000, vi: 3000 };
+    return {
+      loadVoice: async (lang: Lang) => ({
+        config: structuredClone(VOICE_CONFIG) as never,
+        model: new ArrayBuffer(sizes[lang]),
+      }),
+    };
+  }
+
+  it('isBusy(): true while a line is active / pre-roll in flight / queue non-empty; false when drained', async () => {
+    const { speaker, workers, endFirst } = makeNeural({
+      loadVoice: sizedLoadVoice().loadVoice as LoadVoiceFn,
+      configure: (w) => {
+        w.holdSynth = true;
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+
+    expect(speaker.isBusy()).toBe(false); // idle: no session, nothing queued
+
+    speaker.speakFinalized('s1', 'one', 'vi'); // ACTIVE in synthesis (held)
+    await flushAsync();
+    expect(speaker.isBusy()).toBe(true);
+
+    speaker.speakFinalized('s2', 'two', 'vi'); // queued
+    speaker.speakFinalized('s3', 'three', 'vi'); // queued
+    expect(speaker.isBusy()).toBe(true);
+
+    const worker = workers[0];
+    worker.holdSynth = false;
+    worker.replySynth(2, 'one'); // s1 synthesizes -> plays
+    await flushAsync();
+    expect(speaker.isBusy()).toBe(true); // playing + queue non-empty
+
+    endFirst(); // s1 ends -> s2 becomes active
+    await flushAsync();
+    expect(speaker.isBusy()).toBe(true); // s2 still active
+
+    endFirst(); // s2 ends -> s3 active
+    await flushAsync();
+    endFirst(); // s3 ends -> queue empty, nothing active
+    await flushAsync();
+    expect(speaker.isBusy()).toBe(false); // drained: reload may proceed
+  });
+
+  it('isBusy(): cancel() drains instantly (watchdog never stuck behind a cancel)', async () => {
+    const { speaker } = makeNeural({
+      configure: (w) => {
+        w.holdSynth = true;
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('s1', 'Chao', 'vi');
+    await flushAsync();
+    expect(speaker.isBusy()).toBe(true);
+    speaker.cancel();
+    expect(speaker.isBusy()).toBe(false);
+  });
+
+  it('residentStats(): loadedWorkers count + resident modelBytes totals (reuses #26/#27 state)', async () => {
+    const m = makeNeural({ loadVoice: sizedLoadVoice().loadVoice as LoadVoiceFn });
+    await m.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de']);
+
+    expect(m.speaker.residentStats()).toEqual({ loadedWorkers: 0, modelBytes: 0 }); // nothing loaded yet
+
+    m.speaker.speakFinalized('s1', 'Chao', 'vi'); // vi = 3000 bytes
+    await flushAsync();
+    expect(m.speaker.residentStats()).toEqual({ loadedWorkers: 1, modelBytes: 3000 });
+
+    m.endFirst();
+    await flushAsync();
+    m.speaker.speakFinalized('s2', 'Hallo', 'de'); // de = 1000 bytes (2nd worker)
+    await flushAsync();
+    expect(m.speaker.residentStats()).toEqual({ loadedWorkers: 2, modelBytes: 4000 });
+
+    m.speaker.cancel(); // full teardown -> empty residency
+    expect(m.speaker.residentStats()).toEqual({ loadedWorkers: 0, modelBytes: 0 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #28 (WD-7): Ort.InferenceSession.create is wrapped so every session
+// is created with `{ enableCpuMemArena: false }` (an onnxruntime-web
+// wasm-backend option — piper-tts-web exposes no option passthrough of its
+// own). Smoke-checked against the real wasm backend in Chrome (sessions
+// create; inference output bit-identical, maxDiff 0).
+// ---------------------------------------------------------------------------
+describe('issue #28 WD-7 — Ort.InferenceSession.create arena option', () => {
+  it('injects enableCpuMemArena:false into every create call (piper passes NO options)', async () => {
+    const create = vi.fn(async (..._args: unknown[]) => ({}));
+    const wrapped = withoutCpuMemArena({ InferenceSession: { create } });
+    await wrapped.InferenceSession.create(new Uint8Array([1, 2, 3]));
+    expect(create).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]), { enableCpuMemArena: false });
+  });
+
+  it('preserves caller-provided session options and only overrides the arena flag', async () => {
+    const create = vi.fn(async (..._args: unknown[]) => ({}));
+    const wrapped = withoutCpuMemArena({ InferenceSession: { create } });
+    await wrapped.InferenceSession.create(new Uint8Array([1]), { executionProviders: ['wasm'], numThreads: 1 });
+    expect(create).toHaveBeenCalledWith(new Uint8Array([1]), {
+      executionProviders: ['wasm'],
+      numThreads: 1,
+      enableCpuMemArena: false,
+    });
+  });
+
+  it('passes every OTHER namespace member through live (env stays the real object)', () => {
+    const env = { wasm: { wasmPaths: 'x' } };
+    const create = vi.fn(async (..._args: unknown[]) => ({}));
+    const ort = { InferenceSession: { create }, env, Tensor: class {} };
+    const wrapped = withoutCpuMemArena(ort);
+    expect(wrapped.env).toBe(env); // live reference, not a copy
+    expect(wrapped.Tensor).toBe(ort.Tensor);
+  });
+
+  it('worker wiring: the wrapped namespace is what reaches OnnxWebRuntime', () => {
+    const workerSrc = readFileSync(new URL('../src/speech/neural.worker.ts', import.meta.url), 'utf8');
+    expect(workerSrc).toMatch(/import \{ withoutCpuMemArena \} from '\.\/ortSessionOptions'/);
+    expect(workerSrc).toMatch(/ort: withoutCpuMemArena\(Ort\)/);
   });
 });

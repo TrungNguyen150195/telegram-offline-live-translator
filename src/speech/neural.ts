@@ -507,6 +507,25 @@ export class NeuralTtsSpeaker {
   }
 
   /**
+   * Read-only residency stats for the #28 memory-watchdog sampler log
+   * (AC-WD-2): reuses the existing `workers` map and `residentModelBytes()`
+   * — no new counters, no behavior change, never mutates state.
+   */
+  residentStats(): { loadedWorkers: number; modelBytes: number } {
+    return { loadedWorkers: this.workers.size, modelBytes: this.residentModelBytes() };
+  }
+
+  /**
+   * Read-only drain state for the #28 memory watchdog (AC-WD-3): true iff a
+   * line is ACTIVE (synth/play stage), a pre-roll is in flight, or the queue
+   * is non-empty — exactly the condition under which a reload must NOT
+   * start. Pure observation: the queue machine is never touched.
+   */
+  isBusy(): boolean {
+    return this.active !== null || this.preroll !== null || this.queue.length > 0;
+  }
+
+  /**
    * Evict (terminate) every cached worker whose language is NOT `target`
    * (issue #26, AC-2): after a pair switch only the new target language is
    * spoken, so "target-language-only residency" — workers of the previous

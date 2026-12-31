@@ -730,10 +730,12 @@ export function App() {
       diagLog(`selftest: FAILED ${err instanceof Error ? err.message : String(err)}`);
     }
   };
+  const diagMode = new URLSearchParams(window.location.search).has('diag') ||
+    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('diag-mode') === '1');
   return (
     <div>
-      <DiagOverlay />
-      <button onClick={() => void runLlmSelfTest()} style={{ position: 'fixed', top: 70, right: 16, zIndex: 99999, fontSize: '14px', padding: '10px 16px', background: '#ffcc00', color: '#000', borderRadius: 8, fontWeight: 'bold' }}>LLM test</button>
+      {diagMode && <DiagOverlay />}
+      {diagMode && <button onClick={() => void runLlmSelfTest()} style={{ position: 'fixed', top: 70, right: 16, zIndex: 99999, fontSize: '14px', padding: '10px 16px', background: '#ffcc00', color: '#000', borderRadius: 8, fontWeight: 'bold' }}>LLM test</button>}
       <h1>
         Live Translator{' '}
         <span class="engine-badge" data-engine={mtEngineLabel ?? engineMode} onClick={onBadgeTap}>

@@ -1,6 +1,7 @@
 /** Presentational components (AC-5..AC-10 UI surfaces). */
 import type { Caption, LangPair } from '../shared/types';
 import { SUPPORTED_PAIRS } from '../shared/languages';
+import { MAX_SPEAK_RATE, MIN_SPEAK_RATE, SPEAK_RATE_STEP, formatSpeechRate } from '../speech/speechRate';
 
 export function CaptionsView({ captions }: { captions: Caption[] }) {
   if (captions.length === 0) {
@@ -10,6 +11,9 @@ export function CaptionsView({ captions }: { captions: Caption[] }) {
     <ul class="captions">
       {captions.map((c) => (
         <li key={c.id} class={c.isPartial ? 'partial' : ''}>
+          {/* Diarized speaker label (issue #11, AC-2): shown on partial AND
+              final lines; absent when diarization is off/unassigned (AC-4). */}
+          {c.speakerId != null && <span class="speaker">Speaker {c.speakerId}</span>}
           {c.sourceText}
           {/* Provisional (streaming) translation of the still-partial text
               (issue #8, AC-PT-1): dimmed/italic, replaced in place by the
@@ -95,6 +99,32 @@ export function DownloadConsent({
   );
 }
 
+/**
+ * Variant voice-pack offer (issue #14, AC-5): shown ONCE per language after
+ * a second distinct speaker label was voiced. Download installs the extra
+ * per-speaker voice (tts-<lang>-2); "Not now" declines — the pitch/
+ * length-scale fallback (issue #11, AC-9) keeps working either way.
+ */
+export function VariantVoiceOffer({
+  onDownload,
+  onDecline,
+}: {
+  onDownload: () => void;
+  onDecline: () => void;
+}) {
+  return (
+    <div class="banner info" role="status" aria-live="polite">
+      <span>🎙️ Download an extra voice for clearer speaker distinction?</span>{' '}
+      <button class="link" onClick={onDownload}>
+        Download
+      </button>{' '}
+      <button class="link" onClick={onDecline}>
+        Not now
+      </button>
+    </div>
+  );
+}
+
 export function LanguageSelector({
   pair,
   enabled,
@@ -160,5 +190,67 @@ export function SpeechToggle({
     >
       {on ? '🔊' : '🔇'} Speak translations
     </button>
+  );
+}
+
+/**
+ * "Identify speakers" toggle (issue #11, decision D1): persisted under the
+ * dedicated diarization.v1 key, default ON. When OFF, captions render with
+ * no speaker label and TTS speaks with a single voice (AC-4).
+ */
+export function DiarizationToggle({
+  on,
+  onToggle,
+}: {
+  on: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <button
+      class={on ? 'diarization-toggle on' : 'diarization-toggle'}
+      aria-pressed={on}
+      aria-label={on ? 'Identify speakers: on' : 'Identify speakers: off'}
+      title="Label each speaker (Speaker 1, 2, …) and give each a distinct voice — all on-device"
+      onClick={() => onToggle(!on)}
+    >
+      {on ? '👥' : '👤'} Identify speakers
+    </button>
+  );
+}
+
+/**
+ * Speech-speed slider (issue #18, AC-1): sits next to the speech/diarization
+ * toggles, shows the current value (e.g. "1.3x"), range 1.0x-2.0x step 0.05,
+ * disabled while speech is OFF. Applies on the NEXT speak only (no cancel /
+ * restart of in-flight audio — enforced by the speakers, not the UI).
+ */
+export function SpeechRateSlider({
+  rate,
+  disabled,
+  onChange,
+}: {
+  rate: number;
+  disabled: boolean;
+  onChange: (rate: number) => void;
+}) {
+  return (
+    <label class="rate-control">
+      <span aria-hidden="true">🐢</span>
+      <input
+        type="range"
+        min={MIN_SPEAK_RATE}
+        max={MAX_SPEAK_RATE}
+        step={SPEAK_RATE_STEP}
+        value={rate}
+        disabled={disabled}
+        aria-label="Speech speed"
+        onInput={(e) => {
+          const value = Number.parseFloat((e.target as HTMLInputElement).value);
+          if (Number.isFinite(value)) onChange(value);
+        }}
+      />
+      <span class="rate-value" role="status">{formatSpeechRate(rate)}</span>
+      <span aria-hidden="true">🐇</span>
+    </label>
   );
 }

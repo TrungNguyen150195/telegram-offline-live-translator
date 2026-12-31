@@ -50,6 +50,12 @@ export interface SpeechUtteranceLike {
   lang: string;
   voice: SpeechVoiceLike | null;
   rate: number;
+  /**
+   * Web Speech pitch (0..2, default 1). Set only for per-speaker distinctness
+   * when no second voice is available (issue #11, AC-9); Speaker 1 always
+   * stays at the default (baseline, AC-14).
+   */
+  pitch?: number;
   onstart?: () => void;
   onend?: () => void;
   onerror?: () => void;
@@ -88,6 +94,19 @@ export const TARGET_LOCALES: Record<Lang, string> = {
  */
 export const SPEAK_RATE = 1.15;
 
+/**
+ * Bounded per-speaker pitch offsets (issue #11, AC-9): used only when fewer
+ * than 2 eligible voices exist for the locale (or when more speakers than
+ * voices wrap around). Speaker 1 stays at 1.0 = baseline (AC-14); the range
+ * 0.85..1.4 keeps every voice clearly intelligible inside Web Speech's 0..2.
+ */
+export const PER_SPEAKER_PITCH = [1.0, 1.25, 0.85, 1.4];
+
+/** Deterministic pitch factor for a 1-based speaker label (bounded, AC-9). */
+export function speakerPitchFactor(speakerId: number): number {
+  return PER_SPEAKER_PITCH[(Math.max(1, Math.round(speakerId)) - 1) % PER_SPEAKER_PITCH.length];
+}
+
 export interface SpeakerOptions {
   /** Injectable speechSynthesis; null/undefined -> speech unsupported. */
   synth?: SpeechSynthesisLike | null;
@@ -105,14 +124,34 @@ export interface SpeakerOptions {
   graceMs?: number;
   /** Injectable clock for the grace period (tests). */
   now?: () => number;
+  /**
+   * Live base rate R for spoken translations (issue #18): consulted on EVERY
+   * speak, so the next utterance after a slider change uses the new value
+   * with no cancel/restart — utterances already handed to the synthesizer
+   * keep their rate (next-speak-only policy, AC-3/AC-6). Absent = the fixed
+   * pre-#18 default (SPEAK_RATE = 1.15). Speaker 1 / no speaker label is
+   * spoken at exactly R (AC-5); per-speaker PITCH offsets stay independent
+   * of the rate.
+   */
+  getRate?: () => number;
 }
 
 export interface Speaker {
   /** Persisted toggle state (AC-TTS-1). */
   readonly enabled: boolean;
   setEnabled(on: boolean): void;
-  /** Speak one finalized translated segment; deduped by segment id. */
-  speakFinalized(segmentId: string, text: string, targetLang: Lang): void;
+  /**
+   * Speak one finalized translated segment; deduped by segment id.
+   * `speakerId` (issue #11): optional 1-based diarized speaker label —
+   * per-speaker voice/pitch assignment; undefined = the pre-#11 single-voice
+   * behavior (diarization OFF / unassigned, AC-4). Speaker 1 always gets the
+   * baseline voice at the baseline rate (AC-14). The mapping is a pure
+   * function of (speakerId, currently-installed local voices) evaluated on
+   * EVERY speak — stable for repeated speaks in a session (AC-10), never
+   * latched from a stale/empty voice list, and it resets naturally on a pair
+   * switch because the target locale (and its voices) change (AC-13/AC-16).
+   */
+  speakFinalized(segmentId: string, text: string, targetLang: Lang, speakerId?: number): void;
   /** Stop in-flight speech immediately (AC-TTS-4). */
   cancel(): void;
   /** True when a voice matching the target language is installed. */
@@ -156,32 +195,41 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
   const spoken = new Set<string>();
   const hinted = new Set<string>();
 
-  function pickVoice(lang: Lang): SpeechVoiceLike | null {
-    if (!synth) return null;
+  const isLocal = (v: SpeechVoiceLike) => v.localService === true;
+  // macOS lists enhanced/premium-quality voices (e.g. "Linh (Enhanced)") as
+  // separate entries next to the basic one; prefer them for better
+  // pronunciation (issue #7/#8 voice quality feedback). Matching is
+  // case-insensitive and also covers "Premium"/"Elite" style markers.
+  const isEnhanced = (v: SpeechVoiceLike) => /enhanced|premium|elite/i.test(v.name ?? '');
+  const qualityScore = (v: SpeechVoiceLike): number =>
+    isLocal(v) && isEnhanced(v) ? 3 : isEnhanced(v) ? 2 : isLocal(v) ? 1 : 0;
+
+  /**
+   * ALL eligible (zero-cloud, AC-TTS-5: localService !== false only) voices
+   * matching the target locale, best first (exact locale before prefix
+ * match, enhanced/local preferred within a group). The head of this list is
+   * the pre-#11 pickVoice() result; per-speaker voices (issue #11) walk
+   * further down the ranking. Evaluated fresh on every speak.
+   */
+  function rankEligibleVoices(lang: Lang): SpeechVoiceLike[] {
+    if (!synth) return [];
     const locale = TARGET_LOCALES[lang].toLowerCase();
     const base = lang.toLowerCase();
     const voices = synth.getVoices() ?? [];
     if (voices.length > 0) voicesLoaded = true;
-    // Zero-cloud (AC-TTS-5): never use network voices (localService ===
-    // false, e.g. Chrome's server-backed "Google" voices). A network-only
-    // match for the target language counts as NO match; among eligible
-    // voices an explicitly local one is preferred.
+    // Zero-cloud (AC-TTS-5 / AC-11): never use network voices
+    // (localService === false, e.g. Chrome's server-backed "Google" voices).
     const eligible = voices.filter((v) => v.lang && v.localService !== false);
-    const isLocal = (v: SpeechVoiceLike) => v.localService === true;
-    // macOS lists enhanced/premium-quality voices (e.g. "Linh (Enhanced)")
-    // as separate entries next to the basic one; prefer them for better
-    // pronunciation (issue #7/#8 voice quality feedback). Matching is
-    // case-insensitive and also covers "Premium"/"Elite" style markers.
-    const isEnhanced = (v: SpeechVoiceLike) => /enhanced|premium|elite/i.test(v.name ?? '');
-    const bestOf = (candidates: SpeechVoiceLike[]): SpeechVoiceLike | null =>
-      candidates.find((v) => isLocal(v) && isEnhanced(v)) ??
-      candidates.find(isEnhanced) ??
-      candidates.find(isLocal) ??
-      candidates[0] ??
-      null;
-    const exact = eligible.filter((v) => v.lang!.toLowerCase() === locale);
-    const prefix = eligible.filter((v) => v.lang!.toLowerCase().startsWith(base));
-    return bestOf(exact) ?? bestOf(prefix);
+    const byQuality = (a: SpeechVoiceLike, b: SpeechVoiceLike) => qualityScore(b) - qualityScore(a);
+    const exact = eligible.filter((v) => v.lang!.toLowerCase() === locale).sort(byQuality);
+    const prefix = eligible
+      .filter((v) => v.lang!.toLowerCase().startsWith(base) && v.lang!.toLowerCase() !== locale)
+      .sort(byQuality);
+    return [...exact, ...prefix];
+  }
+
+  function pickVoice(lang: Lang): SpeechVoiceLike | null {
+    return rankEligibleVoices(lang)[0] ?? null;
   }
 
   /**
@@ -218,10 +266,11 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
       if (!on) this.cancel();
     },
 
-    speakFinalized(segmentId: string, text: string, targetLang: Lang) {
+    speakFinalized(segmentId: string, text: string, targetLang: Lang, speakerId?: number) {
       // OFF -> silence (AC-TTS-3); empty text -> nothing to say.
       if (!enabled || !text.trim()) return;
-      // Dedupe: each finalized segment is spoken exactly once (AC-TTS-2).
+      // Dedupe: each finalized segment is spoken exactly once (AC-TTS-2),
+      // independent of the speaker label (AC-12).
       if (spoken.has(segmentId)) return;
       spoken.add(segmentId);
 
@@ -231,7 +280,17 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
         return;
       }
 
-      const voice = pickVoice(targetLang);
+      // Per-speaker voice mapping (issue #11): re-evaluated on EVERY speak
+      // from the current voice list (never latched from an empty list).
+      // Speaker 1 / no label => exactly the pre-#11 behavior: best voice,
+      // baseline rate, no pitch offset (AC-14/AC-17).
+      const perSpeaker = speakerId !== undefined && speakerId > 1;
+      const ranked = perSpeaker ? rankEligibleVoices(targetLang) : [];
+      const voice = perSpeaker
+        ? (ranked.length >= 2
+            ? ranked[(speakerId - 1) % ranked.length] // distinct voice per speaker (AC-7)
+            : (ranked[0] ?? null)) // single voice: distinguish by pitch instead (AC-9)
+        : pickVoice(targetLang);
       // Voice is re-picked on EVERY speak, so a fallback decision made while
       // the list was still loading is never latched. Hint only when the list
       // has genuinely loaded and has no eligible (local) voice (AC-TTS-6).
@@ -240,6 +299,19 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
       const utterance = createUtterance(text, TARGET_LOCALES[targetLang]);
       utterance.voice = voice;
       if (voice) utterance.lang = voice.lang;
+      // User base rate R (issue #18, AC-3/AC-5): resolved FRESH on every
+      // speak (next-speak-only policy) — at the default this is byte-
+      // identical to the pre-#18 fixed SPEAK_RATE. Pitch offsets below are
+      // independent of the rate (pitch != rate).
+      utterance.rate = options.getRate?.() ?? SPEAK_RATE;
+      // Pitch offsets ONLY when voices cannot already distinguish the
+      // speakers (single voice) or the speakers wrap past the voice count.
+      if (
+        perSpeaker &&
+        (ranked.length < 2 || speakerId - 1 >= ranked.length)
+      ) {
+        utterance.pitch = speakerPitchFactor(speakerId);
+      }
       try {
         synth.speak(utterance);
       } catch {

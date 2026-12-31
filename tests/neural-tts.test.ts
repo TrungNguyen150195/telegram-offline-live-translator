@@ -342,7 +342,7 @@ describe('NeuralTtsSpeaker (worker + queue + cancel)', () => {
     expect(played).toEqual(['wav:first', 'wav:second']); // s2 speaks fresh post-cancel
   });
 
-  it('queue cap: a newer final replaces the pending slot; the stale item is never spoken', async () => {
+  it('queue: queued lines are spoken in FIFO order (issue #13 — no line dropped)', async () => {
     const { speaker, workers, played, endFirst } = makeNeural({
       configure: (w) => {
         w.holdSynth = true;
@@ -354,18 +354,19 @@ describe('NeuralTtsSpeaker (worker + queue + cancel)', () => {
     await flushAsync();
     const worker = workers[0];
 
-    speaker.speakFinalized('s2', 'two', 'vi'); // pending
-    speaker.speakFinalized('s3', 'three', 'vi'); // replaces s2 (latest wins)
+    speaker.speakFinalized('s2', 'two', 'vi'); // queued (issue #13: no drop)
+    speaker.speakFinalized('s3', 'three', 'vi'); // queued behind s2
 
     worker.holdSynth = false;
     worker.replySynth(2, 'one'); // release s1's synthesis
     await flushAsync();
     expect(played).toEqual(['wav:one']);
 
-    endFirst(); // s1 playback ends -> pending s3 starts
+    endFirst(); // s1 playback ends -> s2 starts (FIFO)
     await flushAsync();
-    expect(played).toEqual(['wav:one', 'wav:three']);
-    expect(played).not.toContain('wav:two'); // stale queued item dropped
+    endFirst(); // s2 playback ends -> s3 starts
+    await flushAsync();
+    expect(played).toEqual(['wav:one', 'wav:two', 'wav:three']);
   });
 
   it('load message carries the voice config + the model as a transferred ArrayBuffer', async () => {

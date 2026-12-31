@@ -67,11 +67,22 @@ const MT_DIRECTIONS = ['de-en', 'en-de', 'en-vi', 'vi-en'];
 
 // Piper neural TTS voices (issue #9) — HuggingFace rhasspy/piper-voices.
 // Vietnamese EXISTS (vi_VN/vais1000 medium) — verified before implementing.
+// Issue #14: one SECONDARY variant per language (tts-<lang>-2) so the
+// per-speaker voice mapping (issue #11) can assign audibly DIFFERENT
+// characters — chosen for maximum contrast with the base voice:
+//   vi: 25hours_single (male) vs vais1000 (female)
+//   de: eva_k (female, smallest 20.6 MB) vs thorsten (male)
+//   en: ryan (male) vs amy (female)
+// The base + variant pairs are consent-gated per pack (issue #10 policy);
+// variant packs are OPTIONAL — speech works without them via the fallback.
 const HF_PIPER_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main';
 const TTS_VOICES = [
   { id: 'tts-vi', path: 'vi/vi_VN/vais1000/medium', model: 'vi_VN-vais1000-medium', langs: ['vi'] },
   { id: 'tts-de', path: 'de/de_DE/thorsten/medium', model: 'de_DE-thorsten-medium', langs: ['de'] },
   { id: 'tts-en', path: 'en/en_US/amy/medium', model: 'en_US-amy-medium', langs: ['en'] },
+  { id: 'tts-vi-2', path: 'vi/vi_VN/25hours_single/low', model: 'vi_VN-25hours_single-low', langs: ['vi'] },
+  { id: 'tts-de-2', path: 'de/de_DE/eva_k/x_low', model: 'de_DE-eva_k-x_low', langs: ['de'] },
+  { id: 'tts-en-2', path: 'en/en_US/ryan/medium', model: 'en_US-ryan-medium', langs: ['en'] },
 ];
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');

@@ -22,11 +22,12 @@
  *    (downloaded by scripts/fetch-models.mjs).
  *
  * Protocol (see neural.ts NeuralWorkerInMsg/OutMsg):
- *   in : { type:'load', id, config, model } | { type:'synth', id, text }
+ *   in : { type:'load', id, config, model } | { type:'synth', id, text, lengthScale? }
  *   out: { type:'ready', id } | { type:'audio', id, wav } | { type:'error', id, message }
  */
 import * as Ort from 'onnxruntime-web';
 import { OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine } from 'piper-tts-web';
+import { MAX_DROP_FRACTION, validPhonemeIds, type PhonemeIdMap } from './phonemeGuard';
 import type { PiperVoiceConfig } from './neural';
 
 /** Voice data handed to the piper engine: [config, onnx model bytes]. */
@@ -40,6 +41,17 @@ let engine: {
   destroy?: () => void;
 } | null = null;
 let voice: VoiceData | null = null;
+/** Pack id of the loaded voice (error observability, issue #16, AC-1/AC-7). */
+let loadedPackId = 'tts-<unknown>';
+/** In-map phoneme token ids of the loaded voice (guard, issue #16). */
+let validIds = new Set<number>([0]);
+/**
+ * length_scale of the LOADED config (issue #11 QA loop 1, Defect 2): the
+ * per-synth override mutates `voice[0].inference`, so synths WITHOUT an
+ * explicit override must restore this base value — a per-speaker offset
+ * must never stick to the loaded voice.
+ */
+let baseLengthScale: number | null = null;
 
 /**
  * Build a fresh engine for the loaded voice. A fresh engine per load: the
@@ -50,11 +62,22 @@ let voice: VoiceData | null = null;
  */
 async function buildEngine(bases: { piperBase: string; onnxBase: string }): Promise<void> {
   if (!voice) throw new Error('no neural voice loaded');
+  const rawPhonemize = new PhonemizeWebRuntime({ basePath: bases.piperBase });
   engine = new PiperWebEngine({
     // numThreads 1: avoids SharedArrayBuffer/cross-origin-isolation
     // requirements inside the worker (ort falls back cleanly).
     onnxRuntime: new OnnxWebRuntime({ ort: Ort, basePath: bases.onnxBase, numThreads: 1 }),
-    phonemizeRuntime: new PhonemizeWebRuntime({ basePath: bases.piperBase }),
+    // Issue #16 (AC-2/AC-3): filter out-of-map phoneme ids BEFORE the ONNX
+    // call — the raw espeak codes the phonemizer emits can exceed the voice
+    // model's trained id space (crash class: Gather OOB). Degenerate
+    // sequences (nothing left / mostly out-of-map) are REJECTED with a clear
+    // error instead of synthesized as garbage.
+    phonemizeRuntime: {
+      phonemize: async (text: string, voiceData: unknown) => {
+        const result = await rawPhonemize.phonemize(text, voiceData);
+        return guardPhonemeResult(result, validIds);
+      },
+    } as unknown as PhonemizeWebRuntime,
     voiceProvider: {
       async fetch() {
         if (!voice) throw new Error('no neural voice loaded');
@@ -67,6 +90,42 @@ async function buildEngine(bases: { piperBase: string; onnxBase: string }): Prom
   (Ort.env.wasm as { wasmPaths: string }).wasmPaths = bases.onnxBase;
 }
 
+/**
+ * Guard a phonemize result (issue #16, AC-2/AC-3): drop out-of-map ids; a
+ * degenerate sequence (empty after filtering, or mostly out-of-map) rejects
+ * with a clear error instead of synthesizing garbage audio.
+ */
+function guardPhonemeResult(
+  result: { phoneme_ids: number[]; phonemes: string[]; text: string },
+  valid: ReadonlySet<number>,
+): { phoneme_ids: number[]; phonemes: string[]; text: string } {
+  const keptIds: number[] = [];
+  const keptPhonemes: string[] = [];
+  let dropped = 0;
+  for (let i = 0; i < result.phoneme_ids.length; i++) {
+    const id = result.phoneme_ids[i];
+    if (valid.has(id)) {
+      keptIds.push(id);
+      keptPhonemes.push(result.phonemes?.[i] ?? '');
+    } else {
+      dropped += 1;
+    }
+  }
+  // Issue #16 (AC-3): reject DEGENERATE sequences — nothing left after the
+  // filter, or more than 20% of the ids dropped (model/espeak-data mismatch
+  // too fundamental to synthesize sensibly). The clear error becomes a
+  // Web Speech fallback in the caller (existing onSynthesisError path).
+  const total = keptIds.length + dropped;
+  const dropFraction = dropped / Math.max(1, total);
+  if (keptIds.length === 0 || dropFraction > MAX_DROP_FRACTION) {
+    throw new Error(
+      `phoneme guard: sequence unusable (${dropped} of ${total} ids out of the voice's id space)` +
+        ` — the installed espeak data does not match this voice model`,
+    );
+  }
+  return { phoneme_ids: keptIds, phonemes: keptPhonemes, text: result.text };
+}
+
 self.onmessage = async (ev: MessageEvent) => {
   const msg = ev.data as {
     type: string;
@@ -76,6 +135,7 @@ self.onmessage = async (ev: MessageEvent) => {
     model?: ArrayBuffer;
     piperBase?: string;
     onnxBase?: string;
+    lengthScale?: number;
   };
   try {
     if (msg.type === 'load') {
@@ -83,12 +143,27 @@ self.onmessage = async (ev: MessageEvent) => {
       if (!msg.piperBase || !msg.onnxBase) throw new Error('neural TTS load message missing asset base URLs');
       engine?.destroy?.();
       voice = [msg.config as VoiceData[0], new Uint8Array(msg.model)];
+      baseLengthScale = voice[0].inference?.length_scale ?? null;
+      loadedPackId = (msg as { packId?: string }).packId ?? loadedPackId;
+      // The voice's id space (issue #16): every phoneme id the model knows.
+      validIds = validPhonemeIds(voice[0].phoneme_id_map as PhonemeIdMap);
       await buildEngine({ piperBase: msg.piperBase, onnxBase: msg.onnxBase });
       self.postMessage({ type: 'ready', id: msg.id });
       return;
     }
     if (msg.type === 'synth') {
       if (!engine) throw new Error('neural TTS engine not loaded — send load first');
+      if (!voice) throw new Error('no neural voice loaded');
+      // Per-speaker length_scale (issue #11, AC-9/AC-14): applied for THIS
+      // synthesis only — an explicit value replaces the config's, an absent
+      // one RESTORES the loaded base (no override ever sticks, Defect 2).
+      const target =
+        typeof msg.lengthScale === 'number' && Number.isFinite(msg.lengthScale)
+          ? msg.lengthScale
+          : baseLengthScale;
+      if (target !== null) {
+        voice[0].inference = { ...voice[0].inference, length_scale: target };
+      }
       const res = await engine.generate(String(msg.text), 'voice', 0);
       const wav = await res.file.arrayBuffer();
       self.postMessage({ type: 'audio', id: msg.id, wav }, [wav]);
@@ -96,10 +171,12 @@ self.onmessage = async (ev: MessageEvent) => {
     }
     throw new Error(`Unknown neural TTS worker message type '${msg.type}'`);
   } catch (err) {
+    // Issue #16 (AC-1/AC-7): every worker error names the failing voice pack
+    // so the App banner and QA logs identify WHICH voice failed.
     self.postMessage({
       type: 'error',
       id: msg.id,
-      message: err instanceof Error ? err.message : String(err),
+      message: `voice pack ${loadedPackId}: ${err instanceof Error ? err.message : String(err)}`,
     });
   }
 };

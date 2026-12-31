@@ -21,13 +21,17 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
+import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel, VariantVoiceOffer } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
 import { parsePair } from '../shared/languages';
 import { createSpeaker } from '../speech/tts';
+import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
+import { createDiarizer, readDiarizationEnabled, writeDiarizationEnabled, type DiarizationStorage } from '../asr/diarization';
+import { VariantOfferPolicy } from '../speech/variantOffer';
+import { decideVariantOffer, installVariantPack } from './variantOfferFlow';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
 import type { Lang } from '../shared/types';
@@ -61,6 +65,12 @@ export function App() {
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
   const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  // Issue #11: diarization toggle — persisted under the dedicated
+  // 'diarization.v1' key (own namespace, never transcripts/models), default
+  // ON (decision D1). OFF => no speaker labels, single TTS voice (AC-4).
+  const [diarizationOn, setDiarizationOn] = useState<boolean>(() =>
+    readDiarizationEnabled((globalThis as { localStorage?: DiarizationStorage }).localStorage),
+  );
   // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
   // button continues the interrupted start/switch; Cancel just clears the
   // state (no download, current session/pair untouched, retry = try again).
@@ -78,7 +88,19 @@ export function App() {
   const downloadRef = useRef<{ id: string; fraction: number } | null>(null);
   neuralOfferRef.current = neuralOffer;
   downloadRef.current = download;
-  const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
+  // Issue #18: user base rate R (default 1.15 = the pre-#18 feel), persisted
+  // under the dedicated 'speech-rate.v1' key, owned here and forwarded to
+  // BOTH speakers as live getters — re-read on every speak/synthesis, so a
+  // slider change applies on the NEXT speak with no cancel/restart/reload
+  // (AC-3/AC-4/AC-6). Speaker 1 = exactly R; per-speaker offsets stay
+  // relative multipliers of R (AC-5). It is user preference state: it
+  // survives pair switches and sessions (AC-9).
+  const [speakRate, setSpeakRate] = useState<number>(() =>
+    readSpeechRate((globalThis as { localStorage?: SpeechRateStorage }).localStorage),
+  );
+  const speakRateRef = useRef(speakRate);
+  speakRateRef.current = speakRate;
+  const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint, getRate: () => speakRateRef.current }), []);
   const neuralSpeaker = useMemo(
     () =>
       createNeuralTtsSpeaker({
@@ -89,6 +111,9 @@ export function App() {
           setSpeechHint(`Neural voice problem: ${message} — using the system voice instead.`);
           webSpeaker.speakFinalized(failed.segmentId, failed.text, failed.lang);
         },
+        // Live base rate: absolute length_scale = 1/R per synth (issue #18);
+        // no worker/model reload on a rate change (#13 cache untouched).
+        lengthScale: () => 1 / speakRateRef.current,
       }),
     [],
   );
@@ -218,6 +243,35 @@ export function App() {
     if (screen.kind === 'ready') void refreshNeuralPacks(neuralSpeaker);
   }, [screen.kind, neuralSpeaker]);
 
+  /**
+   * Issue #14 (AC-5): install the offered variant voice pack (tts-<lang>-2)
+   * through the same consented download pipeline, then re-scan the routing
+   * view so the new voice is used for future speaks.
+   */
+  async function installVariantVoice(): Promise<void> {
+    const lang = variantOffer;
+    if (!lang) return;
+    // Issue #17: the download pipeline lives in variantOfferFlow (never
+    // throws — failures come back as { ok: false, error }).
+    const result = await installVariantPack(lang, {
+      fetchFn: fetch,
+      store: new ModelStore(new CacheStoragePackCache(), new Downloader()),
+      onProgress: (id, fraction) => setDownload({ id, fraction }),
+      refresh: async () => {
+        await refreshNeuralPacks(neuralSpeaker);
+        await refreshStorage();
+      },
+    });
+    // Issue #17: BOTH outcomes dismiss the banner. Success (AC-1): the pack
+    // is in, so installed-state suppression takes over. Failure (AC-5): no
+    // stuck offer and no offer+error pair — the actionable error is shown
+    // and the one-time slot stays consumed (a later session may offer again
+    // since the pack is still missing).
+    setDownload(null);
+    setVariantOffer(null);
+    if (!result.ok) setDownloadError(result.error);
+  }
+
   async function ensureModels(targetPair: LangPair): Promise<{ ok: boolean; error: string | null }> {
     // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
     // src/models/planner.ts). A fully cached pair starts with ZERO network
@@ -237,6 +291,31 @@ export function App() {
     if (result.error) setDownloadError(result.error);
     await refreshStorage();
     return { ok: result.ok, error: result.error };
+  }
+
+  /**
+   * Issue #14 (AC-5): offer the variant voice pack (tts-<lang>-2) once per
+   * language when a second distinct speaker was voiced. The offeredSet
+   * guarantees the one-time semantics; Decline simply never re-offers (the
+   * pitch/length-scale fallback path is unaffected).
+   */
+  const variantOffers = useRef(new VariantOfferPolicy());
+  const [variantOffer, setVariantOffer] = useState<Lang | null>(null);
+  function offerVariantOnce(lang: Lang): void {
+    // Issue #17 (AC-3): the full gate — #15 base pack + installed variant
+    // state (cross-session suppression; declines stay per-session per the
+    // confirmed UX) + the one-time policy slot — lives in decideVariantOffer
+    // (pure, headless-tested). The slot is consumed only when a banner is
+    // actually shown.
+    if (!decideVariantOffer({
+      baseSpeakable: neuralSpeaker.canSpeak(lang),
+      installedVoices: neuralSpeaker.installedVoices(lang),
+      alreadyOffered: variantOffers.current.wasOffered(lang),
+    })) {
+      return;
+    }
+    variantOffers.current.markOffered(lang);
+    setVariantOffer(lang);
   }
 
   async function startSession() {
@@ -292,10 +371,30 @@ export function App() {
         setPhase(s.phase);
       },
       onTranslationError: setMtError,
-      // Issue #7: speak each finalized translation once, in the target
-      // language of the pair (never partials — this only fires on TRANSLATED).
-      onTranslated: (segmentId, translatedText, translatedPair) =>
-        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to),
+      // Issue #11: on-device diarization of the single captured stream —
+      // injectable like the other seams; disabled entirely when the toggle
+      // is OFF (byte-identical captions/speech, AC-4). No model pack, no
+      // consent flow, nothing added to requiredPackIds (AC-5). The factory
+      // lets the pipeline attach a diarizer lazily when the toggle is
+      // switched ON mid-session (QA loop 1, Defect 3).
+      diarizer: diarizationOn ? createDiarizer() : null,
+      createDiarizer: () => createDiarizer(),
+      // Issue #7 + #11: speak each finalized translation once, in the target
+      // language of the pair (never partials — this only fires on
+      // TRANSLATED), with the segment's diarized speaker identity so each
+      // speaker gets a distinct local voice (AC-7..AC-11).
+      onTranslated: (segmentId, translatedText, translatedPair, speakerId) => {
+        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to, speakerId);
+        // Issue #14 (AC-5): once a SECOND distinct speaker was voiced, offer
+        // the variant voice pack — exactly once per language (Decline keeps
+        // the single-voice pitch/length-scale fallback; never re-offered).
+        // Issues #15 (AC-5/AC-6) + #17 (AC-2/AC-3): the full gate (base pack
+        // installed, variant not already installed, one-time slot) lives in
+        // decideVariantOffer via offerVariantOnce.
+        if (speakerId !== undefined && speakerId > 1) {
+          offerVariantOnce(parsePair(translatedPair).to);
+        }
+      },
     });
     pipelineRef.current = pipeline;
     const capture = new MicCapture({
@@ -487,6 +586,12 @@ export function App() {
       {effectiveSpeakOn && neuralOffer && !download && (
         <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
       )}
+      {variantOffer && (
+        <VariantVoiceOffer
+          onDownload={() => void installVariantVoice()}
+          onDecline={() => setVariantOffer(null)}
+        />
+      )}
       <div class="row">
         <LanguageSelector
           pair={pair}
@@ -498,6 +603,27 @@ export function App() {
           onToggle={(next) => {
             setSpeakOn(next);
             speaker.setEnabled(next);
+          }}
+        />
+        <DiarizationToggle
+          on={diarizationOn}
+          onToggle={(next) => {
+            setDiarizationOn(next);
+            writeDiarizationEnabled(next, (globalThis as { localStorage?: DiarizationStorage }).localStorage);
+            // Mid-session (QA loop 1, Defects 1+3): OFF stops labels AND
+            // diarizer consultation immediately; ON attaches a fresh
+            // diarizer via the pipeline factory (works even when the
+            // session started OFF) — future captions gain labels at once.
+            pipelineRef.current?.setDiarizationEnabled(next);
+          }}
+        />
+        <SpeechRateSlider
+          rate={speakRate}
+          disabled={!effectiveSpeakOn}
+          onChange={(rate) => {
+            const clamped = clampSpeechRate(rate);
+            setSpeakRate(clamped);
+            writeSpeechRate(clamped, (globalThis as { localStorage?: SpeechRateStorage }).localStorage);
           }}
         />
       </div>

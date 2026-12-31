@@ -5,6 +5,7 @@
  */
 import type { PcmChunk } from '../audio/capture';
 import type { AsrCallbacks, AsrEngine } from './engine';
+import type { Diarizer } from './diarization';
 import type { LatencyRecorder } from '../shared/latency';
 import type { LangPair } from '../shared/types';
 import { parsePair } from '../shared/languages';
@@ -28,9 +29,16 @@ export interface PipelineDeps {
   /**
    * A finalized segment's translation landed (AC-TTS-2 hook: spoken exactly
    * once by the TTS speaker). Never called for partials, and never for
-   * stale (post-switch) segments.
+   * stale (post-switch) segments. `speakerId` (issue #11) is the diarized
+   * 1-based speaker label of the segment — undefined when diarization is
+   * disabled or no speaker could be assigned (single-voice speak, AC-4).
    */
-  onTranslated?: (segmentId: string, translatedText: string, pair: LangPair) => void;
+  onTranslated?: (
+    segmentId: string,
+    translatedText: string,
+    pair: LangPair,
+    speakerId?: number,
+  ) => void;
   /**
    * Pair the pipeline starts in. MUST be the user's currently selected pair —
    * a pre-Start selection never goes through switchPair, so without this the
@@ -45,6 +53,23 @@ export interface PipelineDeps {
   provisionalThrottleMs?: number;
   /** Injectable clock for the provisional throttle (tests). */
   now?: () => number;
+  /**
+   * On-device speaker diarization (issue #11). Injectable like the other
+   * browser seams; null/undefined disables the feature entirely — captions
+   * then carry no speakerId and behavior is byte-identical to pre-#11
+   * (AC-4). The diarizer observes the SAME PcmChunks the ASR engine feeds
+   * on (one shared mic, no second getUserMedia — AC-1) and labels each
+   * finalized/partial segment from that stream's signal features.
+   */
+  diarizer?: Diarizer | null;
+  /**
+   * Factory for lazily attaching a diarizer when diarization is ENABLED
+   * mid-session while the pipeline was created without one (issue #11 QA
+   * loop 1, Defect 3: the app injects `diarizer: null` when the session
+   * started with the toggle OFF). Without it, `setDiarizationEnabled(true)`
+   * could not activate labeling.
+   */
+  createDiarizer?: () => Diarizer;
 }
 
 /** Generous MT timeout: a hung promise cannot be caught, only raced. */
@@ -55,6 +80,15 @@ export const PROVISIONAL_THROTTLE_MS = 700;
 
 /** Min char-length growth for a partial change to count as "material". */
 const PROVISIONAL_MIN_LENGTH_DELTA = 8;
+
+/**
+ * Look-back window for labeling a segment's FIRST partial (issue #11): the
+ * most recent ~400 ms of the shared stream at partial time — tightly around
+ * the audio that produced the hypothesis, so the previous speaker's tail
+ * cannot dominate the pitch median. The label is assigned ONCE per segment
+ * and the final reuses it (one dominant label per segment).
+ */
+const PARTIAL_LABEL_WINDOW_MS = 400;
 
 /**
  * A partial change is "material" (worth an MT pass) when it adds words or
@@ -96,10 +130,25 @@ export class AsrPipeline {
   private readonly provisional = new Map<string, ProvisionalState>();
   /** Segments whose FINAL has dispatched: their provisional results are dead. */
   private readonly finalizedSegments = new Set<string>();
+  /**
+   * One diarized label per segment (issue #11): assigned at the FIRST
+   * partial (or the final) and reused for the whole segment so partial ->
+   * final carries the same label (AC-2/AC-3); diarization never splits a
+   * segment. Keyed by segment id, cleared on stop/switch/dispose.
+   */
+  private readonly speakerLabels = new Map<string, number>();
+  /**
+   * Master gate for the diarization path (issue #11 QA loop 1, Defect 1):
+   * when OFF, the diarizer is NEVER consulted (no observe, no assign) and
+   * no caption gets a label — byte-identical to pre-#11 (AC-4), including
+   * mid-session toggles. Initialized from the injected diarizer.
+   */
+  private diarizationEnabled: boolean;
 
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
     // default for compatibility with existing constructions/tests.
+    this.diarizationEnabled = deps.diarizer != null;
     this.state = {
       pair: deps.initialPair ?? 'de->en',
       phase: 'idle',
@@ -124,13 +173,20 @@ export class AsrPipeline {
   /** Callbacks capture the pair/generation of THEIR engine instance (AC-8). */
   private wireCallbacks(pair: LangPair, generation: number): AsrCallbacks {
     return {
-      onPartial: (id, text) => this.handlePartial(id, text, pair, generation),
-      onFinal: (id, text) => void this.handleFinal(id, text, pair, generation),
+      onPartial: (id, text, ts, engineSpeakerId) =>
+        this.handlePartial(id, text, ts, engineSpeakerId, pair, generation),
+      onFinal: (id, text, startMs, endMs, engineSpeakerId) =>
+        void this.handleFinal(id, text, startMs, endMs, engineSpeakerId, pair, generation),
     };
   }
 
   async start(): Promise<void> {
     this.stopped = false;
+    // Fresh session: speaker labels may restart (AC-3) — drop the previous
+    // session's diarization evidence and per-segment label cache. A broken
+    // diarizer must never block the session (AC-6).
+    this.resetDiarizer();
+    this.speakerLabels.clear();
     const { pair, generation } = this.state;
     this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
     this.dispatch({ type: 'START' });
@@ -142,13 +198,68 @@ export class AsrPipeline {
     // AudioContext.currentTime shares its origin with performance.now(), so
     // chunk timestamps are comparable with recorder "now" (AC-11 hooks).
     this.deps.latency.markAudioSpoken('live', chunk.timestampMs);
+    // Issue #11: the diarizer observes the SAME single captured stream —
+    // no second getUserMedia, no extra audio graph (AC-1). Pure on-device
+    // signal processing; failures degrade to no label, never a crash (AC-6).
+    // Gated by the toggle: OFF => the diarizer is not consulted at all.
+    if (this.diarizationEnabled && this.deps.diarizer) {
+      try {
+        this.deps.diarizer.observe(chunk.samples, chunk.timestampMs);
+      } catch {
+        /* diarization must never break the caption flow */
+      }
+    }
     this.engine.feed(chunk.samples, chunk.timestampMs);
   }
 
-  private handlePartial(segmentId: string, text: string, pair: LangPair, generation: number): void {
+  /**
+   * The segment's one stable speaker label (issue #11): diarized once, then
+   * cached per segment id (AC-3). The pipeline's diarizer takes precedence;
+   * an engine-provided speakerId (AsrCallbacks hint) is the fallback so
+   * engines that know the speaker can pass it through.
+   */
+  private speakerFor(
+    segmentId: string,
+    engineSpeakerId: number | undefined,
+    startMs: number,
+    endMs: number,
+  ): number | null {
+    // Master gate (Defect 1): toggle OFF => no labels at all, not even
+    // engine-provided hints — AC-4 semantics for the whole feature.
+    if (!this.diarizationEnabled) return null;
+    const cached = this.speakerLabels.get(segmentId);
+    if (cached !== undefined) return cached;
+    let label: number | null = null;
+    if (this.deps.diarizer) {
+      try {
+        label = this.deps.diarizer.assign(startMs, endMs);
+      } catch {
+        label = null; // graceful degradation: caption without a label (AC-6)
+      }
+    }
+    if (label === null && engineSpeakerId !== undefined) label = engineSpeakerId;
+    if (label === null) return null;
+    this.speakerLabels.set(segmentId, label);
+    return label;
+  }
+
+  private handlePartial(
+    segmentId: string,
+    text: string,
+    timestampMs: number,
+    engineSpeakerId: number | undefined,
+    pair: LangPair,
+    generation: number,
+  ): void {
     if (this.isStale(generation, pair)) return;
+    const speakerId = this.speakerFor(
+      segmentId,
+      engineSpeakerId,
+      timestampMs - PARTIAL_LABEL_WINDOW_MS,
+      timestampMs,
+    );
     this.deps.latency.markPartialRendered(segmentId);
-    this.dispatch({ type: 'PARTIAL', segmentId, text, pair, generation });
+    this.dispatch({ type: 'PARTIAL', segmentId, text, pair, generation, speakerId });
     this.maybeScheduleProvisional(segmentId, text, pair, generation, false);
   }
 
@@ -230,6 +341,9 @@ export class AsrPipeline {
   private async handleFinal(
     segmentId: string,
     text: string,
+    startMs: number,
+    endMs: number,
+    engineSpeakerId: number | undefined,
     pair: LangPair,
     generation: number,
   ): Promise<void> {
@@ -237,7 +351,8 @@ export class AsrPipeline {
     // From here on, the FINAL owns this segment: any in-flight or later
     // provisional result is dead and must not overwrite the final (AC-PT-2).
     this.finalizedSegments.add(segmentId);
-    this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
+    const speakerId = this.speakerFor(segmentId, engineSpeakerId, startMs, endMs);
+    this.dispatch({ type: 'FINAL', segmentId, text, pair, generation, speakerId });
 
     // Translation runs async; a switch mid-translation drops the result (AC-8).
     // The timeout guard turns a hung MT engine/promise into a visible error
@@ -253,7 +368,7 @@ export class AsrPipeline {
           this.deps.latency.markSegmentFinalized(segmentId, result.passes);
           this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
           this.deps.latency.markTranslationRendered(segmentId);
-          this.deps.onTranslated?.(segmentId, result.text, pair);
+          this.deps.onTranslated?.(segmentId, result.text, pair, speakerId ?? undefined);
         })(),
         timeoutMs,
         `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,
@@ -289,10 +404,39 @@ export class AsrPipeline {
   /** Hot language switch (AC-8): bumps generation, swaps engine, clears captions. */
   async switchPair(pair: LangPair): Promise<void> {
     this.resetProvisionalState(); // in-flight provisional work is stale (AC-PT-4)
+    // Issue #11: the new pair's captions get fresh labels (AC-16) — the old
+    // pair's speaker mapping never leaks into the new pair.
+    this.resetDiarizer();
+    this.speakerLabels.clear();
     this.dispatch({ type: 'SWITCH_PAIR', pair });
     const generation = this.state.generation;
     this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
     await this.engine.reset();
+  }
+
+  /**
+   * Toggle diarization mid-session (issue #11): OFF stops labels AND stops
+   * consulting the diarizer immediately (AC-4, Defect 1); ON (re-)activates
+   * labeling, lazily creating the diarizer via the injected factory when the
+   * pipeline was created without one (Defect 3 — session started OFF).
+   * Evidence/labels reset in both directions so toggling starts clean.
+   */
+  setDiarizationEnabled(on: boolean): void {
+    this.diarizationEnabled = on;
+    this.speakerLabels.clear();
+    if (on && !this.deps.diarizer && this.deps.createDiarizer) {
+      this.deps.diarizer = this.deps.createDiarizer();
+    }
+    this.resetDiarizer(); // fresh evidence from now on
+  }
+
+  /** Diarizer reset that can never take the session down (AC-6). */
+  private resetDiarizer(): void {
+    try {
+      this.deps.diarizer?.reset();
+    } catch {
+      /* a broken diarizer degrades to no labels, never a broken session */
+    }
   }
 
   dispose(): void {
@@ -305,5 +449,6 @@ export class AsrPipeline {
   private resetProvisionalState(): void {
     this.provisional.clear();
     this.finalizedSegments.clear();
+    this.speakerLabels.clear();
   }
 }

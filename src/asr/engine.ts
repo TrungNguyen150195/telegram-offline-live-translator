@@ -15,8 +15,15 @@ export interface AsrEngine {
 }
 
 export interface AsrCallbacks {
-  onPartial(segmentId: string, text: string, timestampMs: number): void;
-  onFinal(segmentId: string, text: string, startMs: number, endMs: number): void;
+  /**
+   * `speakerId` (issue #11) is an OPTIONAL engine-provided speaker hint.
+   * Production diarization runs in the pipeline on the captured PCM stream
+   * (src/asr/diarization.ts) and takes precedence; the parameter exists so
+   * engines that know the speaker (future engine-side diarization, tests)
+   * can pass it through without a second event channel.
+   */
+  onPartial(segmentId: string, text: string, timestampMs: number, speakerId?: number): void;
+  onFinal(segmentId: string, text: string, startMs: number, endMs: number, speakerId?: number): void;
 }
 
 let segmentCounter = 0;

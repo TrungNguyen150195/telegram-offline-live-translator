@@ -36,6 +36,9 @@ export function requiredPackIds(pair: LangPair): string[] {
  * without them via the Web Speech API fallback. TTS packs are downloaded
  * on-demand from the same manifest/ModelStore pipeline when the user opts in.
  */
-export function neuralTtsPackId(lang: Lang): string {
-  return `tts-${lang}`;
+export function neuralTtsPackId(lang: Lang, variant = 0): string {
+  // Variant 0 = the base voice; n > 0 = additional voice models for the same
+  // language (issue #11, AC-8): distinct per-speaker neural voices. Extra
+  // variants are optional manifest entries — session start never needs them.
+  return variant <= 0 ? `tts-${lang}` : `tts-${lang}-${variant + 1}`;
 }

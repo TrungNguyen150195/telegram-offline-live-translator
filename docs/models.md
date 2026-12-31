@@ -43,10 +43,10 @@ npm run fetch:models # approx. 260 MB, needs network once
      issue #20 max-quality lineup, exactly one female + one male per
      language): `tts-vi` (vi_VN-vais1000-medium, F), `tts-de`
      (de_DE-thorsten-high, M), `tts-en` (en_US-lessac-high, F), `tts-vi-2`
-     (vi_VN-25hours_single-low, M), `tts-de-2` (de_DE-eva_k-x_low, F —
-     eva_k ships only x_low in the official repo), `tts-en-2`
-     (en_US-ryan-high, M) — each `.onnx` (~63 MB low/medium, ~114–121 MB
-     high) + `.onnx.json` config in one BTPK container.
+     (vi_VN-25hours_single-low, M), `tts-de-2` (de_DE-kerstin-medium, F —
+     eva_k ships only x_low in the official repo, so the de female voice
+     switched to kerstin, the only official de female voice with a medium
+     tier), `tts-en-2` (en_US-ryan-high, M) — each `.onnx` (~63 MB
 
 Every pack is written as **one `.pack` container** (custom `BTPK` format —
 see `src/models/packArchive.ts`) so the existing `ModelStore` pipeline keeps

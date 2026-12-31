@@ -27,8 +27,11 @@
  *          tts-en   en_US-lessac-high      (F, replaces amy-medium — issue #20;
  *                                           amy has no high tier upstream)
  *          tts-vi-2 vi_VN-25hours_single-low (M, max available vi male tier)
- *          tts-de-2 de_DE-eva_k-x_low      (F — see TODO below: no medium tier
- *                                           exists in the official repo)
+ *          tts-de-2 de_DE-kerstin-medium   (F — issue #20: eva_k has no
+ *                                           medium tier in the official repo,
+ *                                           so the de female voice switched to
+ *                                           kerstin, the only official de
+ *                                           female voice with a medium tier)
  *          tts-en-2 en_US-ryan-high        (M, was medium — issue #20)
  *        each .onnx (~63 MB low/medium, ~114–121 MB high) + .onnx.json config
  *        in one BTPK container.
@@ -80,11 +83,13 @@ const MT_DIRECTIONS = ['de-en', 'en-de', 'en-vi', 'vi-en'];
 // per-speaker voice mapping (issue #11) can assign audibly DIFFERENT
 // characters — chosen for maximum contrast with the base voice:
 //   vi: 25hours_single (male) vs vais1000 (female)
-//   de: eva_k (female) vs thorsten (male)
+//   de: kerstin (female) vs thorsten (male)
 //   en: ryan (male) vs lessac (female — replaces amy in issue #20)
 // Issue #20 raised every voice to its highest tier available in the OFFICIAL
-// rhasspy/piper-voices repo (high where it exists; eva_k only ships x_low
-// upstream and vi 25hours_single only ships low — kept unchanged).
+// rhasspy/piper-voices repo, and switched the de female voice from eva_k to
+// kerstin (eva_k only ships x_low upstream; kerstin-medium is the only
+// official de female voice with a medium tier — user decision on #20). The
+// vi male 25hours_single only ships low — kept unchanged.
 // The base + variant pairs are consent-gated per pack (issue #10 policy);
 // variant packs are OPTIONAL — speech works without them via the fallback.
 const HF_PIPER_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main';
@@ -93,13 +98,7 @@ const TTS_VOICES = [
   { id: 'tts-de', path: 'de/de_DE/thorsten/high', model: 'de_DE-thorsten-high', langs: ['de'] },
   { id: 'tts-en', path: 'en/en_US/lessac/high', model: 'en_US-lessac-high', langs: ['en'] },
   { id: 'tts-vi-2', path: 'vi/vi_VN/25hours_single/low', model: 'vi_VN-25hours_single-low', langs: ['vi'] },
-  // TODO(issue #20): the approved lineup says eva_k-medium, but the official
-  // rhasspy/piper-voices repo ships ONLY x_low for eva_k (verified 2024 via the
-  // HF repo tree API). Kept at x_low until the user approves either keeping
-  // x_low or switching the de female voice to the only official medium-tier
-  // female alternative (kerstin-medium). Do not point this at a third-party
-  // repo — that is rejected by policy.
-  { id: 'tts-de-2', path: 'de/de_DE/eva_k/x_low', model: 'de_DE-eva_k-x_low', langs: ['de'] },
+  { id: 'tts-de-2', path: 'de/de_DE/kerstin/medium', model: 'de_DE-kerstin-medium', langs: ['de'] },
   { id: 'tts-en-2', path: 'en/en_US/ryan/high', model: 'en_US-ryan-high', langs: ['en'] },
 ];
 

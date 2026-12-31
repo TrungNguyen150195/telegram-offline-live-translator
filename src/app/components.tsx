@@ -1,6 +1,7 @@
 /** Presentational components (AC-5..AC-10 UI surfaces). */
 import type { Caption, LangPair } from '../shared/types';
 import { SUPPORTED_PAIRS } from '../shared/languages';
+import { MAX_SPEAK_RATE, MIN_SPEAK_RATE, SPEAK_RATE_STEP, formatSpeechRate } from '../speech/speechRate';
 
 export function CaptionsView({ captions }: { captions: Caption[] }) {
   if (captions.length === 0) {
@@ -214,5 +215,42 @@ export function DiarizationToggle({
     >
       {on ? '👥' : '👤'} Identify speakers
     </button>
+  );
+}
+
+/**
+ * Speech-speed slider (issue #18, AC-1): sits next to the speech/diarization
+ * toggles, shows the current value (e.g. "1.3x"), range 1.0x-2.0x step 0.05,
+ * disabled while speech is OFF. Applies on the NEXT speak only (no cancel /
+ * restart of in-flight audio — enforced by the speakers, not the UI).
+ */
+export function SpeechRateSlider({
+  rate,
+  disabled,
+  onChange,
+}: {
+  rate: number;
+  disabled: boolean;
+  onChange: (rate: number) => void;
+}) {
+  return (
+    <label class="rate-control">
+      <span aria-hidden="true">🐢</span>
+      <input
+        type="range"
+        min={MIN_SPEAK_RATE}
+        max={MAX_SPEAK_RATE}
+        step={SPEAK_RATE_STEP}
+        value={rate}
+        disabled={disabled}
+        aria-label="Speech speed"
+        onInput={(e) => {
+          const value = Number.parseFloat((e.target as HTMLInputElement).value);
+          if (Number.isFinite(value)) onChange(value);
+        }}
+      />
+      <span class="rate-value" role="status">{formatSpeechRate(rate)}</span>
+      <span aria-hidden="true">🐇</span>
+    </label>
   );
 }

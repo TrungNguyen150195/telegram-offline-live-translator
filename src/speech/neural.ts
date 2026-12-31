@@ -48,6 +48,16 @@ export function speakerLengthScaleFactor(speakerId: number): number {
   return PER_SPEAKER_LENGTH_SCALE[(Math.max(1, Math.round(speakerId)) - 1) % PER_SPEAKER_LENGTH_SCALE.length];
 }
 
+/**
+ * Resolve the ABSOLUTE base length_scale for one synthesis (issue #18):
+ * a live getter is re-evaluated per synth (next-speak-only policy), a static
+ * value / absence falls back to the pre-#18 default 1/SPEAK_RATE.
+ */
+function resolveBaseLengthScale(lengthScale: number | (() => number) | undefined): number {
+  if (typeof lengthScale === 'function') return lengthScale();
+  return lengthScale ?? 1 / SPEAK_RATE;
+}
+
 /** Files inside a tts-<lang> BTPK pack (written by scripts/fetch-models.mjs). */
 export const NEURAL_TTS_MODEL_FILE = 'voice.onnx';
 export const NEURAL_TTS_CONFIG_FILE = 'voice.onnx.json';
@@ -164,8 +174,15 @@ export interface NeuralTtsDeps {
    * a failed neural utterance must never be silently lost.
    */
   onSynthesisError?: (message: string, failed: SpeakRequest) => void;
-  /** Piper lengthScale (1 = default). Default 1/SPEAK_RATE (issue-#8 rate feel, AC-NTTS-6). */
-  lengthScale?: number;
+  /**
+   * Piper lengthScale (1 = default). Default 1/SPEAK_RATE (issue-#8 rate
+   * feel, AC-NTTS-6). Issue #18: a FUNCTION is the live base rate getter —
+   * re-resolved on EVERY synthesis (next-speak-only policy, AC-4/AC-6), so
+   * a slider change applies to the next queued line without any worker or
+   * model reload. The value is the absolute BASE length_scale (1/R); the
+   * per-speaker factors stay relative multipliers of it (AC-5).
+   */
+  lengthScale?: number | (() => number);
   /**
    * Resolves a public/ asset path to an ABSOLUTE same-origin URL for the
    * worker. Default: assetUrl() resolved against the page location — a
@@ -341,7 +358,10 @@ export class NeuralTtsSpeaker {
    * (1/SPEAK_RATE) — the issue-#8 rate feel is unchanged.
    */
   private voicePlan(req: SpeakRequest): { variant: number; lengthScale: number } {
-    const base = this.deps.lengthScale ?? 1 / SPEAK_RATE;
+    // Issue #18: the base is re-resolved on EVERY synthesis, so the next
+    // queued line picks up the current user rate R (absolute 1/R); the
+    // per-speaker multipliers below stay relative to it (AC-4/AC-5).
+    const base = resolveBaseLengthScale(this.deps.lengthScale);
     const sid = req.speakerId;
     if (sid === undefined || sid <= 1) return { variant: 0, lengthScale: base };
     const voices = this.variantCounts.get(req.lang) ?? 0;
@@ -597,8 +617,13 @@ export interface NeuralTtsOptions {
   /** Injectable for tests; defaults to the Vite module worker. */
   createWorker?: NeuralWorkerFactory;
   audio?: NeuralAudioBackend;
-  /** Piper lengthScale override (default 1/SPEAK_RATE, AC-NTTS-6). */
-  lengthScale?: number;
+  /**
+   * Piper lengthScale override (default 1/SPEAK_RATE, AC-NTTS-6). Issue #18:
+   * may be a live getter (re-evaluated per synthesis AND per voice load;
+   * the per-synth absolute override is authoritative, so a rate change never
+   * requires a worker/model reload — AC-4/AC-6).
+   */
+  lengthScale?: number | (() => number);
 }
 
 /**
@@ -624,7 +649,7 @@ export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpea
       // Piper's length_scale is the INVERSE of the speech rate — set it so
       // the neural voice matches the Web Speech SPEAK_RATE feel (AC-NTTS-6).
       // Per-speaker variants (issue #11) override it per synth request.
-      config.inference = { ...config.inference, length_scale: options.lengthScale ?? 1 / SPEAK_RATE };
+      config.inference = { ...config.inference, length_scale: resolveBaseLengthScale(options.lengthScale) };
       return { config, model: modelBytes.slice().buffer as ArrayBuffer };
     },
   });

@@ -124,6 +124,16 @@ export interface SpeakerOptions {
   graceMs?: number;
   /** Injectable clock for the grace period (tests). */
   now?: () => number;
+  /**
+   * Live base rate R for spoken translations (issue #18): consulted on EVERY
+   * speak, so the next utterance after a slider change uses the new value
+   * with no cancel/restart — utterances already handed to the synthesizer
+   * keep their rate (next-speak-only policy, AC-3/AC-6). Absent = the fixed
+   * pre-#18 default (SPEAK_RATE = 1.15). Speaker 1 / no speaker label is
+   * spoken at exactly R (AC-5); per-speaker PITCH offsets stay independent
+   * of the rate.
+   */
+  getRate?: () => number;
 }
 
 export interface Speaker {
@@ -289,6 +299,11 @@ export function createSpeaker(options: SpeakerOptions = {}): Speaker {
       const utterance = createUtterance(text, TARGET_LOCALES[targetLang]);
       utterance.voice = voice;
       if (voice) utterance.lang = voice.lang;
+      // User base rate R (issue #18, AC-3/AC-5): resolved FRESH on every
+      // speak (next-speak-only policy) — at the default this is byte-
+      // identical to the pre-#18 fixed SPEAK_RATE. Pitch offsets below are
+      // independent of the rate (pitch != rate).
+      utterance.rate = options.getRate?.() ?? SPEAK_RATE;
       // Pitch offsets ONLY when voices cannot already distinguish the
       // speakers (single voice) or the speakers wrap past the voice count.
       if (

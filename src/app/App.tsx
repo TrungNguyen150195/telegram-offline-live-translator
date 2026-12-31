@@ -21,12 +21,13 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel, VariantVoiceOffer } from './components';
+import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel, VariantVoiceOffer } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
 import { parsePair } from '../shared/languages';
 import { createSpeaker } from '../speech/tts';
+import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { createDiarizer, readDiarizationEnabled, writeDiarizationEnabled, type DiarizationStorage } from '../asr/diarization';
 import { VariantOfferPolicy } from '../speech/variantOffer';
@@ -87,7 +88,19 @@ export function App() {
   const downloadRef = useRef<{ id: string; fraction: number } | null>(null);
   neuralOfferRef.current = neuralOffer;
   downloadRef.current = download;
-  const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
+  // Issue #18: user base rate R (default 1.15 = the pre-#18 feel), persisted
+  // under the dedicated 'speech-rate.v1' key, owned here and forwarded to
+  // BOTH speakers as live getters — re-read on every speak/synthesis, so a
+  // slider change applies on the NEXT speak with no cancel/restart/reload
+  // (AC-3/AC-4/AC-6). Speaker 1 = exactly R; per-speaker offsets stay
+  // relative multipliers of R (AC-5). It is user preference state: it
+  // survives pair switches and sessions (AC-9).
+  const [speakRate, setSpeakRate] = useState<number>(() =>
+    readSpeechRate((globalThis as { localStorage?: SpeechRateStorage }).localStorage),
+  );
+  const speakRateRef = useRef(speakRate);
+  speakRateRef.current = speakRate;
+  const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint, getRate: () => speakRateRef.current }), []);
   const neuralSpeaker = useMemo(
     () =>
       createNeuralTtsSpeaker({
@@ -98,6 +111,9 @@ export function App() {
           setSpeechHint(`Neural voice problem: ${message} — using the system voice instead.`);
           webSpeaker.speakFinalized(failed.segmentId, failed.text, failed.lang);
         },
+        // Live base rate: absolute length_scale = 1/R per synth (issue #18);
+        // no worker/model reload on a rate change (#13 cache untouched).
+        lengthScale: () => 1 / speakRateRef.current,
       }),
     [],
   );
@@ -599,6 +615,15 @@ export function App() {
             // diarizer via the pipeline factory (works even when the
             // session started OFF) — future captions gain labels at once.
             pipelineRef.current?.setDiarizationEnabled(next);
+          }}
+        />
+        <SpeechRateSlider
+          rate={speakRate}
+          disabled={!effectiveSpeakOn}
+          onChange={(rate) => {
+            const clamped = clampSpeechRate(rate);
+            setSpeakRate(clamped);
+            writeSpeechRate(clamped, (globalThis as { localStorage?: SpeechRateStorage }).localStorage);
           }}
         />
       </div>

@@ -6,8 +6,8 @@
       "de"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tinyasr-de.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 33000000
+    "sha256": "522476003a7960d37e620ee74b49e40fd7fa99e19a3d88c8a8b13f9a868fae2b",
+    "bytes": 34211552
   },
   {
     "id": "tinyasr-en",
@@ -16,8 +16,8 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tinyasr-en.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 33000000
+    "sha256": "b4b87f27f783a6d1737fa868c976f0b1f4471268ff0ed46eac793069ed5397e2",
+    "bytes": 35337894
   },
   {
     "id": "tinyasr-vi",
@@ -26,8 +26,8 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tinyasr-vi.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 33000000
+    "sha256": "3c7c6c761ca99ed3b0e9da92bef989f7e5153d4b8322b80a7d9d73f01ae54e0e",
+    "bytes": 38731027
   },
   {
     "id": "bergamot-de-en",
@@ -37,8 +37,8 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-de-en.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 45000000
+    "sha256": "750d1bfce43d0b9b3bebb4d421cc0406966896bf41c4026832ac7e3e18036892",
+    "bytes": 37317782
   },
   {
     "id": "bergamot-en-de",
@@ -48,8 +48,8 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-en-de.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 45000000
+    "sha256": "968043933b1086f59457227beb0e7c272b234115d1a36e6ae5e4dbd2064d33fe",
+    "bytes": 36719658
   },
   {
     "id": "bergamot-en-vi",
@@ -59,8 +59,8 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-en-vi.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 45000000
+    "sha256": "9e5570e971f30dfa7c4fa7b65c7bf1c3e23a16aa782921cb661b57392a025253",
+    "bytes": 36944797
   },
   {
     "id": "bergamot-vi-en",
@@ -70,8 +70,8 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/bergamot-vi-en.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 45000000
+    "sha256": "958f19d19aee9823cd48271199acd34cc076296dd78ed0d5ddf6a9080e067c22",
+    "bytes": 21808611
   },
   {
     "id": "tts-vi",
@@ -80,8 +80,8 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-vi.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 63228000
+    "sha256": "54e8617f88233115bbd0275e76d8cd358de306ba0510d011d24d9cf19b7d7fe7",
+    "bytes": 63228278
   },
   {
     "id": "tts-de",
@@ -90,8 +90,8 @@
       "de"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-de.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 63228000
+    "sha256": "d4a8c6d4f42dafacab3560d506768d53d9fda03cbfc88a560499c3527e52fdb9",
+    "bytes": 63228536
   },
   {
     "id": "tts-en",
@@ -100,8 +100,8 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-en.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 63228000
+    "sha256": "230519a5ce5ec241604edb9479003ab3bbb00f6aa19e75aa7c27914e7fdbf5f7",
+    "bytes": 63228370
   },
   {
     "id": "tts-vi-2",
@@ -110,8 +110,8 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-vi-2.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 63100000
+    "sha256": "19dc097f2c9f424752f8467024717a8bef664354df889a269042a0bcb9d79096",
+    "bytes": 63108799
   },
   {
     "id": "tts-de-2",
@@ -120,8 +120,8 @@
       "de"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-de-2.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 20600000
+    "sha256": "634e66d0a8133a31319950074d59575d2aedffb94e5594d43ca3936527830744",
+    "bytes": 20633068
   },
   {
     "id": "tts-en-2",
@@ -130,7 +130,7 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-en-2.bin",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "bytes": 63200000
+    "sha256": "2aa7cf4e65f35baee331b11d5b93dc4cba1b6e4a45239951fd458f6b4fe90124",
+    "bytes": 63228463
   }
 ]

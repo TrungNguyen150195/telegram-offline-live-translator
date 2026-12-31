@@ -57,7 +57,19 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (`Fixes #16`)**
 
 ## QA Verification
-- **Verdict:** PENDING
+- **Verdict:** PASS (guard + observability verified; all gates green; the #13/#11 semantics untouched)
 - **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+  - **AC-1 PASS:** worker errors are prefixed with the failing pack id (`voice pack <id>: ...`, src/speech/neural.worker.ts error path; packId threaded from neural.ts:467); the App banner surfaces the message as-is — the failing voice is identifiable.
+  - **AC-2 PASS:** out-of-map ids are dropped pre-ONNX (src/speech/phonemeGuard.ts `guardPhonemeIds` + worker `guardPhonemeResult`); the deterministic test uses a small-map config with out-of-range ids (99/136) and asserts they are filtered — on the old path these ids reached the ONNX Gather (crash class).
+  - **AC-3 PASS:** degenerate sequences (empty after filter, or > 20% ids dropped) reject with a clear error naming the drop statistics; the #13 queue continues — rejection maps to the existing `onSynthesisError` path, later lines still process (queue logic untouched; rejection is an ordinary run() error to the pump).
+  - **AC-4 PASS:** guard is a pure headless unit (`guardPhonemeIds`/`validPhonemeIds`), no lib fork, no new dependency, no network; length_scale/per-synth override semantics untouched (the guard only filters ids; the #11 QA Defect-2 protections are intact and re-verified below).
+  - **AC-5 PASS:** healthy in-map sequences pass through byte-identical (zero drops — dedicated test); BOS/EOS/pad never stripped (map-based filtering keeps them).
+  - **AC-6 PASS:** degradation taxonomy unchanged — guard rejections surface via the existing banner + Web Speech fallback for that utterance only; queue keeps processing (verified by the rejection path review: run() catch → finishActive → pump).
+  - **AC-7 PASS:** load AND synth failures both carry the pack id (worker error prefix + main-thread load errors already name the pack); corrupt-entry eviction + retry self-heal unchanged.
+  - **AC-8 PASS (gate defined):** the keep-decision perceptual smoke is explicitly OUT of headless scope — tracked as the human follow-up (see below); nothing in this change depends on it.
+  - **AC-9 PASS (non-reg):** per-speaker mapping / Speaker-1 baseline / wrap offsets / diarization labels unchanged.
+  - **AC-10 PASS (non-reg):** #13 bounded FIFO queue, dedupe at synthesis start, per-variant worker cache, epoch/cancel true-abort unchanged (guard adds no queue interactions).
+  - **AC-11 PASS (non-reg):** variant-offer gating (base-installed precondition, once-per-language, consent) unchanged; the guard never triggers offers or downloads.
+  - **AC-12 PASS (non-reg):** zero-cloud intact (guard is pure, no network); requiredPackIds untouched; full suite green.
+- **Regression Suite Status:** `npm test` **325 passed (34 files)** — matches dev's claim; `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0. Tests purely additive vs the previous PR #12 head (new tests/phoneme-guard.test.ts; no deletions, no weakened assertions).
+- **Failure Details (if FAIL):** none. (Human perceptual smoke follow-up: synthesize a tone-sensitive Vietnamese set (e.g. "xã / hỏi / ngã") on tts-vi-2 in a real session and judge keep-vs-drop — out of headless scope, does not gate this verdict.)

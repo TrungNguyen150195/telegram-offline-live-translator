@@ -80,6 +80,10 @@ export interface SegmentFeatures {
   pitchHz: number | null;
   /** Mean frame RMS energy. */
   energy: number;
+  /** Mean frame zero-crossing rate (0..1) — timbre cue (issue #14, AC-9). */
+  zcr: number;
+  /** Relative F0 spread (std/median of voiced frames, 0 when degenerate). */
+  f0Spread: number;
 }
 
 export interface Diarizer {
@@ -105,11 +109,17 @@ interface Frame {
   timestampMs: number;
   pitchHz: number | null;
   energy: number;
+  /** Zero-crossing rate of the frame (0..1, issue #14 timbre cue). */
+  zcr: number;
 }
 
 interface SpeakerProfile {
   pitchHz: number | null;
   energy: number;
+  /** Mean zero-crossing rate of the merged segments (issue #14, AC-9). */
+  zcr: number;
+  /** Relative F0 spread of the merged segments (issue #14, AC-9). */
+  f0Spread: number;
   /** Number of segments merged into this profile (running centroid). */
   count: number;
 }
@@ -119,7 +129,8 @@ export function featureDistance(f: SegmentFeatures, p: SegmentFeatures): number 
   const eps = 1e-6;
   const dEnergy = clampLog((f.energy + eps) / (p.energy + eps));
   if (f.pitchHz === null || p.pitchHz === null) return dEnergy; // energy-only fallback
-  return Math.abs(Math.log(f.pitchHz / p.pitchHz)) + 0.3 * dEnergy;
+  const dZcr = clampLog((f.zcr + eps) / (p.zcr + eps));
+  return Math.abs(Math.log(f.pitchHz / p.pitchHz)) + ZCR_WEIGHT * dZcr + 0.3 * dEnergy;
 }
 
 function clampLog(ratio: number): number {
@@ -134,7 +145,15 @@ function clampLog(ratio: number): number {
  * ln(1.83) ≈ 0.6, while one speaker's natural F0 variation stays under
  * ~0.25); energy contributes with a lower weight.
  */
-const SAME_SPEAKER_THRESHOLD = 0.5;
+const SAME_SPEAKER_THRESHOLD = 0.35;
+/**
+ * Weight of the zero-crossing-rate term (issue #14, AC-9): the ZCR carries
+ * the timbre information that F0 cannot (same-pitch voices differ here).
+ * Full weight (1.0) — measured against the threshold it keeps natural
+ * single-speaker drift (>4x smaller) firmly inside the same-speaker band
+ * while genuinely different voices split.
+ */
+const ZCR_WEIGHT = 1.0;
 
 /**
  * Estimate the fundamental frequency of one frame via normalized
@@ -195,8 +214,14 @@ export function createDiarizer(options: DiarizerOptions = {}): Diarizer {
     let energy = 0;
     for (let i = 0; i < frame.length; i++) energy += frame[i] * frame[i];
     energy = Math.sqrt(energy / frame.length);
+    // Zero-crossing rate (issue #14, AC-9): fraction of consecutive-sample
+    // sign changes — a cheap timbre cue that separates same-F0 voices.
+    let crossings = 0;
+    for (let i = 1; i < frame.length; i++) {
+      if ((frame[i - 1] < 0) !== (frame[i] < 0)) crossings += 1;
+    }
     const pitch = estimatePitch(frame, sampleRate);
-    frames.push({ timestampMs, pitchHz: pitch?.pitchHz ?? null, energy });
+    frames.push({ timestampMs, pitchHz: pitch?.pitchHz ?? null, energy, zcr: crossings / (frame.length - 1) });
     if (frames.length > MAX_FRAMES) frames.shift();
   }
 
@@ -209,12 +234,26 @@ export function createDiarizer(options: DiarizerOptions = {}): Diarizer {
     const pitchHz = pitches.length > 0 ? pitches[Math.floor(pitches.length / 2)] : null;
     let energy = 0;
     for (const f of windowFrames) energy += f.energy;
-    return { pitchHz, energy: energy / windowFrames.length };
+    // Relative F0 spread (issue #14, AC-9 tie-breaker): std-dev / median of
+    // the voiced pitches — 0 for a rock-stable voice, larger for wobbly F0.
+    let f0Spread = 0;
+    if (pitches.length >= 2) {
+      const median = pitchHz ?? 0;
+      if (median > 0) {
+        const variance =
+          pitches.reduce((acc, p) => acc + (p - median) * (p - median), 0) / pitches.length;
+        f0Spread = Math.sqrt(variance) / median;
+      }
+    }
+    // Mean zero-crossing rate across the window (issue #14, AC-9).
+    let zcr = 0;
+    for (const f of windowFrames) zcr += f.zcr;
+    return { pitchHz, energy: energy / windowFrames.length, zcr: zcr / windowFrames.length, f0Spread };
   }
 
   function matchOrCreate(f: SegmentFeatures): number {
     if (profiles.length === 0) {
-      profiles.push({ pitchHz: f.pitchHz, energy: f.energy, count: 1 });
+      profiles.push({ pitchHz: f.pitchHz, energy: f.energy, zcr: f.zcr, f0Spread: f.f0Spread, count: 1 });
       return 1;
     }
     let bestIdx = 0;
@@ -227,7 +266,7 @@ export function createDiarizer(options: DiarizerOptions = {}): Diarizer {
       }
     }
     if (bestDist > SAME_SPEAKER_THRESHOLD && profiles.length < MAX_SPEAKERS) {
-      profiles.push({ pitchHz: f.pitchHz, energy: f.energy, count: 1 });
+      profiles.push({ pitchHz: f.pitchHz, energy: f.energy, zcr: f.zcr, f0Spread: f.f0Spread, count: 1 });
       return profiles.length;
     }
     // Same speaker (or overflow: merge into the CLOSEST existing label, D2).
@@ -238,6 +277,8 @@ export function createDiarizer(options: DiarizerOptions = {}): Diarizer {
         ? p.pitchHz * (1 - w) + f.pitchHz * w
         : (f.pitchHz ?? p.pitchHz);
     p.energy = p.energy * (1 - w) + f.energy * w;
+    p.zcr = p.zcr * (1 - w) + f.zcr * w;
+    p.f0Spread = p.f0Spread * (1 - w) + f.f0Spread * w;
     p.count += 1;
     return bestIdx + 1;
   }

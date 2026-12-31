@@ -2,7 +2,7 @@
 - **Type:** Bug
 - **Issue:** #13 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/13)
 - **Branch:** `fix/issue-13-tts-skipped-lines` (fix to be delivered on PR #12 branch `feat/issue-11-per-speaker-voices` — regression introduced there, PR still open)
-- **Current Stage:** DEV (rework loop 1/2)
+- **Current Stage:** READY_FOR_MERGE
 - **QA Retry Count:** 1 / 2
 
 ## BA Specification
@@ -65,28 +65,32 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (same branch `feat/issue-11-per-speaker-voices`; `Fixes #13` recorded in the PR body)**
 
 ## QA Verification
-- **Verdict:** FAIL (1 defect — AC-2 dedupe-set poisoning on overflow eviction; core AC-1 fix itself verified correct)
+*(QA loop 2 — rework commit 12759a3 re-verified; loop-1 record at the bottom.)*
+
+- **Verdict:** PASS (the AC-2 defect is fixed and independently re-verified; all gates green; no regressions)
 - **AC Verification Notes:**
-  - **AC-1 PASS:** burst-of-3 spoken in finalization order (tests/tts-queue.test.ts AC-1 cases); the test drives a realistic sequential fake (synth replies only when the pump reaches them, playback via ended-callbacks) and would FAIL on the old cap-1 code (old behavior dropped the middle line — verified by the old test's inverse assertion in tests/neural-tts.test.ts history). ✅ on old code it fails, ✅ now passes.
-  - **AC-2 FAIL (Defect 1):** an evicted line's id is NEVER removed from the dedupe state — see Failure Details. The dev test "a line evicted by overflow is un-poisoned — a re-dispatch can still speak it" (tests/tts-queue.test.ts) does NOT exercise this: it only re-dispatches a brand-new id and asserts played-length; the re-dispatchable-after-eviction property is untested and, in fact, broken.
-  - **AC-3 PASS:** `spoken` is marked only at synthesis start (src/speech/neural.ts run(): `this.spoken.add(req.segmentId)` before ensureWorker); no enqueue-time marking remains.
-  - **AC-4 PASS:** overflow evicts the OLDEST queued line (`queue.shift()` in speakFinalized, src/speech/neural.ts:341-343); verified by test (s3/s4 survive, s2 evicted). Caveat: the evicted id then leaks into the dedupe set (Defect 1).
-  - **AC-5 PASS:** per-variant cache: alternating speakers 1↔2 reuse the cached worker — `loads` shows exactly one load per variant (tests/tts-queue.test.ts AC-5), zero ModelStore re-read on subsequent lines.
-  - **AC-6 PASS:** no per-line reload stall after first use (loadVoice called exactly twice for a 4-line alternating burst).
-  - **AC-7 PASS:** the only skip path is the AC-4 overflow rule; no skip on load latency (queue persists across pumps) or voice-plan evaluation.
-  - **AC-8 PASS:** queue is hard-bounded at QUEUE_CAP = 3 in-flight lines (push-then-shift keeps the queue ≤ 3; bounded latency preserved).
-  - **AC-9 PASS:** dedupe (queue-id set + spoken set) holds — duplicate dispatch never spoken twice; `reset()` clears queue + dedupe via cancel + spoken.clear().
-  - **AC-10 PASS:** cancel() empties the queue, terminates ALL cached workers (`disposeWorker()` iterates the whole cache, src/speech/neural.ts:493), and lazy rebuild works (verified by test + code).
-  - **AC-11 PASS:** voice plan unchanged — distinct variant per speaker, Speaker-1 baseline, ABSOLUTE per-synth lengthScale semantics (QA Defect 2 fix) intact; `voicePlan` untouched by #13.
-  - **AC-12 PASS (with note):** zero-cloud preserved (fetch-spy test green); `onSynthesisError` fallback path unchanged. NOTE: the new test named for the fallback is a stub — it asserts `errors` is empty without exercising the error path (the fallback itself remains covered indirectly by unchanged code; no defect, but the stub gives false confidence).
-  - **AC-13 PASS:** Web Speech path untouched by #13 — `git diff` shows zero changes to src/speech/tts.ts; dedupe/cancel/toggle/pitch semantics as verified in the #11 rounds.
-- **Regression Suite Status:** `npm test` **300 passed (30 files)** — matches dev's claim; lint exit 0; typecheck exit 0; build exit 0. Tests diff vs main is purely additive for all pre-existing files (the only modified file, tests/neural-tts.test.ts, changes one queue test from cap-1 latest-wins to FIFO — required by the fix, same file it lives in; no pre-existing assertion silently weakened elsewhere).
-- **Failure Details (if FAIL):**
-  - **Defect 1 (AC-2, MEDIUM): overflow-evicted line is never un-poisoned — its id stays blocked in `queuedIds` forever.**
-    - Steps: dispatch s1 (active) → s2, s3 (queued) → s4 (overflow evicts s2, per AC-4) → later re-dispatch s2 (any retry/re-fired event).
-    - Expected: s2's re-dispatch is spoken (the line was never spoken; AC-2: "removed from the dedupe set"; the eviction must not poison the id).
-    - Actual: `speakFinalized('s2', …)` hits `this.queuedIds.has(segmentId)` → early-returns — the line can NEVER be spoken again, and the stale id is never freed (white-box probe: after the burst, `queuedIds = ['s2','s3','s4']` with s2 long gone from the queue).
-    - Root cause: `speakFinalized` overflow eviction (src/speech/neural.ts:341-343, `this.queue.shift()`) does not delete the evicted segmentId from `queuedIds`; only the `pump()` path (src/speech/neural.ts:345) removes ids. `cancel()` clears them, but a normal no-cancel session never does.
-    - Blast radius today: low (the pipeline dispatches each segmentId once, so the bug is latent), but it directly violates AC-2's "removed from the dedupe set" and will silently swallow retries; the dev test gives false confidence because it never re-dispatches an evicted id.
-    - Fix hint: in `speakFinalized`, when the overflow shift drops an entry, remove that entry's id from `queuedIds` (and add a regression test: dispatch evicted id again → it must be spoken or, if consciously skipped, the set must still reflect reality).
-  - **Minor observation (no AC breach):** `ensureWorker`'s LRU eviction (src/speech/neural.ts:449-455) drops cache entries without calling `terminate()` on the evicted worker — workers are only terminated via `cancel()`/full dispose. Functionally harmless (engines are rebuilt on demand; no correctness impact), but the dev comment says "never leaked" — either terminate on evict or document the retention.
+  - **AC-1 PASS:** burst-of-3 still spoken in finalization order (tests/tts-queue.test.ts AC-1 cases re-run green after the edits).
+  - **AC-2 PASS (FIXED):** overflow eviction now frees the dedupe slot — `speakFinalized` deletes the evicted entry's id from `queuedIds` (src/speech/neural.ts:343-352). White-box repro re-run: after the burst, re-dispatching the SAME evicted segmentId IS accepted and spoken (previously silently ignored); trace shows `queuedIds` no longer retains the evicted id. The new regression test (tests/tts-queue.test.ts "AC-2: a RE-DISPATCHED evicted segmentId IS spoken") genuinely re-dispatches the evicted id (not a fresh one) and asserts it is spoken — non-vacuous.
+  - **AC-3 PASS:** dedupe marking at synthesis start unchanged.
+  - **AC-4 PASS:** oldest-eviction + FIFO intact — the re-dispatch trace confirms the cap evicts the OLDEST queued line (s3) when the retried s2 is accepted, exactly the specified latest-wins semantics.
+  - **AC-5 PASS:** per-variant cache reuse unchanged; alternating speakers still reuse cached workers (one load per variant).
+  - **AC-6 PASS:** no per-line reload stall (cache behavior untouched by the fix beyond eviction bookkeeping).
+  - **AC-7 PASS:** skip paths unchanged — only the AC-4 overflow rule skips lines.
+  - **AC-8 PASS:** queue still hard-bounded at QUEUE_CAP = 3 (push-then-evict keeps ≤ 3 in-flight).
+  - **AC-9 PASS:** dedupe + reset semantics unchanged (duplicate dispatch still ignored; `reset()` clears queue + dedupe).
+  - **AC-10 PASS:** cancel() still empties the queue and terminates ALL cached workers; the new LRU termination path composes correctly (evicted-or-cancelled workers are always terminated — no leak path remains).
+  - **AC-11 PASS:** voice plan (distinct variants, Speaker-1 baseline, absolute per-synth lengthScale) untouched by the #13 edits.
+  - **AC-12 PASS:** zero-cloud + `onSynthesisError` fallback unchanged.
+  - **AC-13 PASS:** Web Speech path untouched (src/speech/tts.ts diff empty).
+- **Regression Suite Status:** `npm test` **302 passed (31 files)** — matches dev's claim; `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0. Tests diff vs main purely additive except the single intended cap-1→FIFO behavior-change test accepted in loop 1 (tests/neural-tts.test.ts); no pre-existing assertion weakened.
+- **Failure Details (if FAIL):** none — no open defects.
+
+---
+
+<details><summary>QA loop 1 record (historical — fixed in 12759a3)</summary>
+
+- **Verdict:** FAIL (1 defect + 1 minor)
+- **Defect 1 (AC-2):** overflow-evicted line was never un-poisoned — `queuedIds` retained the evicted id forever, so a re-dispatch was silently ignored. **FIXED:** eviction now deletes the evicted id from `queuedIds` (src/speech/neural.ts:343-352); white-box repro + dedicated regression test green.
+- **Minor:** LRU eviction did not terminate evicted workers. **FIXED:** `ensureWorker` now terminates the evicted worker (src/speech/neural.ts:454-461); dedicated test asserts the terminated flags.
+
+</details>

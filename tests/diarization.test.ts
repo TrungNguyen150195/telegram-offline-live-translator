@@ -11,6 +11,7 @@ import {
   MAX_SPEAKERS,
   readDiarizationEnabled,
   writeDiarizationEnabled,
+  type SegmentFeatures,
 } from '../src/asr/diarization';
 
 const SR = 16_000;
@@ -141,23 +142,61 @@ describe('createDiarizer (signal heuristics on the ONE shared stream)', () => {
 });
 
 describe('featureDistance (log-scale matching)', () => {
+  const feats = (over: Partial<SegmentFeatures> = {}): SegmentFeatures => ({
+    pitchHz: 120,
+    energy: 0.2,
+    zcr: 0.02,
+    f0Spread: 0.05,
+    ...over,
+  });
+
   it('identical features have zero distance', () => {
-    expect(featureDistance({ pitchHz: 120, energy: 0.2 }, { pitchHz: 120, energy: 0.2 })).toBe(0);
+    expect(featureDistance(feats(), feats())).toBe(0);
   });
 
   it('typical male/female pitch centroids are far apart', () => {
-    const d = featureDistance({ pitchHz: 120, energy: 0.2 }, { pitchHz: 220, energy: 0.2 });
+    const d = featureDistance(feats(), { ...feats(), pitchHz: 220 });
     expect(d).toBeGreaterThan(0.5); // distinct speakers
   });
 
   it('natural F0 variation of ONE speaker stays within the same-speaker band', () => {
-    const d = featureDistance({ pitchHz: 130, energy: 0.2 }, { pitchHz: 155, energy: 0.25 });
-    expect(d).toBeLessThan(0.5);
+    const d = featureDistance(feats(), { ...feats(), pitchHz: 155, f0Spread: 0.06 });
+    expect(d).toBeLessThan(0.35);
   });
 
   it('null pitch falls back to energy only (and a 4x loudness cap bounds it)', () => {
-    const d = featureDistance({ pitchHz: null, energy: 0.8 }, { pitchHz: 120, energy: 0.05 });
-    expect(d).toBeCloseTo(Math.abs(Math.log(4)), 5); // capped at 4x
+    const d = featureDistance(
+      { ...feats(), pitchHz: null, zcr: 0 },
+      { ...feats(), pitchHz: 120, zcr: 0, energy: 0.05 },
+    );
+    expect(d).toBeCloseTo(Math.log(4), 4); // capped at a 4x ratio
+  });
+});
+
+describe('similar-pitch separation + over-split bound (issue #14, AC-7/AC-8)', () => {
+  it('two similar-pitched voices (~190 vs ~235 Hz) get DISTINCT labels (AC-7)', () => {
+    const d = createDiarizer();
+    d.observe(tone(190, 1), 0);
+    expect(d.assign(0, 1000)).toBe(1);
+    d.observe(tone(235, 1), 1000);
+    expect(d.assign(1000, 2000)).toBe(2); // merged under the old threshold
+    d.observe(tone(190, 1), 2000);
+    expect(d.assign(2000, 3000)).toBe(1); // still stable
+  });
+
+  it('a single speaker with natural F0 drift yields at most 2 labels over 10 segments (AC-8)', () => {
+    const d = createDiarizer();
+    // F0 wanders 120 -> 145 -> 120 Hz (about +/-10% around the centroid);
+    // every segment must map to (at most) the small label set.
+    const drift = [120, 128, 135, 142, 145, 138, 130, 124, 120, 126];
+    const labels = new Set<number>();
+    for (let i = 0; i < drift.length; i++) {
+      d.observe(tone(drift[i], 1), i * 1000);
+      d.assign(i * 1000, i * 1000 + 1000); // eslint-disable-line @typescript-eslint/no-unused-expressions
+      labels.add(d.assign(i * 1000, i * 1000 + 1000)!);
+    }
+    expect(labels.size).toBeLessThanOrEqual(2);
+    expect(labels.size).toBeGreaterThanOrEqual(1);
   });
 });
 

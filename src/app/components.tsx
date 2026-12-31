@@ -98,6 +98,32 @@ export function DownloadConsent({
   );
 }
 
+/**
+ * Variant voice-pack offer (issue #14, AC-5): shown ONCE per language after
+ * a second distinct speaker label was voiced. Download installs the extra
+ * per-speaker voice (tts-<lang>-2); "Not now" declines — the pitch/
+ * length-scale fallback (issue #11, AC-9) keeps working either way.
+ */
+export function VariantVoiceOffer({
+  onDownload,
+  onDecline,
+}: {
+  onDownload: () => void;
+  onDecline: () => void;
+}) {
+  return (
+    <div class="banner info" role="status" aria-live="polite">
+      <span>🎙️ Download an extra voice for clearer speaker distinction?</span>{' '}
+      <button class="link" onClick={onDownload}>
+        Download
+      </button>{' '}
+      <button class="link" onClick={onDecline}>
+        Not now
+      </button>
+    </div>
+  );
+}
+
 export function LanguageSelector({
   pair,
   enabled,

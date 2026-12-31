@@ -15,7 +15,7 @@
 import { AppError, ErrorCode, toAppError } from '../shared/errors';
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
-import { ensurePairModels, fetchManifestWithLocalOverride } from '../models/planner';
+import { ensurePairModels, fetchManifestWithLocalOverride, requiredPackIds } from '../models/planner';
 import type { DownloadProgress } from '../models/downloader';
 
 export interface ModelGateResult {
@@ -68,4 +68,80 @@ export function gateErrorMessage(err: AppError): string {
     return 'Model download was corrupted. Tap Start again to retry.';
   }
   return `${err.message} You can retry later.`;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #10: ask before downloading — plan-only step (no downloads here).
+// ---------------------------------------------------------------------------
+
+/** One missing required pack, with its advertised size. */
+export interface PlannedPack {
+  id: string;
+  bytes: number;
+}
+
+export interface ModelPlan {
+  /** True when every required pack is already cached — nothing to ask. */
+  complete: boolean;
+  /**
+   * Missing packs + offline: downloads are impossible right now, so there is
+   * NOTHING to consent to — the caller keeps the existing non-blocking
+   * offline-banner behavior instead of prompting (AC-DL-6).
+   */
+  offline: boolean;
+  /** Missing packs + their advertised bytes (empty unless consent applies). */
+  missing: PlannedPack[];
+  totalBytes: number;
+  /** Blocking, actionable planning failure (AC-15); no prompt in this case. */
+  error: string | null;
+}
+
+/**
+ * Cache-first PLAN for a pair: which required packs are missing and how big
+ * they are, WITHOUT downloading anything (issue #10, AC-DL-1..6).
+ * - Fully cached -> complete, ZERO network calls (AC-DL-5 / AC-14).
+ * - Missing + online -> fetches the manifest (sizes are needed for the
+ *   consent prompt) and lists the gaps; no install is started.
+ * - Missing + offline -> `offline: true`, no prompt data (AC-DL-6).
+ * - Other failures (quota is not applicable here; HTTP/manifest problems) ->
+ *   actionable `error` per the existing taxonomy (AC-15).
+ */
+export async function planModelsForPair(
+  deps: { store: ModelStore; fetchFn?: typeof fetch },
+  pair: LangPair,
+): Promise<ModelPlan> {
+  const ids = requiredPackIds(pair);
+  const missingIds: string[] = [];
+  for (const id of ids) {
+    if (!(await deps.store.load(id))) missingIds.push(id);
+  }
+  if (missingIds.length === 0) {
+    return { complete: true, offline: false, missing: [], totalBytes: 0, error: null };
+  }
+  try {
+    const manifest = await fetchManifestWithLocalOverride(deps.fetchFn ?? fetch);
+    const byId = new Map(manifest.map((p) => [p.id, p]));
+    const missing: PlannedPack[] = [];
+    for (const id of missingIds) {
+      const pack = byId.get(id);
+      if (!pack) {
+        throw new AppError(ErrorCode.DownloadFailed, `Pack ${id} is missing from the release manifest`, true);
+      }
+      missing.push({ id: pack.id, bytes: pack.bytes });
+    }
+    return {
+      complete: false,
+      offline: false,
+      missing,
+      totalBytes: missing.reduce((n, p) => n + p.bytes, 0),
+      error: null,
+    };
+  } catch (err) {
+    const appErr = toAppError(err);
+    if (appErr.code === ErrorCode.NetworkOffline) {
+      // AC-DL-6: offline + missing -> existing degraded behavior, no prompt.
+      return { complete: false, offline: true, missing: [], totalBytes: 0, error: null };
+    }
+    return { complete: false, offline: false, missing: [], totalBytes: 0, error: gateErrorMessage(appErr) };
+  }
 }

@@ -30,6 +30,20 @@ function flushAsync() {
   return new Promise((r) => setTimeout(r, 0));
 }
 
+/**
+ * Wait for a predicate with real time (macrotask-safe): SHA-256 checksum
+ * verification (crypto.subtle.digest) completes on Node's threadpool — a
+ * genuine macrotask — so a single setTimeout(0) flush can race it under
+ * parallel test load.
+ */
+async function waitUntil(pred: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 1000; i++) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`timeout waiting for ${what}`);
+}
+
 /** Worker fake: replies synchronously unless a synth is held for the test. */
 class FakeNeuralWorker implements NeuralWorkerLike {
   assigned = false;
@@ -431,7 +445,7 @@ describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
     });
     await speaker.refreshInstalled(async () => [neuralTtsPackId('vi')]);
     speaker.speakFinalized('s1', 'Xin chao', 'vi');
-    await flushAsync();
+    await waitUntil(() => played.length > 0, 'neural synthesis of the cached pack');
     expect(played).toEqual(['wav:Xin chao']);
     const load = workers[0].sent.find((m) => m.type === 'load')!;
     expect((load.config as { inference: { length_scale: number } }).inference.length_scale).toBeCloseTo(1 / SPEAK_RATE, 5);

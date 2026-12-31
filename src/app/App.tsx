@@ -21,8 +21,8 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
-import { ensureModelsForPair, gateErrorMessage } from './modelGate';
+import { CaptionsView, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
+import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
 import { parsePair } from '../shared/languages';
@@ -61,6 +61,15 @@ export function App() {
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
   const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
+  // button continues the interrupted start/switch; Cancel just clears the
+  // state (no download, current session/pair untouched, retry = try again).
+  const [pendingConsent, setPendingConsent] = useState<{
+    kind: 'start' | 'switch';
+    pair: LangPair;
+    packs: PlannedPack[];
+    totalBytes: number;
+  } | null>(null);
   // QA defect D2 (issue #9): the memoized adaptive speaker captures the FIRST
   // render's offerNeuralVoice/installNeuralVoice closures, whose guards would
   // read stale null offer/download state. These refs always hold the current
@@ -233,6 +242,27 @@ export function App() {
   async function startSession() {
     setMicError(null);
     setDownloadError(null);
+    // Issue #10 (AC-DL-1/5/6): plan first — cached pairs start with zero
+    // prompts and zero downloads; missing+online packs require consent;
+    // offline+missing keeps the non-blocking banner path (no prompt).
+    const plan = await planModelsForPair(
+      { store: new ModelStore(new CacheStoragePackCache()) },
+      pair,
+    );
+    if (plan.error) {
+      setDownloadError(plan.error);
+      return;
+    }
+    if (plan.offline) setOffline(true);
+    if (!plan.complete && !plan.offline) {
+      setPendingConsent({ kind: 'start', pair, packs: plan.missing, totalBytes: plan.totalBytes });
+      return; // AC-DL-1: nothing downloads until the user confirms
+    }
+    await beginSession();
+  }
+
+  /** Consent granted (or nothing to download): ensure packs, then start. */
+  async function beginSession(): Promise<void> {
     if (!(await ensureModels(pair)).ok) return;
     // Engine selection (issue #2): real TinyASR/Bergamot WASM engines whenever
     // the packs are cached and the WASM runtimes are present — including demo
@@ -303,11 +333,30 @@ export function App() {
 
   const switchingRef = useRef(false);
 
-  async function switchPair(next: LangPair): Promise<void> {
+  async function switchPair(next: LangPair, opts: { skipConsent?: boolean } = {}): Promise<void> {
     if (next === pair || switchingRef.current) return;
     switchingRef.current = true;
     setSwitchingPair(true);
     try {
+      if (!opts.skipConsent) {
+        // Issue #10 (AC-DL-4): ask before downloading the new pair's packs.
+        const plan = await planModelsForPair(
+          { store: new ModelStore(new CacheStoragePackCache()) },
+          next,
+        );
+        if (plan.error) {
+          setDownloadError(plan.error);
+          return;
+        }
+        if (!plan.complete && !plan.offline) {
+          // Prompt INSTEAD of downloading; the finally below releases the
+          // switch lock while consent is pending (no dead-lock), and the
+          // current session stays untouched on the current pair.
+          setPendingConsent({ kind: 'switch', pair: next, packs: plan.missing, totalBytes: plan.totalBytes });
+          return;
+        }
+        if (plan.offline) setOffline(true); // AC-DL-6: no prompt; hotSwitchPair still refuses below
+      }
       // Self-sufficient hot switch (issue-2 follow-up): packs first, then
       // engine re-selection/rebuild, then the AC-8 pipeline switch. On
       // failure the session stays on the current pair (no broken mixed
@@ -343,6 +392,22 @@ export function App() {
       switchingRef.current = false;
       setSwitchingPair(false);
     }
+  }
+
+  // Issue #10: consent banner actions (AC-DL-2/3/4).
+  async function confirmConsent(): Promise<void> {
+    const pending = pendingConsent;
+    if (!pending) return;
+    setPendingConsent(null);
+    if (pending.kind === 'start') {
+      await beginSession(); // AC-DL-2: download with progress, then start
+    } else {
+      await switchPair(pending.pair, { skipConsent: true }); // consent already given
+    }
+  }
+
+  function cancelConsent(): void {
+    setPendingConsent(null); // AC-DL-3/4: no download, retry = try again
   }
 
   async function clearModels() {
@@ -400,6 +465,14 @@ export function App() {
       {engineError && <div class="banner warn">{engineError}</div>}
       {micError && <div class="banner warn">{micError}</div>}
       {downloadError && <div class="banner warn">{downloadError}</div>}
+      {pendingConsent && (
+        <DownloadConsent
+          packIds={pendingConsent.packs.map((p) => p.id)}
+          totalBytes={pendingConsent.totalBytes}
+          onDownload={() => void confirmConsent()}
+          onCancel={cancelConsent}
+        />
+      )}
       {download && (
         <div class="banner">Downloading {download.id}: {Math.round(download.fraction * 100)}%</div>
       )}
@@ -415,7 +488,11 @@ export function App() {
         <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
       )}
       <div class="row">
-        <LanguageSelector pair={pair} enabled={!switchingPair} onSelect={(p) => void switchPair(p)} />
+        <LanguageSelector
+          pair={pair}
+          enabled={!switchingPair && !pendingConsent}
+          onSelect={(p) => void switchPair(p)}
+        />
         <SpeechToggle
           on={effectiveSpeakOn}
           onToggle={(next) => {
@@ -428,7 +505,9 @@ export function App() {
       <div class="controls">
         {recording && <span class="record-dot" aria-label="recording" />}
         {!recording ? (
-          <button onClick={() => void startSession()}>Start</button>
+          <button disabled={!!pendingConsent} onClick={() => void startSession()}>
+            Start
+          </button>
         ) : (
           <button onClick={() => void stopSession()}>Stop</button>
         )}

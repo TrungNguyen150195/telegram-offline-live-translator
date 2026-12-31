@@ -62,6 +62,39 @@ export function NeuralVoiceOffer({
   );
 }
 
+/**
+ * Ask-before-download consent banner (issue #10, AC-DL-1..4): shown where a
+ * download WOULD begin (session start / pair switch with missing packs).
+ * Same pattern as NeuralVoiceOffer — no modal. Download confirms, Cancel
+ * skips (no download, no state change).
+ */
+export function DownloadConsent({
+  packIds,
+  totalBytes,
+  onDownload,
+  onCancel,
+}: {
+  packIds: string[];
+  totalBytes: number;
+  onDownload: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div class="banner info" role="alertdialog" aria-label="Download language packs">
+      <span>
+        This needs {packIds.length} model pack{packIds.length === 1 ? '' : 's'} (
+        {packIds.join(', ')}) — ~{(totalBytes / (1024 * 1024)).toFixed(0)} MB. Download now?
+      </span>{' '}
+      <button class="link" onClick={onDownload}>
+        Download
+      </button>{' '}
+      <button class="link" onClick={onCancel}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 export function LanguageSelector({
   pair,
   enabled,

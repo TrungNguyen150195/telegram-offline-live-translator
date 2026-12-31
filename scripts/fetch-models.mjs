@@ -20,9 +20,21 @@
  *        piper-tts-web): piper_phonemize.{wasm,data} + ort wasm binaries.
  *        The JS engine bundle is NOT copied — it is imported and bundled at
  *        build time (its dist file cannot be loaded standalone by a browser).
- *      - voice packs tts-vi / tts-de / tts-en (HuggingFace rhasspy/piper-voices):
- *        vi_VN-vais1000-medium / de_DE-thorsten-medium / en_US-amy-medium,
- *        each .onnx (~63 MB) + .onnx.json config in one BTPK container.
+ *      - voice packs (HuggingFace rhasspy/piper-voices, official repo ONLY):
+ *        issue #20 max-quality lineup, exactly 1 female + 1 male per language:
+ *          tts-vi   vi_VN-vais1000-medium  (F, medium — max available tier)
+ *          tts-de   de_DE-thorsten-high    (M, was medium — issue #20)
+ *          tts-en   en_US-lessac-high      (F, replaces amy-medium — issue #20;
+ *                                           amy has no high tier upstream)
+ *          tts-vi-2 vi_VN-25hours_single-low (M, max available vi male tier)
+ *          tts-de-2 de_DE-kerstin-medium   (F — issue #20: eva_k has no
+ *                                           medium tier in the official repo,
+ *                                           so the de female voice switched to
+ *                                           kerstin, the user-chosen official
+ *                                           female medium voice)
+ *          tts-en-2 en_US-ryan-high        (M, was medium — issue #20)
+ *        each .onnx (~63 MB low/medium, ~114–121 MB high) + .onnx.json config
+ *        in one BTPK container.
  *      TTS packs are OPTIONAL (never required to start a session, AC-NTTS-5).
  *
  * Each pack is packed into ONE .pack container (BTPK format, mirrored from
@@ -65,24 +77,30 @@ const ASR_PACKS = [
 ];
 const MT_DIRECTIONS = ['de-en', 'en-de', 'en-vi', 'vi-en'];
 
-// Piper neural TTS voices (issue #9) — HuggingFace rhasspy/piper-voices.
+// Piper neural TTS voices (issues #9/#14/#20) — HuggingFace rhasspy/piper-voices.
 // Vietnamese EXISTS (vi_VN/vais1000 medium) — verified before implementing.
 // Issue #14: one SECONDARY variant per language (tts-<lang>-2) so the
 // per-speaker voice mapping (issue #11) can assign audibly DIFFERENT
 // characters — chosen for maximum contrast with the base voice:
 //   vi: 25hours_single (male) vs vais1000 (female)
-//   de: eva_k (female, smallest 20.6 MB) vs thorsten (male)
-//   en: ryan (male) vs amy (female)
+//   de: kerstin (female) vs thorsten (male)
+//   en: ryan (male) vs lessac (female — replaces amy in issue #20)
+// Issue #20 raised every voice to its highest tier available in the OFFICIAL
+// rhasspy/piper-voices repo, and switched the de female voice from eva_k to
+// kerstin (eva_k only ships x_low upstream; kerstin-medium is the official
+// female medium voice chosen by the user on #20 — mls also ships a medium
+// tier but is male). The
+// vi male 25hours_single only ships low — kept unchanged.
 // The base + variant pairs are consent-gated per pack (issue #10 policy);
 // variant packs are OPTIONAL — speech works without them via the fallback.
 const HF_PIPER_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main';
 const TTS_VOICES = [
   { id: 'tts-vi', path: 'vi/vi_VN/vais1000/medium', model: 'vi_VN-vais1000-medium', langs: ['vi'] },
-  { id: 'tts-de', path: 'de/de_DE/thorsten/medium', model: 'de_DE-thorsten-medium', langs: ['de'] },
-  { id: 'tts-en', path: 'en/en_US/amy/medium', model: 'en_US-amy-medium', langs: ['en'] },
+  { id: 'tts-de', path: 'de/de_DE/thorsten/high', model: 'de_DE-thorsten-high', langs: ['de'] },
+  { id: 'tts-en', path: 'en/en_US/lessac/high', model: 'en_US-lessac-high', langs: ['en'] },
   { id: 'tts-vi-2', path: 'vi/vi_VN/25hours_single/low', model: 'vi_VN-25hours_single-low', langs: ['vi'] },
-  { id: 'tts-de-2', path: 'de/de_DE/eva_k/x_low', model: 'de_DE-eva_k-x_low', langs: ['de'] },
-  { id: 'tts-en-2', path: 'en/en_US/ryan/medium', model: 'en_US-ryan-medium', langs: ['en'] },
+  { id: 'tts-de-2', path: 'de/de_DE/kerstin/medium', model: 'de_DE-kerstin-medium', langs: ['de'] },
+  { id: 'tts-en-2', path: 'en/en_US/ryan/high', model: 'en_US-ryan-high', langs: ['en'] },
 ];
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');

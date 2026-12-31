@@ -90,8 +90,8 @@
       "de"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-de.bin",
-    "sha256": "d4a8c6d4f42dafacab3560d506768d53d9fda03cbfc88a560499c3527e52fdb9",
-    "bytes": 63228536
+    "sha256": "53f6e09b9e02c6d1cd3904302f9b3043b2ce8f3d6285c44d8d37411a89564e5c",
+    "bytes": 113900174
   },
   {
     "id": "tts-en",
@@ -100,8 +100,8 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-en.bin",
-    "sha256": "230519a5ce5ec241604edb9479003ab3bbb00f6aa19e75aa7c27914e7fdbf5f7",
-    "bytes": 63228370
+    "sha256": "9bd370d5d6378a3a7ae40461fdef15a9f723d1708a5e786637ec8a6fa06ff492",
+    "bytes": 113900182
   },
   {
     "id": "tts-vi-2",
@@ -120,8 +120,8 @@
       "de"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-de-2.bin",
-    "sha256": "634e66d0a8133a31319950074d59575d2aedffb94e5594d43ca3936527830744",
-    "bytes": 20633068
+    "sha256": "cb34601a49c36c92cb79449fd3a1264e1fe909846adeeba11e7d65d17e143e85",
+    "bytes": 63228471
   },
   {
     "id": "tts-en-2",
@@ -130,7 +130,7 @@
       "en"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-en-2.bin",
-    "sha256": "2aa7cf4e65f35baee331b11d5b93dc4cba1b6e4a45239951fd458f6b4fe90124",
-    "bytes": 63228463
+    "sha256": "3065313e728a602b198fdb33af7d54a40e8d940274a35c4c2628e59c5c4e2d61",
+    "bytes": 120791056
   }
 ]

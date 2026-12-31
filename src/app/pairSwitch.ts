@@ -21,8 +21,12 @@ export interface PairSwitchDeps {
   /** Capability-based engine selection for the new pair. */
   selectMode: (pair: LangPair) => Promise<SelectionResult>;
   currentMode: EngineMode;
-  /** Dispose + recreate the engine context (called when the mode changes). */
-  rebuildContext: (mode: EngineMode) => void;
+  /**
+   * Dispose + recreate the engine context (called when the mode changes).
+   * #44: the full selection is forwarded so the rebuilt context gets the LLM
+   * engine kind ('llm-webgpu'/'llm-cpu') for de<->vi pairs.
+   */
+  rebuildContext: (mode: EngineMode, selection: SelectionResult) => void;
   /** setPair + pipeline.switchPair — the actual AC-8 hot switch. */
   applySwitch: (next: LangPair) => Promise<void>;
   /** Actionable error surfacing (banner taxonomy). */
@@ -62,9 +66,10 @@ export async function hotSwitchPair(
 
   // (3) Rebuild the engine context only when the mode actually changes
   // (real<->mock); within a mode the context reuses the MT worker and
-  // per-pair ASR engines handle the rest.
+  // per-pair ASR engines handle the rest. #44: the full selection travels
+  // along so the rebuilt context picks up the LLM engine kind.
   if (selection.mode !== deps.currentMode) {
-    deps.rebuildContext(selection.mode);
+    deps.rebuildContext(selection.mode, selection);
   }
 
   // (4) AC-8 hot switch: generation bump, captions cleared, no reload.

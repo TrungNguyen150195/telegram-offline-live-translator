@@ -33,6 +33,12 @@ export interface ModelGateDeps {
   fetchFn?: typeof fetch;
   /** Download progress per pack id (AC-9 percentage banner). */
   onProgress?: (packId: string, progress: DownloadProgress) => void;
+  /**
+   * #44: injectable pack-id derivation (defaults to requiredPackIds). The App
+   * passes the LLM-aware resolver so a de<->vi pair requires tinyasr-<from> +
+   * the LLM pack instead of the two Bergamot pivot legs (AC-LLM-6/9).
+   */
+  packIds?: (pair: LangPair) => string[];
 }
 
 export async function ensureModelsForPair(
@@ -46,6 +52,7 @@ export async function ensureModelsForPair(
       (fetchFn) => fetchManifestWithLocalOverride(fetchFn),
       deps.fetchFn ?? fetch,
       deps.onProgress,
+      deps.packIds ? { packIds: deps.packIds } : undefined,
     );
     return { ok: true, offline: false, error: null };
   } catch (err) {
@@ -108,7 +115,7 @@ export interface ModelPlan {
  *   throws, so the void App handlers always get a reportable result.
  */
 export async function planModelsForPair(
-  deps: { store: ModelStore; fetchFn?: typeof fetch },
+  deps: { store: ModelStore; fetchFn?: typeof fetch; packIds?: (pair: LangPair) => string[] },
   pair: LangPair,
 ): Promise<ModelPlan> {
   // QA D1 (issue #10): a CORRUPT cached pack makes store.load throw
@@ -117,7 +124,7 @@ export async function planModelsForPair(
   // — no banner, no consent, no session, zero feedback. Report it through
   // the existing actionable taxonomy instead (AC-15; the corrupt entry is
   // evicted by the failed load, so a retry self-heals).
-  const ids = requiredPackIds(pair);
+  const ids = (deps.packIds ?? requiredPackIds)(pair);
   const missingIds: string[] = [];
   try {
     for (const id of ids) {

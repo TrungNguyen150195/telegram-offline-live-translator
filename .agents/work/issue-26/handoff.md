@@ -57,4 +57,4 @@
   pair-switch eviction + kept-warm reuse; AC-3/AC-4d log/counter
   contents; reset-without-target regression). Full suite: 397 passed /
   0 failed; `npm run lint`, `npm run typecheck`, `npm run build` green.
-- **GitHub PR:** (draft — filled in after `gh pr create`)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/27 (draft)

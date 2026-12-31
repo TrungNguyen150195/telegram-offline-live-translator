@@ -343,6 +343,10 @@ async function main() {
     url: p.url,
     sha256: p.sha256,
     bytes: p.bytes,
+    // Issue #22 (QA rebase re-check): preserve the per-pack speakerId mirror
+    // in regenerated manifests. Spread only when defined so de/en entries
+    // stay byte-identical to main's (no speakerId key on unpinned packs).
+    ...(p.speakerId !== undefined ? { speakerId: p.speakerId } : {}),
   }));
   const manifestPath = join(PUBLIC_MODELS, 'manifest.local.json');
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');

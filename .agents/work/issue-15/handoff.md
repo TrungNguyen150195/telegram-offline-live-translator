@@ -52,9 +52,11 @@
 
 ## Dev Implementation
 - **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
+  - **Routing poisoning (root cause 2, AC-1..AC-4):** `refreshInstalled` now tracks installed variants separately from the neural-capable flag — `canSpeak` is true ONLY when the BASE `tts-<lang>` pack (variant 0) is present; a variant-only install leaves it false (no neural attempt, no bogus banner, Web Speech + per-speaker pitch offsets continue). Installing the base later immediately yields full per-speaker distinctness (variant count already tracked, zero re-download); base removal/eviction silently degrades to Web Speech with no stuck routing.
+  - **Offer gating (root cause 1, AC-5/AC-6):** the App's `onTranslated` now fires `offerVariantOnce` only when `neuralSpeaker.canSpeak(...)` is true — with the base missing, the existing base-pack offer path (`onNeuralMissing` → `NeuralVoiceOffer`) remains the single prompt; the variant offer never appears.
+- **Files Changed:** src/speech/neural.ts (base-pack gate in refreshInstalled), src/app/App.tsx (offer gated on canSpeak), tests/variant-routing.test.ts (NEW)
+- **Tests Added & Executed:** tests/variant-routing.test.ts (9): variant-only install → canSpeak false + Web Speech routing + no banner + pitch offsets intact (AC-1/AC-2), base-later-install full distinctness with zero re-download (AC-3), base removal/reinstall silent degradation (AC-4), offer gating both ways (AC-5/AC-6/AC-7). Full suite: **npm test 316 passed (33 files)**; npm run lint clean; npm run typecheck clean; npm run build ok.
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (`Fixes #15`)**
 
 ## QA Verification
 - **Verdict:** PENDING

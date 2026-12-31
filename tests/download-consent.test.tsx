@@ -340,3 +340,38 @@ describe('App pair-switch consent flow (issue #10, AC-DL-4)', () => {
     expect(container.textContent).not.toContain('Download now?');
   });
 });
+
+describe('planModelsForPair corrupt-cache handling (QA D1, issue #10 / AC-15)', () => {
+  it('a corrupt cached pack -> actionable error (no throw, no prompt data)', async () => {
+    const cache = new FakePackCache();
+    const bytes = bytesOf('tinyasr-de');
+    // Install a pack, then corrupt the cached bytes in place (like the
+    // AC-10 non-regression test) so store.load throws ChecksumMismatch.
+    const dl = { download: async () => bytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    await new ModelStore(cache, dl).install(descriptor('tinyasr-de'));
+    await cache.put('pack:tinyasr-de', new TextEncoder().encode('flipped-bits!!'));
+
+    const manifestFetcherRan = vi.fn();
+    const fetchFn = (async () => {
+      manifestFetcherRan();
+      return new Response(JSON.stringify(ALL_PACKS.map(descriptor)), { status: 200 });
+    }) as unknown as typeof fetch;
+    const store = new ModelStore(cache, {
+      download: async () => {
+        throw new Error('planModelsForPair must never download');
+      },
+    } as unknown as ConstructorParameters<typeof ModelStore>[1]);
+
+    const plan = await planModelsForPair({ store, fetchFn }, 'de->en');
+    expect(plan.complete).toBe(false);
+    expect(plan.offline).toBe(false); // not an offline case: a real, actionable failure
+    expect(plan.error).toMatch(/corrupted/i);
+    expect(plan.error).toMatch(/retry/i); // actionable copy (AC-15)
+    expect(plan.missing).toEqual([]); // no consent prompt data
+    expect(manifestFetcherRan).not.toHaveBeenCalled(); // failed before the manifest step
+    // The corrupt entry was evicted by the failed load -> the next plan self-heals.
+    const retry = await planModelsForPair({ store, fetchFn }, 'de->en');
+    expect(retry.offline).toBe(false);
+    expect(retry.missing.map((p) => p.id)).toEqual(['tinyasr-de', 'bergamot-de-en']); // now listed as missing
+  });
+});

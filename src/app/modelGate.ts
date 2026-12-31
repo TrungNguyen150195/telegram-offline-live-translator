@@ -103,17 +103,28 @@ export interface ModelPlan {
  * - Missing + online -> fetches the manifest (sizes are needed for the
  *   consent prompt) and lists the gaps; no install is started.
  * - Missing + offline -> `offline: true`, no prompt data (AC-DL-6).
- * - Other failures (quota is not applicable here; HTTP/manifest problems) ->
- *   actionable `error` per the existing taxonomy (AC-15).
+ * - Any other failure (corrupt cached pack, HTTP/manifest problems) ->
+ *   actionable `error` per the existing taxonomy (AC-15) — planning NEVER
+ *   throws, so the void App handlers always get a reportable result.
  */
 export async function planModelsForPair(
   deps: { store: ModelStore; fetchFn?: typeof fetch },
   pair: LangPair,
 ): Promise<ModelPlan> {
+  // QA D1 (issue #10): a CORRUPT cached pack makes store.load throw
+  // AppError(ChecksumMismatch). Without this guard the plan would reject and
+  // the rejection would escape the void startSession()/switchPair() handlers
+  // — no banner, no consent, no session, zero feedback. Report it through
+  // the existing actionable taxonomy instead (AC-15; the corrupt entry is
+  // evicted by the failed load, so a retry self-heals).
   const ids = requiredPackIds(pair);
   const missingIds: string[] = [];
-  for (const id of ids) {
-    if (!(await deps.store.load(id))) missingIds.push(id);
+  try {
+    for (const id of ids) {
+      if (!(await deps.store.load(id))) missingIds.push(id);
+    }
+  } catch (err) {
+    return { complete: false, offline: false, missing: [], totalBytes: 0, error: gateErrorMessage(toAppError(err)) };
   }
   if (missingIds.length === 0) {
     return { complete: true, offline: false, missing: [], totalBytes: 0, error: null };

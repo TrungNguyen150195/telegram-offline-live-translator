@@ -25,7 +25,7 @@
 AC-14 cache-first zero-fetch start; the offline-banner path; single-flight install dedupe (issue #9 fix — the consent download goes through the same ModelStore.install); error taxonomy (checksum/quota messages via gateErrorMessage); the neural TTS offer flow (unchanged); hotSwitchPair's contract (its own tests are unchanged and still pass).
 
 ### Tests (206 → 217; +11 in tests/download-consent.test.tsx)
-- `planModelsForPair` (6): cached → complete + zero manifest fetches; missing+online → gap list with sizes + no download (throwing downloader); missing+offline → offline-degraded, no prompt data; manifest HTTP 500 → actionable error; pack absent from manifest → actionable error; planning never throws.
+- `planModelsForPair` (7): cached → complete + zero manifest fetches; missing+online → gap list with sizes + no download (throwing downloader); missing+offline → offline-degraded, no prompt data; manifest HTTP 500 → actionable error; pack absent from manifest → actionable error; planning never throws; corrupt cached pack → actionable error, no prompt data, corrupt entry evicted (next plan self-heals and lists the pack as missing).
 - App start flow (4): Start with missing packs → consent prompt visible, zero pack downloads (AC-DL-1); Cancel → no download, start screen, prompt returns on retry (AC-DL-3); Download → progress + session starts automatically with no re-prompt (AC-DL-2); fully cached pair → zero prompts + zero downloads (AC-DL-5).
 - App switch flow (1): hot-switch to a pair with missing packs → consent prompt with the pack list while the session keeps running; Cancel → still on the old pair with the session intact and nothing downloaded; confirm → download completes and the AC-8 switch lands without reload or re-prompt (AC-DL-4).
 

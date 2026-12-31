@@ -66,7 +66,7 @@
   - `scripts/fetch-models.mjs`: VPBank source + 3c-ii section + `speakerId` mirrors removed; vi joins the single-speaker loop (`tts-vi` = vais1000-medium).
   - `public/models/manifest.json`: exactly 3 TTS entries, no `speakerId` keys; `docs/models.md`: single-voice lineup + vais1000 gray license note + stale-pack note.
 - **Tests Added & Executed:** REWROTE `tests/speaker-voices.test.ts` (single-voice semantics: all speakers same voice/rate/lengthScale, pitch never set, stale-variant inertness, dedupe/reset/zero-cloud retained); REWROTE `tests/variant-routing.test.ts` (base-pack gate, single-pack semantics); PRUNED `tests/neural-tts.test.ts` (pin/speaker-pass-through cases, `loadVoice` fakes, eviction log key `worker=vi`), `tests/packArchive.test.ts` (speakerId describe → backward-compat-read describe), `tests/tts-queue.test.ts` + `tests/tts-pipeline.test.ts` + `tests/speech-rate.test.ts` (per-variant cases → per-language), `tests/pipeline-speakers.test.ts` (TTS-side label assertions only, captions untouched), `tests/phoneme-guard.test.ts` (fixture → `vi-vais1000-medium-voice.onnx.json`, single-speaker). Diarization tests unmodified. RESULTS: `npm test` 398/398 passed (36 files), `npm run lint` clean, `npm run typecheck` clean, `npm run build` OK; AC-g grep clean (sole exception: the user-mandated "VPBank-era" stale-pack note in `docs/models.md`).
-- **GitHub PR:** (filled below after `gh pr create`)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/31 (DRAFT, `[#30] Remove multi-speaker TTS voices: single best voice per language for all speakers`, body "Closes #30"; commit `81e9c3f` on `feat/issue-30-single-voice`)
 
 ## QA Verification
 - **Verdict:** PENDING

@@ -276,9 +276,16 @@ export class NeuralTtsSpeaker {
     // Bounded queue (issue #13, AC-4/AC-8): at most QUEUE_CAP lines are
     // held system-wide (1 ACTIVE + QUEUE_CAP - 1 pending) — the OLDEST
     // queued line is consciously skipped on overflow, so the newest
-    // finalized lines always survive and latency stays bounded. The evicted
-    // line frees its dedupe slot (a later re-dispatch can retry).
-    if (this.queue.length >= QUEUE_CAP) this.queue.shift();
+    // finalized lines always survive and latency stays bounded.
+    if (this.queue.length >= QUEUE_CAP) {
+      const evicted = this.queue.shift();
+      if (evicted) {
+        // Free the evicted id's dedupe slot (issue #13, AC-2): the line was
+        // never synthesized, so a later re-dispatch of the same segment must
+        // still be able to speak — the id must not stay marked as queued.
+        this.queuedIds.delete(evicted.segmentId);
+      }
+    }
     void this.pump();
   }
 
@@ -447,11 +454,14 @@ export class NeuralTtsSpeaker {
     // Registered only once fully loaded: a cached entry is always usable.
     this.workers.set(key, worker);
     // Bounded cache: evict the LEAST recently used variant beyond the cap
-    // (never the one just loaded — size check runs after insertion).
+    // (never the one just loaded — size check runs after insertion). The
+    // evicted engine is TERMINATED, not just forgotten (no leaked workers).
     while (this.workers.size > MAX_LOADED_WORKERS) {
-      const oldest = this.workers.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      this.workers.delete(oldest);
+      const oldestKey = this.workers.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      const oldest = this.workers.get(oldestKey);
+      this.workers.delete(oldestKey);
+      oldest?.terminate();
     }
   }
 

@@ -138,6 +138,26 @@ describe('issue #13: bounded FIFO speak queue', () => {
     void 0;
   });
 
+  it('AC-2: a RE-DISPATCHED evicted segmentId IS spoken (overflow frees the dedupe slot)', async () => {
+    const t = makeSpeaker();
+    await t.speaker.refreshInstalled(async () => ['tts-vi']);
+    t.speaker.speakFinalized('s1', 'line-1', 'vi'); // active
+    t.speaker.speakFinalized('s2', 'line-2', 'vi'); // queued
+    t.speaker.speakFinalized('s3', 'line-3', 'vi'); // queued
+    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // overflow: evicts s2 (oldest queued)
+    // Re-dispatch the SAME evicted segment id — it must be spoken (the
+    // overflow eviction freed its dedupe slot), never silently lost.
+    t.speaker.speakFinalized('s2', 'line-2', 'vi');
+    for (let i = 0; i < 4; i++) {
+      await settle();
+      t.ended.shift()?.();
+    }
+    // FIFO order: s1 (active), then s4, then the re-dispatched s2 (which
+    // took a fresh queue slot — the bounded cap evicted s3 to make room,
+    // exactly the AC-2 rule: an evicted line never blocks its own retry).
+    expect(t.played).toEqual(['wav:line-1', 'wav:line-4', 'wav:line-2']);
+  });
+
   it('AC-9: dedupe still holds — a duplicate dispatch is never spoken twice', async () => {
     const t = makeSpeaker();
     await t.speaker.refreshInstalled(async () => ['tts-vi']);
@@ -204,6 +224,24 @@ describe('issue #13: per-variant worker cache (AC-5/AC-6/AC-7)', () => {
       t.ended.shift()?.();
     }
     expect(t.loads).toEqual(['vi:0']); // one load for the whole session
+  });
+
+  it('AC-5: LRU eviction terminates the least recently used variant worker (bounded cache)', async () => {
+    const t = makeSpeaker();
+    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2', 'tts-vi-3', 'tts-vi-4', 'tts-vi-5']);
+    // Five distinct speakers -> five variants (0..4); the cache holds 3, so
+    // the LRU variant worker is terminated each time the bound is exceeded.
+    for (let i = 1; i <= 5; i++) {
+      t.speaker.speakFinalized(`s${i}`, `line-${i}`, 'vi', i);
+      await settle();
+      t.ended.shift()?.();
+    }
+    // v0 and v1 were evicted (LRU) and TERMINATED; the hot tail survives.
+    expect(t.workers[0].terminated).toBe(true);
+    expect(t.workers[1].terminated).toBe(true);
+    expect(t.workers[2].terminated).toBe(false);
+    expect(t.workers[3].terminated).toBe(false);
+    expect(t.workers[4].terminated).toBe(false);
   });
 
   it('AC-10: cancel terminates ALL cached workers; the next speak rebuilds from scratch', async () => {

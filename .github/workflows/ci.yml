@@ -7,7 +7,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout@v4 is currently broken for this repo: every run fails
+      # at the fetch step with "fatal: couldn't find remote ref <sha>" while
+      # the same SHA fetches fine anonymously (verified). Clone manually
+      # instead — the repo is public, no token needed (issue #40 CI).
+      - name: Checkout (manual clone — actions/checkout broken, see issue #40)
+        run: |
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --quiet origin "+${GITHUB_SHA}"
+          git checkout --force -B "ci" "${GITHUB_SHA}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

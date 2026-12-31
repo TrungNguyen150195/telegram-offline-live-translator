@@ -30,8 +30,8 @@
  *          tts-de-2 de_DE-kerstin-medium   (F — issue #20: eva_k has no
  *                                           medium tier in the official repo,
  *                                           so the de female voice switched to
- *                                           kerstin, the only official de
- *                                           female voice with a medium tier)
+ *                                           kerstin, the user-chosen official
+ *                                           female medium voice)
  *          tts-en-2 en_US-ryan-high        (M, was medium — issue #20)
  *        each .onnx (~63 MB low/medium, ~114–121 MB high) + .onnx.json config
  *        in one BTPK container.
@@ -87,8 +87,9 @@ const MT_DIRECTIONS = ['de-en', 'en-de', 'en-vi', 'vi-en'];
 //   en: ryan (male) vs lessac (female — replaces amy in issue #20)
 // Issue #20 raised every voice to its highest tier available in the OFFICIAL
 // rhasspy/piper-voices repo, and switched the de female voice from eva_k to
-// kerstin (eva_k only ships x_low upstream; kerstin-medium is the only
-// official de female voice with a medium tier — user decision on #20). The
+// kerstin (eva_k only ships x_low upstream; kerstin-medium is the official
+// female medium voice chosen by the user on #20 — mls also ships a medium
+// tier but is male). The
 // vi male 25hours_single only ships low — kept unchanged.
 // The base + variant pairs are consent-gated per pack (issue #10 policy);
 // variant packs are OPTIONAL — speech works without them via the fallback.

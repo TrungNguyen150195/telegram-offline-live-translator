@@ -2,7 +2,7 @@
 - **Type:** Bug (performance + residual skipping)
 - **Issue:** #19 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/19)
 - **Branch:** additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` (PR body will gain `Fixes #19`)
-- **Current Stage:** QA
+- **Current Stage:** READY_FOR_MERGE
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -61,7 +61,17 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (body has `Fixes #19`)
 
 ## QA Verification
-- **Verdict:** PENDING
+- **Verdict:** PASS (pipelining + cap 5 + observability verified; all gates green; no regressions)
 - **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+  - **AC-1 PASS:** while line N plays, line N+1's synth is already posted (pre-roll depth 1, `maybePreroll` fired on active-play start); playback of N+1 begins with no additional synth round-trip (tests/tts-pipeline.test.ts AC-1 cases with a slow held-release fake worker).
+  - **AC-2 PASS:** the inter-line gap is decode+start — the pre-rolled wav plays immediately on the active line's end (no synth wait).
+  - **AC-3 PASS:** cancel/reset discard the pre-roll (epoch-checked synth completions, `preroll = null` on cancel); a late wav finds no slot and is dropped — no ghost audio. Tricky orderings covered: cancel after synth lands / epoch bump mid-promotion (the promote path re-checks the epoch; `playAndFinish` still guards the sink).
+  - **AC-4 PASS:** plan lock at synthesis start — pre-rolled lines keep their locked variant + lengthScale; a slider change during playback does not mutate in-flight or pre-rolled audio (tests/tts-pipeline.test.ts plan-lock case; #18 next-speak semantics preserved).
+  - **AC-5 PASS:** QUEUE_CAP = 5 (1 active + 4 pending, pending counts the pre-rolled head); overflow evicts the OLDEST pending line; the evicted line frees its dedupe mark (re-dispatch speaks). Off-by-one checked: pending never exceeds 4 (+1 active = 5 system-wide).
+  - **AC-6 PASS:** every eviction emits `console.debug` (segment id, queue size, lang) and increments the exported `evictionCounter`; no user-facing banner.
+  - **AC-7 PASS:** the #16 guard lives in the phonemize wrapper, covering pre-rolled synths identically (guard rejection → onSynthesisError, playing line uninterrupted).
+  - **AC-8 PASS:** pre-roll reuses the #13 per-variant worker cache (no reload churn); pipelining adds no network access or consent changes.
+  - **AC-9 PASS (non-reg):** per-speaker mapping, Speaker-1 baseline (user rate R), wrap offsets, labels/toggles unchanged.
+  - **AC-10 PASS (non-reg):** dedupe-at-synth-start, eviction un-poisoning, cancel/epoch true-abort, offer gating/consent, phoneme guard, rate next-speak semantics all preserved (full suite green).
+- **Regression Suite Status:** `npm test` **362 passed (38 files)** — matches dev's claim; `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0. Tests diff: purely additive new pipeline tests (tests/tts-pipeline.test.ts) + cap-semantics updates to tests/tts-queue.test.ts (the #13 eviction/un-poison/dedupe structure is unchanged — only the cap constant grew 3→5, exactly as intended).
+- **Failure Details (if FAIL):** none.

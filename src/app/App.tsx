@@ -21,13 +21,14 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
+import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
 import { parsePair } from '../shared/languages';
 import { createSpeaker } from '../speech/tts';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
+import { createDiarizer, readDiarizationEnabled, writeDiarizationEnabled, type DiarizationStorage } from '../asr/diarization';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
 import type { Lang } from '../shared/types';
@@ -61,6 +62,12 @@ export function App() {
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
   const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  // Issue #11: diarization toggle — persisted under the dedicated
+  // 'diarization.v1' key (own namespace, never transcripts/models), default
+  // ON (decision D1). OFF => no speaker labels, single TTS voice (AC-4).
+  const [diarizationOn, setDiarizationOn] = useState<boolean>(() =>
+    readDiarizationEnabled((globalThis as { localStorage?: DiarizationStorage }).localStorage),
+  );
   // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
   // button continues the interrupted start/switch; Cancel just clears the
   // state (no download, current session/pair untouched, retry = try again).
@@ -292,10 +299,17 @@ export function App() {
         setPhase(s.phase);
       },
       onTranslationError: setMtError,
-      // Issue #7: speak each finalized translation once, in the target
-      // language of the pair (never partials — this only fires on TRANSLATED).
-      onTranslated: (segmentId, translatedText, translatedPair) =>
-        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to),
+      // Issue #11: on-device diarization of the single captured stream —
+      // injectable like the other seams; disabled entirely when the toggle
+      // is OFF (byte-identical captions/speech, AC-4). No model pack, no
+      // consent flow, nothing added to requiredPackIds (AC-5).
+      diarizer: diarizationOn ? createDiarizer() : null,
+      // Issue #7 + #11: speak each finalized translation once, in the target
+      // language of the pair (never partials — this only fires on
+      // TRANSLATED), with the segment's diarized speaker identity so each
+      // speaker gets a distinct local voice (AC-7..AC-11).
+      onTranslated: (segmentId, translatedText, translatedPair, speakerId) =>
+        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to, speakerId),
     });
     pipelineRef.current = pipeline;
     const capture = new MicCapture({
@@ -498,6 +512,16 @@ export function App() {
           onToggle={(next) => {
             setSpeakOn(next);
             speaker.setEnabled(next);
+          }}
+        />
+        <DiarizationToggle
+          on={diarizationOn}
+          onToggle={(next) => {
+            setDiarizationOn(next);
+            writeDiarizationEnabled(next, (globalThis as { localStorage?: DiarizationStorage }).localStorage);
+            // Mid-session: future captions lose/gain labels immediately;
+            // captions already rendered keep their state (AC-4 semantics).
+            pipelineRef.current?.setDiarizationEnabled(next);
           }}
         />
       </div>

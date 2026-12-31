@@ -33,6 +33,21 @@ import type { ModelStore } from '../models/store';
 import type { Speaker } from './tts';
 import { assetUrl } from '../shared/assetUrl';
 
+/**
+ * Bounded per-speaker length_scale MULTIPLIERS (issue #11, AC-9): applied to
+ * the base length_scale (1/SPEAK_RATE) only when the language has fewer than
+ * 2 installed voice models (or when speakers wrap past the model count).
+ * Speaker 1 stays at 1.0 = baseline (AC-14); Piper's length_scale is the
+ * INVERSE of the rate, so >1 = slower/deeper and <1 = faster — the range
+ * 0.8..1.5 stays clearly intelligible.
+ */
+export const PER_SPEAKER_LENGTH_SCALE = [1.0, 1.3, 0.8, 1.5];
+
+/** Deterministic length_scale multiplier for a 1-based speaker label. */
+export function speakerLengthScaleFactor(speakerId: number): number {
+  return PER_SPEAKER_LENGTH_SCALE[(Math.max(1, Math.round(speakerId)) - 1) % PER_SPEAKER_LENGTH_SCALE.length];
+}
+
 /** Files inside a tts-<lang> BTPK pack (written by scripts/fetch-models.mjs). */
 export const NEURAL_TTS_MODEL_FILE = 'voice.onnx';
 export const NEURAL_TTS_CONFIG_FILE = 'voice.onnx.json';
@@ -63,7 +78,17 @@ export type NeuralWorkerInMsg =
       /** Absolute same-origin URL of the onnxruntime wasm dir. */
       onnxBase: string;
     }
-  | { type: 'synth'; id: number; text: string };
+  | {
+      type: 'synth';
+      id: number;
+      text: string;
+      /**
+       * Per-speak length_scale override (issue #11, AC-9): the per-speaker
+       * rate/pitch variant applied for THIS synthesis when the language has
+       * only one installed voice model. Absent = the config's base value.
+       */
+      lengthScale?: number;
+    };
 
 export type NeuralWorkerOutMsg =
   | { type: 'ready'; id: number }
@@ -114,8 +139,13 @@ export function createWebAudioBackend(
 export interface NeuralTtsDeps {
   /** Worker factory (Vite module worker in the app, fake worker in tests). */
   createWorker: NeuralWorkerFactory;
-  /** Loads + unpacks the tts-<lang> pack (SHA-verified by ModelStore.load). */
-  loadVoice: (lang: Lang) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer }>;
+  /**
+   * Loads + unpacks a tts-<lang> pack (SHA-verified by ModelStore.load).
+   * `variant` (issue #11): 0 = the base `tts-<lang>` pack, n > 0 = the n-th
+   * additional voice model for the language (`tts-<lang>-<n+1>`) used to
+   * give distinct speakers distinct neural voices (AC-8).
+   */
+  loadVoice: (lang: Lang, variant: number) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer }>;
   audio: NeuralAudioBackend;
   /**
    * Called when synthesis fails (corrupt pack, worker error). Carries the
@@ -138,6 +168,8 @@ interface SpeakRequest {
   segmentId: string;
   text: string;
   lang: Lang;
+  /** Diarized 1-based speaker label (issue #11); undefined = single voice. */
+  speakerId?: number;
 }
 
 interface LoadWaiter {
@@ -156,9 +188,16 @@ export class NeuralTtsSpeaker {
   private readonly deps: NeuralTtsDeps;
   /** Sync view of installed tts-<lang> packs (AC-NTTS-2 routing check). */
   private readonly installed = new Set<Lang>();
+  /**
+   * Installed voice-model COUNT per language (issue #11, AC-8): 1 = the base
+   * tts-<lang> pack only; >1 = additional models (tts-<lang>-2, …) available
+   * for distinct per-speaker neural voices.
+   */
+  private readonly variantCounts = new Map<Lang, number>();
   private readonly spoken = new Set<string>();
   private worker: NeuralWorkerLike | null = null;
   private workerLang: Lang | null = null;
+  private workerVariant = 0;
   private loadWaiter: LoadWaiter | null = null;
   private readonly synthWaiters = new Map<number, SynthWaiter>();
   private active: { req: SpeakRequest; epoch: number } | null = null;
@@ -175,9 +214,16 @@ export class NeuralTtsSpeaker {
   async refreshInstalled(listInstalledPacks: () => Promise<string[]>): Promise<void> {
     const ids = await listInstalledPacks();
     this.installed.clear();
+    this.variantCounts.clear();
     for (const id of ids) {
-      const m = /^tts-([a-z]{2})$/.exec(id);
-      if (m) this.installed.add(m[1] as Lang);
+      const m = /^tts-([a-z]{2})(?:-(\d+))?$/.exec(id);
+      if (m) {
+        const lang = m[1] as Lang;
+        // Suffix n = the (n+1)-th voice: tts-vi = variant 0, tts-vi-2 = 1, …
+        const variant = m[2] ? parseInt(m[2], 10) - 1 : 0;
+        this.installed.add(lang);
+        this.variantCounts.set(lang, Math.max(this.variantCounts.get(lang) ?? 0, variant + 1));
+      }
     }
   }
 
@@ -186,18 +232,24 @@ export class NeuralTtsSpeaker {
     return this.installed.has(lang);
   }
 
+  /** Number of installed voice models for the language (AC-8). */
+  installedVoices(lang: Lang): number {
+    return this.variantCounts.get(lang) ?? 0;
+  }
+
   hasVoiceFor(lang: Lang): boolean {
     return this.canSpeak(lang);
   }
 
   /**
-   * Speak one finalized translated segment (deduped by segment id).
-   * Latest-wins queue: a newer final replaces the pending slot (AC issue #9).
+   * Speak one finalized translated segment (deduped by segment id — the
+   * speaker label does not affect dedupe, AC-12). Latest-wins queue: a newer
+   * final replaces the pending slot (AC issue #9).
    */
-  speakFinalized(segmentId: string, text: string, lang: Lang): void {
+  speakFinalized(segmentId: string, text: string, lang: Lang, speakerId?: number): void {
     if (!text.trim() || this.spoken.has(segmentId)) return;
     this.spoken.add(segmentId);
-    const req: SpeakRequest = { segmentId, text, lang };
+    const req: SpeakRequest = { segmentId, text, lang, speakerId };
     if (this.active) {
       // Queue cap = 1: the newest final wins; the stale queued item is
       // dropped and never synthesized/played.
@@ -225,11 +277,35 @@ export class NeuralTtsSpeaker {
     this.spoken.clear();
   }
 
+  /**
+   * Per-speaker neural voice plan (issue #11, AC-8/AC-9/AC-14): pick the
+   * voice-model variant and the per-synth length_scale for this request.
+   * Speaker 1 (or no label) = baseline: variant 0, the config's base
+   * length_scale (1/SPEAK_RATE) — the issue-#8 rate feel is unchanged.
+   */
+  private voicePlan(req: SpeakRequest): { variant: number; lengthScale?: number } {
+    const sid = req.speakerId;
+    if (sid === undefined || sid <= 1) return { variant: 0 };
+    const base = this.deps.lengthScale ?? 1 / SPEAK_RATE;
+    const voices = this.variantCounts.get(req.lang) ?? 0;
+    if (voices < 2) {
+      // Single model: distinguish speakers by bounded length_scale offsets.
+      return { variant: 0, lengthScale: base * speakerLengthScaleFactor(sid) };
+    }
+    const variant = (sid - 1) % voices; // distinct model per speaker, wrapping
+    return {
+      variant,
+      // Wrapped speakers share a model: add a bounded rate offset on top.
+      lengthScale: sid - 1 >= voices ? base * speakerLengthScaleFactor(sid) : base,
+    };
+  }
+
   private async run(req: SpeakRequest): Promise<void> {
     const myEpoch = this.epoch;
     this.active = { req, epoch: myEpoch };
     try {
-      await this.ensureWorker(req.lang, myEpoch);
+      const { variant, lengthScale } = this.voicePlan(req);
+      await this.ensureWorker(req.lang, variant, myEpoch);
       if (myEpoch !== this.epoch) return;
       const synthId = ++this.seq;
       const worker = this.worker;
@@ -237,7 +313,12 @@ export class NeuralTtsSpeaker {
       const out = new Promise<ArrayBuffer>((resolve, reject) => {
         this.synthWaiters.set(synthId, { epoch: myEpoch, resolve, reject });
       });
-      worker.postMessage({ type: 'synth', id: synthId, text: req.text });
+      worker.postMessage({
+        type: 'synth',
+        id: synthId,
+        text: req.text,
+        ...(lengthScale !== undefined ? { lengthScale } : {}),
+      });
       const wav = await out;
       if (myEpoch !== this.epoch) return; // cancelled while synthesizing: drop
       await this.playAndFinish(req, wav, myEpoch);
@@ -277,15 +358,21 @@ export class NeuralTtsSpeaker {
     if (next) void this.run(next);
   }
 
-  /** Recreate/reuse the worker for this language (model cached per worker). */
-  private async ensureWorker(lang: Lang, myEpoch: number): Promise<void> {
-    if (this.worker && this.workerLang === lang) return;
-    this.disposeWorker(); // language switch or post-cancel rebuild
-    const { config, model } = await this.deps.loadVoice(lang);
+  /**
+   * Recreate/reuse the worker for this (language, voice variant). The model
+   * is cached per worker; a per-speaker variant switch (issue #11, AC-8)
+   * reloads the worker with that speaker's model — the epoch/queue policy is
+   * untouched (AC-NTTS-4).
+   */
+  private async ensureWorker(lang: Lang, variant: number, myEpoch: number): Promise<void> {
+    if (this.worker && this.workerLang === lang && this.workerVariant === variant) return;
+    this.disposeWorker(); // language/variant switch or post-cancel rebuild
+    const { config, model } = await this.deps.loadVoice(lang, variant);
     if (myEpoch !== this.epoch) return; // cancelled while loading
     const worker = this.deps.createWorker();
     this.worker = worker;
     this.workerLang = lang;
+    this.workerVariant = variant;
     const loadId = ++this.seq;
     const ready = new Promise<void>((resolve, reject) => {
       this.loadWaiter = { id: loadId, resolve, reject };
@@ -342,6 +429,7 @@ export class NeuralTtsSpeaker {
     this.worker?.terminate();
     this.worker = null;
     this.workerLang = null;
+    this.workerVariant = 0;
     this.loadWaiter = null;
     this.synthWaiters.clear();
   }
@@ -389,17 +477,19 @@ export function createAdaptiveSpeaker(deps: AdaptiveSpeakerDeps): Speaker {
       deps.web.cancel();
       deps.neural.cancel();
     },
-    speakFinalized(segmentId: string, text: string, lang: Lang): void {
+    speakFinalized(segmentId: string, text: string, lang: Lang, speakerId?: number): void {
       if (!deps.web.enabled) return;
       if (deps.neural.canSpeak(lang)) {
-        deps.neural.speakFinalized(segmentId, text, lang);
+        // Issue #11: the diarized speaker label flows through to the neural
+        // path (per-speaker model / length_scale) — zero network either way.
+        deps.neural.speakFinalized(segmentId, text, lang, speakerId);
         return;
       }
       if (!offered.has(lang)) {
         offered.add(lang);
         deps.onNeuralMissing?.(lang);
       }
-      deps.web.speakFinalized(segmentId, text, lang);
+      deps.web.speakFinalized(segmentId, text, lang, speakerId);
     },
   };
 }
@@ -429,8 +519,9 @@ export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpea
     createWorker: options.createWorker ?? createNeuralTtsWorker,
     audio: options.audio ?? createWebAudioBackend(),
     onSynthesisError: options.onSynthesisError,
-    loadVoice: async (lang) => {
-      const packId = neuralTtsPackId(lang);
+    lengthScale: options.lengthScale,
+    loadVoice: async (lang, variant) => {
+      const packId = neuralTtsPackId(lang, variant);
       const container = await options.store.load(packId);
       if (!container) throw new Error(`Neural voice pack '${packId}' is not installed`);
       const files = unpackPack(container);
@@ -439,6 +530,7 @@ export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpea
       const config = JSON.parse(new TextDecoder().decode(configBytes)) as PiperVoiceConfig;
       // Piper's length_scale is the INVERSE of the speech rate — set it so
       // the neural voice matches the Web Speech SPEAK_RATE feel (AC-NTTS-6).
+      // Per-speaker variants (issue #11) override it per synth request.
       config.inference = { ...config.inference, length_scale: options.lengthScale ?? 1 / SPEAK_RATE };
       return { config, model: modelBytes.slice().buffer as ArrayBuffer };
     },

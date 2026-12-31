@@ -22,7 +22,7 @@
  *    (downloaded by scripts/fetch-models.mjs).
  *
  * Protocol (see neural.ts NeuralWorkerInMsg/OutMsg):
- *   in : { type:'load', id, config, model } | { type:'synth', id, text }
+ *   in : { type:'load', id, config, model } | { type:'synth', id, text, lengthScale? }
  *   out: { type:'ready', id } | { type:'audio', id, wav } | { type:'error', id, message }
  */
 import * as Ort from 'onnxruntime-web';
@@ -76,6 +76,7 @@ self.onmessage = async (ev: MessageEvent) => {
     model?: ArrayBuffer;
     piperBase?: string;
     onnxBase?: string;
+    lengthScale?: number;
   };
   try {
     if (msg.type === 'load') {
@@ -89,6 +90,12 @@ self.onmessage = async (ev: MessageEvent) => {
     }
     if (msg.type === 'synth') {
       if (!engine) throw new Error('neural TTS engine not loaded — send load first');
+      if (!voice) throw new Error('no neural voice loaded');
+      // Per-speaker length_scale override (issue #11, AC-9): applied for THIS
+      // synthesis only; absent -> the config's base value (issue-#8 rate).
+      if (typeof msg.lengthScale === 'number' && Number.isFinite(msg.lengthScale)) {
+        voice[0].inference = { ...voice[0].inference, length_scale: msg.lengthScale };
+      }
       const res = await engine.generate(String(msg.text), 'voice', 0);
       const wav = await res.file.arrayBuffer();
       self.postMessage({ type: 'audio', id: msg.id, wav }, [wav]);

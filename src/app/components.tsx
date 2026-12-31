@@ -10,6 +10,9 @@ export function CaptionsView({ captions }: { captions: Caption[] }) {
     <ul class="captions">
       {captions.map((c) => (
         <li key={c.id} class={c.isPartial ? 'partial' : ''}>
+          {/* Diarized speaker label (issue #11, AC-2): shown on partial AND
+              final lines; absent when diarization is off/unassigned (AC-4). */}
+          {c.speakerId != null && <span class="speaker">Speaker {c.speakerId}</span>}
           {c.sourceText}
           {/* Provisional (streaming) translation of the still-partial text
               (issue #8, AC-PT-1): dimmed/italic, replaced in place by the
@@ -159,6 +162,31 @@ export function SpeechToggle({
       onClick={() => onToggle(!on)}
     >
       {on ? '🔊' : '🔇'} Speak translations
+    </button>
+  );
+}
+
+/**
+ * "Identify speakers" toggle (issue #11, decision D1): persisted under the
+ * dedicated diarization.v1 key, default ON. When OFF, captions render with
+ * no speaker label and TTS speaks with a single voice (AC-4).
+ */
+export function DiarizationToggle({
+  on,
+  onToggle,
+}: {
+  on: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <button
+      class={on ? 'diarization-toggle on' : 'diarization-toggle'}
+      aria-pressed={on}
+      aria-label={on ? 'Identify speakers: on' : 'Identify speakers: off'}
+      title="Label each speaker (Speaker 1, 2, …) and give each a distinct voice — all on-device"
+      onClick={() => onToggle(!on)}
+    >
+      {on ? '👥' : '👤'} Identify speakers
     </button>
   );
 }

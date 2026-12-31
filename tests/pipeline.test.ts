@@ -1,8 +1,9 @@
 /** AC-5..AC-8, AC-11: pipeline integration with mock engines (headless). */
 import { describe, expect, it } from 'vitest';
-import { AsrPipeline } from '../src/asr/pipeline';
+import { AsrPipeline, PIPELINE_BOOKKEEPING_CAP } from '../src/asr/pipeline';
 import type { AsrCallbacks, AsrEngine } from '../src/asr/engine';
 import { LatencyRecorder } from '../src/shared/latency';
+import { CAPTION_WINDOW_CAP } from '../src/session/sessionStore';
 import type { MtEngine } from '../src/mt/translator';
 import type { Lang, LangPair } from '../src/shared/types';
 
@@ -101,5 +102,43 @@ describe('AsrPipeline (mock engines)', () => {
     engines[0].emitPartial('s1', 'after stop');
     expect(pipeline.getState().captions).toEqual([]);
     expect(pipeline.getState().phase).toBe('stopped');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #24: pipeline bookkeeping stays bounded over long sessions, and the
+// caption render window is capped while translations keep flowing.
+// ---------------------------------------------------------------------------
+describe('AsrPipeline bounded bookkeeping (issue #24)', () => {
+  it('caps provisional/finalized/speaker-label state and the caption window', async () => {
+    const { pipeline, engines } = makePipeline();
+    await pipeline.start();
+    const N = 600;
+    for (let i = 0; i < N; i++) {
+      engines[0].emitFinal(`s${i}`, `text ${i}`);
+    }
+    for (let i = 0; i < 10; i++) await flushAsync();
+
+    const state = pipeline.getState();
+    expect(state.captions.length).toBe(CAPTION_WINDOW_CAP);
+    expect(state.captions[0].sourceText).toBe(`text ${N - CAPTION_WINDOW_CAP}`);
+    expect(state.captions[state.captions.length - 1].sourceText).toBe(`text ${N - 1}`);
+    // Every segment still got its translation (persistence path unaffected).
+    expect(state.captions.every((c) => c.translatedText !== null)).toBe(true);
+
+    const sizes = pipeline.bookkeepingSizes();
+    expect(sizes.finalizedSegments).toBeLessThanOrEqual(PIPELINE_BOOKKEEPING_CAP);
+    expect(sizes.speakerLabels).toBeLessThanOrEqual(PIPELINE_BOOKKEEPING_CAP);
+    expect(sizes.provisional).toBeLessThanOrEqual(PIPELINE_BOOKKEEPING_CAP);
+  });
+
+  it('short sessions are byte-identical (non-regression)', async () => {
+    const { pipeline, engines } = makePipeline();
+    await pipeline.start();
+    engines[0].emitPartial('s1', 'hallo');
+    engines[0].emitFinal('s1', 'hallo welt');
+    await flushAsync();
+    expect(pipeline.getState().captions).toHaveLength(1);
+    expect(pipeline.bookkeepingSizes()).toEqual({ provisional: 0, finalizedSegments: 1, speakerLabels: 0 });
   });
 });

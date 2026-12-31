@@ -155,6 +155,13 @@ export function createWebAudioBackend(
 export const QUEUE_CAP = 5;
 
 /**
+ * Issue #24 (AC-3): dedupe-set cap. After ~1000 spoken segments the oldest
+ * `spoken` ids are pruned (see markSpoken); TTS queue semantics (#13/#19)
+ * are untouched.
+ */
+export const SPOKEN_DEDUPE_CAP = 1000;
+
+/**
  * Eviction observability (issue #19, AC-6): every queue overflow increments
  * this exported counter (readable in tests / via a debug hook). NO
  * user-facing banner — captions remain the complete record (#13/#14
@@ -250,6 +257,26 @@ export class NeuralTtsSpeaker {
    */
   private readonly variantCounts = new Map<Lang, number>();
   private readonly spoken = new Set<string>();
+  /**
+   * Issue #24 (AC-3): the dedupe set is bounded. One entry per spoken segment
+   * would otherwise grow for the whole session; once SPOKEN_DEDUPE_CAP ids
+   * are held, the OLDEST are pruned. Pruning never frees the id of a line
+   * that is queued, pre-rolled, active, or otherwise still pending — recent
+   * segments keep their exactly-once semantics (AC-12 dedupe unchanged).
+   */
+  private markSpoken(segmentId: string): void {
+    this.spoken.add(segmentId);
+    if (this.spoken.size <= SPOKEN_DEDUPE_CAP) return;
+    const protect = new Set<string>(this.queuedIds);
+    for (const q of this.queue) protect.add(q.segmentId);
+    if (this.active) protect.add(this.active.req.segmentId);
+    if (this.preroll) protect.add(this.preroll.req.segmentId);
+    for (const oldest of this.spoken) {
+      if (this.spoken.size <= SPOKEN_DEDUPE_CAP) break;
+      if (protect.has(oldest)) continue;
+      this.spoken.delete(oldest);
+    }
+  }
   /**
    * Loaded per-(lang, variant) engines (issue #13, AC-5/AC-6): bounded by
    * MAX_LOADED_WORKERS with LRU eviction; a return to an already loaded
@@ -461,10 +488,15 @@ export class NeuralTtsSpeaker {
   private startActive(req: SpeakRequest): void {
     const epoch = this.epoch;
     this.active = { req, epoch, stage: 'synth' };
+    // The line has left the queue: its dedupe duty moves to the `spoken`
+    // mark below. Without this delete, `queuedIds` would keep one entry per
+    // spoken segment forever (issue #24 growth point) — and it would also
+    // mask the spoken-set pruning protection.
+    this.queuedIds.delete(req.segmentId);
     // Dedupe mark set HERE, at synthesis start (issue #13, AC-3) — never at
     // enqueue time, so queue bookkeeping can never poison a line that was
-    // not actually spoken.
-    this.spoken.add(req.segmentId);
+    // not actually spoken. Bounded (issue #24, AC-3).
+    this.markSpoken(req.segmentId);
     // Plan lock (issue #19, AC-4): variant + absolute lengthScale (rate per
     // #18) are resolved at this line's synthesis start and carried with it —
     // a slider change or speaker re-plan afterwards never mutates this audio.
@@ -503,8 +535,9 @@ export class NeuralTtsSpeaker {
     if (!next) return;
     this.queuedIds.delete(next.segmentId);
     const epoch = this.epoch;
-    // Dedupe mark at (pre-roll) synthesis start — issue #13, AC-3.
-    this.spoken.add(next.segmentId);
+    // Dedupe mark at (pre-roll) synthesis start — issue #13, AC-3. Bounded
+    // (issue #24, AC-3).
+    this.markSpoken(next.segmentId);
     // Plan lock at pre-roll synth start (issue #19, AC-4).
     const plan = this.voicePlan(next);
     this.preroll = { req: next, epoch, plan, wav: null };

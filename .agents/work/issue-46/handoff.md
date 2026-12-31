@@ -39,7 +39,7 @@
   - 21 new tests (`tests/download-streaming.test.ts`): NIST FIPS 180-4 vectors (incl. million-'a'); **cross-check against `crypto.subtle.digest` and the node-crypto oracle** (random buffers, block/padding boundary lengths 1–4097, >2-slice input); chunked updates at odd boundaries; byte-exact chunked assembly with progress; verified digest == whole-file oracle; resume digest correctness; unknown (0) and lying totalBytes growth paths; corrupted/truncated stream → retryable CHECKSUM_MISMATCH; abort mid-stream → retryable NETWORK_OFFLINE; fast publish with ZERO cache read-backs (counting cache); wrong verifiedSha256 → legacy full verification rejects; legacy no-opts path unchanged; quota on publish → STORAGE_QUOTA_EXCEEDED + partial cleanup; ModelStore end-to-end streaming install (spy installer asserts the verified digest flows through), abort leaves no partial/pack residue, corrupt-eviction non-regression, legacy fake downloaders still work.
   - **`npm test` → 36 files, 408/408 passed** (387 existing + 21 new; all AC-9/AC-10/AC-14/AC-15, single-flight, resume, corrupt-eviction suites stay green). `npm run lint` ✅ · `npm run typecheck` ✅ · `npm run build` ✅.
   - AC-DL-L1 (no on-device jetsam) is inherently device-verified — the heap math is: peak = exactly one `totalBytes` buffer (~484 MB) vs ~1.45 GB before.
-- **GitHub PR:** (filled below at PR creation)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/47 (DRAFT; AC-DL-L1 device checklist in the PR body)
 
 ## QA Verification
 - **Verdict:** PENDING

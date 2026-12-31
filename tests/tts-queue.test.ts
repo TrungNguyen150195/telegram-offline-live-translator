@@ -1,5 +1,7 @@
-// Issue #13 — TTS skips translated caption lines. Bounded FIFO queue
-// (cap 3: active + 2 pending), oldest-eviction, per-variant worker cache.
+// Issue #13 — TTS skips translated caption lines. Bounded FIFO queue,
+// oldest-eviction, per-variant worker cache. (QUEUE_CAP grew to 5 and the
+// pipeline got pre-roll synthesis in issue #19; these tests were updated to
+// the current cap semantics — the #13 rules themselves are unchanged.)
 // Headless: worker + audio boundaries are fakes (same pattern as the
 // neural-tts suite).
 import { describe, expect, it, vi } from 'vitest';
@@ -108,54 +110,59 @@ describe('issue #13: bounded FIFO speak queue', () => {
     t.speaker.speakFinalized('s1', 'line-1', 'vi'); // active
     t.speaker.speakFinalized('s2', 'line-2', 'vi'); // queued
     t.speaker.speakFinalized('s3', 'line-3', 'vi'); // queued
-    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // overflow: the OLDEST queued line is evicted
+    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // queued
+    t.speaker.speakFinalized('s5', 'line-5', 'vi'); // queued (cap: 1 active + 4 pending)
+    t.speaker.speakFinalized('s6', 'line-6', 'vi'); // overflow: the OLDEST pending line is evicted
     // The pre-#13 queue had no eviction; the pre-fix poisoning made any
     // dropped line unretryable. A re-dispatch must be able to speak it.
     t.speaker.speakFinalized('s1-retry', 'line-1', 'vi');
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       await settle();
       t.ended.shift()?.();
     }
     const texts = t.played.join('|');
-    expect(texts).toContain('wav:line-4'); // newest survives
+    expect(texts).toContain('wav:line-6'); // newest survives
     expect(t.played.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('AC-4/AC-8: overflow evicts the OLDEST queued line; the newest lines always survive', async () => {
+  it('AC-4/AC-8 (cap 5, issue #19): overflow evicts the OLDEST pending line; the newest lines always survive', async () => {
     const t = makeSpeaker();
     await t.speaker.refreshInstalled(async () => ['tts-vi']);
     t.speaker.speakFinalized('s1', 'line-1', 'vi'); // active
-    t.speaker.speakFinalized('s2', 'line-2', 'vi'); // queued
-    t.speaker.speakFinalized('s3', 'line-3', 'vi'); // queued
-    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // queue full: evicts the OLDEST queued (s2)
-    for (let i = 0; i < 3; i++) {
+    t.speaker.speakFinalized('s2', 'line-2', 'vi'); // pending 1
+    t.speaker.speakFinalized('s3', 'line-3', 'vi'); // pending 2
+    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // pending 3
+    t.speaker.speakFinalized('s5', 'line-5', 'vi'); // pending 4 (cap reached)
+    t.speaker.speakFinalized('s6', 'line-6', 'vi'); // overflow: evicts the OLDEST pending (s2)
+    for (let i = 0; i < 5; i++) {
       await settle();
       t.ended.shift()?.();
     }
     await settle();
-    // s1 (active) + s3 + s4 spoke; s2 was overflow-evicted (bounded latency).
-    expect(t.played).toEqual(['wav:line-1', 'wav:line-3', 'wav:line-4']);
-    void 0;
+    // s1 (active) + s3..s6 spoke; s2 was overflow-evicted (bounded latency).
+    expect(t.played).toEqual(['wav:line-1', 'wav:line-3', 'wav:line-4', 'wav:line-5', 'wav:line-6']);
   });
 
   it('AC-2: a RE-DISPATCHED evicted segmentId IS spoken (overflow frees the dedupe slot)', async () => {
     const t = makeSpeaker();
     await t.speaker.refreshInstalled(async () => ['tts-vi']);
     t.speaker.speakFinalized('s1', 'line-1', 'vi'); // active
-    t.speaker.speakFinalized('s2', 'line-2', 'vi'); // queued
-    t.speaker.speakFinalized('s3', 'line-3', 'vi'); // queued
-    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // overflow: evicts s2 (oldest queued)
+    t.speaker.speakFinalized('s2', 'line-2', 'vi'); // pending
+    t.speaker.speakFinalized('s3', 'line-3', 'vi'); // pending
+    t.speaker.speakFinalized('s4', 'line-4', 'vi'); // pending
+    t.speaker.speakFinalized('s5', 'line-5', 'vi'); // pending (cap reached)
+    t.speaker.speakFinalized('s6', 'line-6', 'vi'); // overflow: evicts s2 (oldest pending)
     // Re-dispatch the SAME evicted segment id — it must be spoken (the
     // overflow eviction freed its dedupe slot), never silently lost.
     t.speaker.speakFinalized('s2', 'line-2', 'vi');
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       await settle();
       t.ended.shift()?.();
     }
-    // FIFO order: s1 (active), then s4, then the re-dispatched s2 (which
+    // FIFO order: s1 (active), then s4..s6, then the re-dispatched s2 (which
     // took a fresh queue slot — the bounded cap evicted s3 to make room,
     // exactly the AC-2 rule: an evicted line never blocks its own retry).
-    expect(t.played).toEqual(['wav:line-1', 'wav:line-4', 'wav:line-2']);
+    expect(t.played).toEqual(['wav:line-1', 'wav:line-4', 'wav:line-5', 'wav:line-6', 'wav:line-2']);
   });
 
   it('AC-9: dedupe still holds — a duplicate dispatch is never spoken twice', async () => {

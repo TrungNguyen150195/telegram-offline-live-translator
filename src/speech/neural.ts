@@ -146,8 +146,29 @@ export function createWebAudioBackend(
   };
 }
 
-/** Bounded speak queue (issue #13, AC-4/AC-8): active + 2 pending lines. */
-export const QUEUE_CAP = 3;
+/**
+ * Bounded speak queue (issues #13/#19, AC-5): 1 ACTIVE line + up to
+ * QUEUE_CAP - 1 pending lines (pending counts queued lines AND the queue
+ * head being pre-rolled — issue #19). Overflow still evicts the OLDEST
+ * pending line (latest-wins intent: the newest finalized lines survive).
+ */
+export const QUEUE_CAP = 5;
+
+/**
+ * Eviction observability (issue #19, AC-6): every queue overflow increments
+ * this exported counter (readable in tests / via a debug hook). NO
+ * user-facing banner — captions remain the complete record (#13/#14
+ * decision); field "skips" become measurable.
+ */
+export const evictionCounter = { total: 0 };
+
+/** One eviction = counter increment + a debug-level log (no user banner). */
+function logEviction(evicted: SpeakRequest, queueSize: number): void {
+  evictionCounter.total += 1;
+  console.debug(
+    `[tts] speak-queue eviction: segment=${evicted.segmentId} queueSize=${queueSize} lang=${evicted.lang}`,
+  );
+}
 
 /** How many loaded per-variant workers may live at once (LRU-bounded). */
 const MAX_LOADED_WORKERS = 3;
@@ -247,7 +268,26 @@ export class NeuralTtsSpeaker {
   private worker: NeuralWorkerLike | null = null;
   private loadWaiter: LoadWaiter | null = null;
   private readonly synthWaiters = new Map<number, SynthWaiter>();
-  private active: { req: SpeakRequest; epoch: number } | null = null;
+  /**
+   * The line currently SYNTHESIZING or PLAYING (one slot). `stage` gates the
+   * #19 pre-roll: only a PLAYING line lets the queue head synthesize ahead.
+   */
+  private active: { req: SpeakRequest; epoch: number; stage: 'synth' | 'play' } | null = null;
+  /**
+   * Pre-rolled NEXT line (issue #19, pre-roll depth 1): while the active
+   * line plays, the queue head is already synthesizing, so the inter-line
+   * gap collapses to decode+start. Its plan (variant + absolute lengthScale)
+   * locks at its synthesis start (AC-4); its wav is stashed and playback
+   * starts the moment the active line ends (or immediately if it ended
+   * first). A pre-roll is discarded with its line on cancel (epoch, AC-3)
+   * or eviction (dedupe mark freed, #13 un-poisoning).
+   */
+  private preroll: {
+    req: SpeakRequest;
+    epoch: number;
+    plan: { variant: number; lengthScale: number };
+    wav: ArrayBuffer | null;
+  } | null = null;
   private sink: NeuralAudioSink | null = null;
   private epoch = 0;
   private seq = 0;
@@ -307,17 +347,31 @@ export class NeuralTtsSpeaker {
     if (!text.trim() || this.spoken.has(segmentId) || this.queuedIds.has(segmentId)) return;
     this.queuedIds.add(segmentId);
     this.queue.push({ segmentId, text, lang, speakerId });
-    // Bounded queue (issue #13, AC-4/AC-8): at most QUEUE_CAP lines are
-    // held system-wide (1 ACTIVE + QUEUE_CAP - 1 pending) — the OLDEST
-    // queued line is consciously skipped on overflow, so the newest
-    // finalized lines always survive and latency stays bounded.
-    if (this.queue.length >= QUEUE_CAP) {
-      const evicted = this.queue.shift();
-      if (evicted) {
-        // Free the evicted id's dedupe slot (issue #13, AC-2): the line was
-        // never synthesized, so a later re-dispatch of the same segment must
-        // still be able to speak — the id must not stay marked as queued.
-        this.queuedIds.delete(evicted.segmentId);
+    // Bounded queue (issues #13/#19, AC-5): at most QUEUE_CAP lines are
+    // held system-wide (1 ACTIVE + QUEUE_CAP - 1 pending); pending counts
+    // queued lines AND the pre-rolled queue head. The OLDEST pending line
+    // is consciously skipped on overflow, so the newest finalized lines
+    // always survive and latency stays bounded.
+    const pending = this.queue.length + (this.preroll ? 1 : 0);
+    if (pending >= QUEUE_CAP) {
+      if (this.preroll) {
+        // The pre-rolled line IS the oldest pending (burst overflow):
+        // discard its in-flight synthesis (its wav can never play — the
+        // pre-roll slot is dropped) and free its dedupe mark (issue #13
+        // un-poisoning: a re-dispatch can still speak it).
+        const evicted = this.preroll.req;
+        this.preroll = null;
+        this.spoken.delete(evicted.segmentId);
+        logEviction(evicted, this.queue.length);
+      } else {
+        const evicted = this.queue.shift();
+        if (evicted) {
+          // Free the evicted id's dedupe slot (issue #13, AC-2): the line
+          // was never synthesized, so a later re-dispatch of the same
+          // segment must still be able to speak.
+          this.queuedIds.delete(evicted.segmentId);
+          logEviction(evicted, this.queue.length); // issue #19, AC-6
+        }
       }
     }
     void this.pump();
@@ -333,6 +387,10 @@ export class NeuralTtsSpeaker {
     this.epoch++;
     this.queue.length = 0;
     this.queuedIds.clear();
+    // Issue #19 (AC-3): the pre-rolled line is discarded with everything
+    // else — its in-flight synthesis checks the epoch on completion, so its
+    // wav can NEVER play after cancel (no ghost audio).
+    this.preroll = null;
     this.sink?.stop();
     this.sink = null;
     this.active = null; // any in-flight line is dead (AC-NTTS-4)
@@ -378,47 +436,153 @@ export class NeuralTtsSpeaker {
   }
 
   /**
-   * Advance the queue: speak the next queued line, if any (issue #13).
-   * Sequential by design — one ACTIVE synthesis/playback at a time, in
-   * finalization order (FIFO, AC-8).
+   * Advance the queue (issues #13/#19): start the next line if the active
+   * slot is free, and — while a line is PLAYING — pre-roll the queue head
+   * (pipelined synthesis, pre-roll depth 1) so the inter-line gap is
+   * bounded by decode+start, not the next line's synthesis latency (AC-1).
    */
   private pump(): void {
-    if (this.active) return;
-    const next = this.queue.shift();
-    if (!next) return;
-    this.queuedIds.delete(next.segmentId);
-    void this.run(next);
+    if (!this.active) {
+      if (this.preroll) {
+        // Promote the pre-rolled line: it keeps its OWN locked plan + epoch.
+        // If its wav is already synthesized, playback starts immediately
+        // (zero synth wait, AC-2); otherwise it plays as soon as the
+        // in-flight synthesis lands.
+        this.promotePreroll();
+      } else {
+        const next = this.queue.shift();
+        if (next) this.startActive(next);
+      }
+    }
+    this.maybePreroll();
   }
 
-  private async run(req: SpeakRequest): Promise<void> {
-    const myEpoch = this.epoch;
-    this.active = { req, epoch: myEpoch };
+  /** Begin the ACTIVE line: dedupe mark + PLAN LOCK at synthesis start. */
+  private startActive(req: SpeakRequest): void {
+    const epoch = this.epoch;
+    this.active = { req, epoch, stage: 'synth' };
     // Dedupe mark set HERE, at synthesis start (issue #13, AC-3) — never at
     // enqueue time, so queue bookkeeping can never poison a line that was
     // not actually spoken.
     this.spoken.add(req.segmentId);
+    // Plan lock (issue #19, AC-4): variant + absolute lengthScale (rate per
+    // #18) are resolved at this line's synthesis start and carried with it —
+    // a slider change or speaker re-plan afterwards never mutates this audio.
+    void this.synthesizeAndPlay(req, epoch, this.voicePlan(req));
+  }
+
+  /** Synthesize the active line, then play it (errors -> fallback as today). */
+  private async synthesizeAndPlay(
+    req: SpeakRequest,
+    myEpoch: number,
+    plan: { variant: number; lengthScale: number },
+  ): Promise<void> {
     try {
-      const { variant, lengthScale } = this.voicePlan(req);
-      await this.ensureWorker(req.lang, variant, myEpoch);
-      if (myEpoch !== this.epoch) return;
-      const synthId = ++this.seq;
-      const worker = this.worker;
-      if (!worker) return;
-      const out = new Promise<ArrayBuffer>((resolve, reject) => {
-        this.synthWaiters.set(synthId, { epoch: myEpoch, resolve, reject });
-      });
-      // Always send the ABSOLUTE per-synth length_scale (Defect 2): the
-      // worker's override replaces the config value, so Speaker 1 must
-      // re-assert the baseline or inherit the previous speaker's offset.
-      worker.postMessage({ type: 'synth', id: synthId, text: req.text, lengthScale });
-      const wav = await out;
+      const wav = await this.synthesize(req, myEpoch, plan);
       if (myEpoch !== this.epoch) return; // cancelled while synthesizing: drop
+      const act = this.active;
+      if (!act || act.req !== req) return; // superseded defensively
+      act.stage = 'play';
+      this.maybePreroll(); // playback just started: the next head may pre-roll
       await this.playAndFinish(req, wav, myEpoch);
     } catch (err) {
       if (myEpoch !== this.epoch) return; // superseded: stay silent
       this.finishActive();
       this.deps.onSynthesisError?.(err instanceof Error ? err.message : String(err), req);
     }
+  }
+
+  /**
+   * Pre-roll the queue head while the active line PLAYS (issue #19, depth 1,
+   * AC-1): the head leaves the queue and synthesizes ahead; its wav is
+   * stashed for immediate playback when the active line ends.
+   */
+  private maybePreroll(): void {
+    if (!this.active || this.active.stage !== 'play' || this.preroll || this.queue.length === 0) return;
+    const next = this.queue.shift();
+    if (!next) return;
+    this.queuedIds.delete(next.segmentId);
+    const epoch = this.epoch;
+    // Dedupe mark at (pre-roll) synthesis start — issue #13, AC-3.
+    this.spoken.add(next.segmentId);
+    // Plan lock at pre-roll synth start (issue #19, AC-4).
+    const plan = this.voicePlan(next);
+    this.preroll = { req: next, epoch, plan, wav: null };
+    void this.drivePreroll(next, epoch, plan);
+  }
+
+  /** Pre-roll synthesis completion: stash the wav / promote / fall back. */
+  private async drivePreroll(
+    req: SpeakRequest,
+    myEpoch: number,
+    plan: { variant: number; lengthScale: number },
+  ): Promise<void> {
+    try {
+      const wav = await this.synthesize(req, myEpoch, plan);
+      if (myEpoch !== this.epoch) return; // AC-3: cancelled — the wav NEVER plays
+      if (this.preroll && this.preroll.req !== req) return; // defensive
+      if (this.preroll) this.preroll.wav = wav; // stash until promotion
+      const act = this.active;
+      if (!act) {
+        // Playback already ended: promote (plays the stashed wav now).
+        this.promotePreroll();
+      } else if (act.req === req) {
+        // Promoted to active while still synthesizing: start playback.
+        act.stage = 'play';
+        this.maybePreroll();
+        void this.playAndFinish(req, wav, myEpoch);
+      }
+      // else: an unrelated active line is still ahead — the wav stays
+      // stashed for the promotion on its playback end (finishActive -> pump);
+      // a DISCARDED pre-roll (evicted) finds no preroll slot and no active
+      // slot of its own, so its wav is simply dropped (never played, AC-3).
+    } catch (err) {
+      const pre = this.preroll;
+      if (!pre || pre.req !== req) return;
+      this.preroll = null;
+      if (myEpoch !== this.epoch) return; // superseded: stay silent
+      // A FAILED PRE-ROLL must not interrupt the still-playing active line:
+      // only when this line already owns the active slot (promoted) is the
+      // slot freed so the queue keeps draining. Either way the failed
+      // utterance falls back to Web Speech (never silently lost).
+      if (this.active && this.active.req === req) this.finishActive();
+      this.deps.onSynthesisError?.(err instanceof Error ? err.message : String(err), req);
+    }
+  }
+
+  /** Move the (fully or partly) pre-rolled line into the active slot. */
+  private promotePreroll(): void {
+    const pre = this.preroll;
+    if (!pre) return;
+    this.preroll = null;
+    this.active = { req: pre.req, epoch: pre.epoch, stage: pre.wav ? 'play' : 'synth' };
+    if (pre.wav) void this.playAndFinish(pre.req, pre.wav, pre.epoch);
+  }
+
+  /**
+   * Synthesize one line on its LOCKED plan (issue #19, AC-4): worker select
+   * + synth post + wav wait. Throws on worker/load errors (caller -> the
+   * onSynthesisError fallback); after cancel the epoch checks make this a
+   * silent no-op (AC-3).
+   */
+  private async synthesize(
+    req: SpeakRequest,
+    myEpoch: number,
+    plan: { variant: number; lengthScale: number },
+  ): Promise<ArrayBuffer> {
+    await this.ensureWorker(req.lang, plan.variant, myEpoch);
+    if (myEpoch !== this.epoch) throw new Error('synthesis superseded');
+    const synthId = ++this.seq;
+    const worker = this.worker;
+    if (!worker) throw new Error('synthesis superseded');
+    const out = new Promise<ArrayBuffer>((resolve, reject) => {
+      this.synthWaiters.set(synthId, { epoch: myEpoch, resolve, reject });
+    });
+    // Always send the ABSOLUTE per-synth length_scale (Defect 2): the
+    // worker's override replaces the config value, so Speaker 1 must
+    // re-assert the baseline or inherit the previous speaker's offset.
+    worker.postMessage({ type: 'synth', id: synthId, text: req.text, lengthScale: plan.lengthScale });
+    return out;
   }
 
   private async playAndFinish(req: SpeakRequest, wav: ArrayBuffer, myEpoch: number): Promise<void> {

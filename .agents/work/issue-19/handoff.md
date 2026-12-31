@@ -1,0 +1,61 @@
+# GitHub Issue #19 — Long inter-line gap + skips persist under bursts
+- **Type:** Bug (performance + residual skipping)
+- **Issue:** #19 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/19)
+- **Branch:** additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` (PR body will gain `Fixes #19`)
+- **Current Stage:** DEV
+- **QA Retry Count:** 0 / 2
+
+## BA Specification
+
+- **Status:** READY
+
+- **Summary / Expected vs. Actual:**
+  - Expected: spoken lines follow one another with a short pause; multi-speaker bursts do not silently drop lines.
+  - Actual: (1) long gap between spoken sentences — synthesis of line N+1 starts only after line N finishes PLAYING; (2) skips persist in fast multi-speaker conversations.
+
+- **Root cause — CONFIRMED and refined:**
+  1. **GAP (code-verified):** `NeuralTtsSpeaker` is fully sequential — `pump()` → `run()` (synth → `playAndFinish`) → `finishActive()` → `pump()` only fires when playback ENDS. The inter-line gap equals the full next-line Piper synthesis latency (1 s+): worker ready-check + phonemize + OrtRun + WAV encode. There is no overlap between playback of line N and synthesis of line N+1.
+  2a. **SKIPS — stale build (deployment, not code):** the #13 FIFO/cap-3 fix lives on the unmerged PR #12 branch; any deployment from `main` still runs the old cap-1 latest-wins queue with enqueue-time dedupe poisoning. The human's skips may be exactly this. **Verification requirement: re-test on a build containing #13 (and this fix).**
+  2b. **SKIPS — residual by design:** even with #13, `QUEUE_CAP = 3` evicts the OLDEST queued line under bursts, and slow sequential synthesis widens the eviction window (lines arrive faster than synth+play drains the queue). Bounding the queue is correct (issue #13 decision), but the cap is tight for multi-speaker bursts and evictions are invisible.
+  3. **No observability:** evictions are silent by decision (#13/#14) — nothing is measurable in the field, so "skips still happening" cannot be distinguished from "stale build" without instrumentation.
+
+- **BA decisions (defaults; see Open Questions):**
+  - **Pipelined synthesis with pre-roll depth 1:** while a line plays, the head of the queue is already synthesizing; its WAV must be ready (or in-flight) when the current playback ends, so the inter-line gap reduces to decode+start. Depth 1 (not more): synthesis (~1 s) is far shorter than typical line playback, so depth 1 already hides the gap; deeper pre-roll burns CPU/battery on a phone WebView, holds more WAV buffers in memory, and can thrash the per-variant worker cache — while increasing the risk of speaking stale lines (against the latest-wins intent).
+  - **Pre-rolled line locks its plan at synth start:** variant + lengthScale (rate per #18) are resolved when the pre-roll synthesis STARTS; a slider change or speaker re-plan during playback does NOT mutate in-flight or pre-rolled audio. (Consistent with #18's next-speak policy: pre-rolling just moves the synthesis start earlier.)
+  - **QUEUE_CAP 3 → 5** (active + 4 queued); oldest-first eviction, dedupe-at-synthesis-start and eviction-unpoisoning from #13 unchanged.
+  - **Eviction observability:** per-eviction `console.debug` (segment id, queue size at eviction, lang) plus an exported eviction counter (readable in tests / via a debug hook) — no user-facing banner (unchanged #13/#14 decision: captions are the record).
+
+- **Acceptance Criteria:**
+  - [ ] AC-1 (pipelined synthesis): Given 2+ queued lines and a slow (fake) worker, while line N is playing, the synthesis of line N+1 is already in flight; when line N's playback ends, line N+1's WAV is ready (or arrives without a new synthesis round-trip) and playback starts immediately — headless test: fake worker with slow synth + fake audio backend assert that the next line's `synth` message is posted BEFORE the current playback ends, and playback of N+1 starts with no additional synth wait.
+  - [ ] AC-2 (gap outcome): With pre-roll active, the inter-line gap is bounded by decode+start (not synthesis latency); the headless test above asserts playback of N+1 begins without waiting for a full synth round-trip.
+  - [ ] AC-3 (pre-roll discard / epoch): `cancel()` (Stop/Pause/backgrounding/toggle-off/pair-switch/`reset()`) invalidates pre-rolled synths via the epoch counter: their results are dropped, never played, and no ghost audio can start after cancel — pre-rolled synth completions check the epoch like in-flight ones do today.
+  - [ ] AC-4 (pre-roll plan lock): A pre-rolled line locks variant + lengthScale (rate) at its synthesis start; a slider change (#18) or speaker re-plan during playback does not mutate the pre-rolled or in-flight audio — the next speak after the change uses the new settings (consistent with #18's next-speak policy).
+  - [ ] AC-5 (queue cap 5): `QUEUE_CAP` is 5 (active + 4 queued); overflow still evicts the OLDEST queued line (latest-wins intent preserved: the newest lines always survive); dedupe-at-synthesis-start and eviction-unpoisoning (#13 ACs) unchanged.
+  - [ ] AC-6 (eviction observability): Every queue eviction emits a debug-level log with the evicted segment id (plus queue size and language) and increments an exported eviction counter readable in tests/QA; no user-facing banner is added (captions remain the complete record).
+  - [ ] AC-7 (guard composes): Pre-rolled synth requests pass through the #16 phoneme-ID guard identically (guard lives in the phonemize wrapper, covering all synthesis paths); rate/pipe changes do not alter guard drop/reject behavior.
+  - [ ] AC-8 (zero-cloud + consent): Pipelining adds no network access, no packs, no prompts; worker reuse still honors the #13 per-variant cache (pre-roll reuses the cached (lang, variant) worker; variant switches between pre-rolled and active lines must not thrash reloads beyond the #11/#13 rules).
+  - [ ] AC-9 (non-regression: #11) per-speaker mapping, Speaker-1 baseline (user rate R per #18), wrap offsets, labels/toggles unchanged.
+  - [ ] AC-10 (non-regression: #13/#15/#16/#17/#18): dedupe-at-synth-start, eviction un-poisoning, cancel/epoch true-abort, offer gating/consent, phoneme guard, rate next-speak semantics — all preserved; the full suite (~353 tests) stays green with new headless tests for pipelining (AC-1/2), pre-roll discard (AC-3), plan lock (AC-4), cap 5 (AC-5), and the eviction counter (AC-6) on the existing injectable seams.
+
+- **Edge Cases & Non-Regression Scope:**
+  - Pre-roll when the queue holds a line for a DIFFERENT (lang, variant) than the active line: pre-roll may trigger a worker switch — must reuse the #13 per-variant cache (no full reload for an already-cached variant); if the variant needs a first-time load, pre-roll may still load it (bounded by the cache).
+  - Pre-roll synthesis failing (e.g. #16 guard rejection): the failed line falls back to Web Speech via `onSynthesisError` as today; queue continues.
+  - Eviction of the line currently being pre-rolled (burst overflow): its pre-roll is discarded with the line (dedupe slot freed per #13) and the eviction is logged.
+  - Single-line session: pre-roll simply never engages (no behavior change vs #13).
+  - Deployment note: skips reported on a `main`-based build are expected until PR #12 (with #13) merges; QA must re-run the skip repro on a build containing #13 + #19.
+  - Non-regression scope: #11–#18 ACs, issue #10 consent, AC-15 taxonomy, zero-cloud, existing ~353 tests.
+
+- **Open Questions (non-blocking; recommendations stated):**
+  1. Pre-roll depth: recommended **1** (hides the ~1 s synthesis gap behind typical multi-second playback without CPU/memory/staleness costs; revisit only if QA measures lines shorter than synthesis latency in practice).
+  2. QUEUE_CAP 5: recommended; the cap is a dev-tunable constant, not a business rule, but note the trade-off (higher cap = fewer skips, more speech lag behind captions under sustained bursts).
+## Dev Implementation
+- **Root Cause / Design Approach:**
+- **Files Changed:**
+- **Tests Added & Executed:**
+- **GitHub PR:**
+
+## QA Verification
+- **Verdict:** PENDING
+- **AC Verification Notes:**
+- **Regression Suite Status:**
+- **Failure Details (if FAIL):**

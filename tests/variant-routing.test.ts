@@ -1,6 +1,9 @@
-// Issue #15 — routing semantics for the variant voice packs: the base
-// tts-<lang> pack is the prerequisite for the neural path; a variant-only
-// install degrades silently to Web Speech; base (re)install restores it.
+// Issue #30 — single-voice routing semantics (rewritten from the issue #15
+// variant-routing suite): the base tts-<lang> pack is the ONLY neural pack;
+// the neural path enables when it is installed, degrades to Web Speech when
+// it is not, and stale variant ids (tts-<lang>-2, pre-#30 installs) never
+// enable or affect anything. The base #15 NeuralVoiceOffer flow itself is
+// unchanged (covered in neural-tts.test.ts).
 import { describe, expect, it } from 'vitest';
 import {
   NeuralTtsSpeaker,
@@ -49,12 +52,16 @@ function fakeWebSpeaker() {
   };
 }
 
+/** Pre-#30 stale variant pack id (tts-<lang>-2) — inert after issue #30. */
+const staleVariant = (lang: Lang): string => `${tts(lang)}-2`;
+const tts = (lang: Lang): string => `tts-${lang}`;
+
 function makeNeuralSpeaker() {
   const loads: string[] = [];
   const speaker = new NeuralTtsSpeaker({
     createWorker: () => new FakeNeuralWorker(),
-    loadVoice: async (lang, variant) => {
-      loads.push(`${lang}:${variant}`);
+    loadVoice: async (lang) => {
+      loads.push(lang);
       return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
     },
     audio: { play: async () => ({ stop() {} }) } as never,
@@ -62,59 +69,53 @@ function makeNeuralSpeaker() {
   return { speaker, loads };
 }
 
-describe('issue #15: base-pack gate on the neural path (AC-1)', () => {
-  it('a variant-only install leaves canSpeak false (no base pack = no neural path)', async () => {
+describe('base-pack gate on the neural path (single-pack semantics, issue #30)', () => {
+  it('a stale variant-only install (tts-<lang>-2) leaves canSpeak false', async () => {
     const { speaker } = makeNeuralSpeaker();
-    await speaker.refreshInstalled(async () => ['tts-vi-2']);
+    await speaker.refreshInstalled(async () => [staleVariant('vi')]);
     expect(speaker.canSpeak('vi')).toBe(false);
-    expect(speaker.installedVoices('vi')).toBe(1); // the variant itself counts
   });
 
-  it('base + variant installs mark the language capable (existing behavior)', async () => {
+  it('the base install marks the language capable (existing behavior)', async () => {
     const { speaker } = makeNeuralSpeaker();
-    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    await speaker.refreshInstalled(async () => ['tts-vi']);
     expect(speaker.canSpeak('vi')).toBe(true);
-    expect(speaker.installedVoices('vi')).toBe(2);
   });
 
-  it('AC-3: installing the base AFTER the variants yields full distinctness with zero re-download', async () => {
+  it('installing the base later picks the language up on the next re-scan', async () => {
     const { speaker, loads } = makeNeuralSpeaker();
-    // Session starts with only the variant installed (no base).
-    await speaker.refreshInstalled(async () => ['tts-vi-2']);
+    // Session starts with only the stale variant installed (no base).
+    await speaker.refreshInstalled(async () => [staleVariant('vi')]);
     expect(speaker.canSpeak('vi')).toBe(false);
 
     // The base pack installs later; the routing re-scan picks it up.
-    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    await speaker.refreshInstalled(async () => ['tts-vi', staleVariant('vi')]);
     expect(speaker.canSpeak('vi')).toBe(true);
-    // Variant count is intact — both models are planned, nothing re-downloaded
-    // (loads are tracked only when synthesis actually runs).
+    // No eager load: loads are tracked only when synthesis actually runs.
     expect(loads).toEqual([]);
-    speaker.speakFinalized('s1', 'x', 'vi', 2); // speaker 2 -> variant 1
-    await new Promise((r) => setTimeout(r, 0));
-    expect(loads).toEqual(['vi:1']); // variant 1 loads; the base was NEVER touched
   });
 
-  it('AC-4: removing/evicting the base silently degrades; reinstall restores the path', async () => {
+  it('removing/evicting the base silently degrades; reinstall restores the path', async () => {
     const { speaker, loads } = makeNeuralSpeaker();
-    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    await speaker.refreshInstalled(async () => ['tts-vi']);
     expect(speaker.canSpeak('vi')).toBe(true);
 
     // Base removed (clear-models / corrupt eviction): not neural-capable.
-    await speaker.refreshInstalled(async () => ['tts-vi-2']);
+    await speaker.refreshInstalled(async () => []);
     expect(speaker.canSpeak('vi')).toBe(false);
 
     // Base reinstalled: the neural path is live again (no state reset needed).
-    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    await speaker.refreshInstalled(async () => ['tts-vi']);
     expect(speaker.canSpeak('vi')).toBe(true);
     expect(loads).toEqual([]); // no synthesis ran; nothing reloaded eagerly
   });
 });
 
-describe('issue #15: adaptive routing with a variant-only install (AC-2)', () => {
+describe('adaptive routing with a stale-variant-only install', () => {
   it('the line is spoken via Web Speech — no neural attempt, no error banner', async () => {
     const { speaker: web, spoken } = fakeWebSpeaker();
     const { speaker: neural } = makeNeuralSpeaker();
-    await neural.refreshInstalled(async () => ['tts-vi-2']); // variant ONLY
+    await neural.refreshInstalled(async () => [staleVariant('vi')]); // stale variant ONLY
     const facade = createAdaptiveSpeaker({ web, neural });
 
     facade.speakFinalized('s1', 'Xin chao', 'vi');
@@ -123,10 +124,8 @@ describe('issue #15: adaptive routing with a variant-only install (AC-2)', () =>
     expect(neural.canSpeak('vi')).toBe(false); // the routing gate itself
   });
 
-  it('per-speaker pitch/rate fallback still applies on the Web Speech path (issue #11 AC-9)', async () => {
-    // Two distinct speakers, variant-only install: the Web Speech utterances
-    // must carry the per-speaker pitch offsets (single-voice mapping).
-    const spoken: Array<{ text: string }> = [];
+  it('all speakers share the single Web Speech fallback (no pitch offsets, #30)', async () => {
+    const spoken: string[] = [];
     const web = {
       enabled: true,
       setEnabled() {},
@@ -134,53 +133,25 @@ describe('issue #15: adaptive routing with a variant-only install (AC-2)', () =>
       reset() {},
       cancel() {},
       speakFinalized(id: string, _t: string, _l: Lang) {
-        spoken.push({ text: id });
+        spoken.push(id);
       },
     };
     const { speaker: neural } = makeNeuralSpeaker();
-    await neural.refreshInstalled(async () => ['tts-vi-2']);
+    await neural.refreshInstalled(async () => [staleVariant('vi')]);
     const facade = createAdaptiveSpeaker({ web, neural });
-    facade.speakFinalized('s1', 'a', 'vi', 1);
-    facade.speakFinalized('s2', 'b', 'vi', 2);
-    expect(spoken).toHaveLength(2); // both lines spoken (fallback path alive)
+    facade.speakFinalized('s1', 'a', 'vi');
+    facade.speakFinalized('s2', 'b', 'vi');
+    expect(spoken).toEqual(['s1', 's2']); // both lines spoken (fallback path alive)
   });
 
-  it('AC-1: the base pack present makes neural routing live again (regression of the gate)', async () => {
+  it('the base pack present makes neural routing live again (regression of the gate)', async () => {
     const { speaker: web, spoken } = fakeWebSpeaker();
-    const { speaker: neural } = makeNeuralSpeaker();
-    await neural.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
-    const facade = createAdaptiveSpeaker({ web, neural });
-    facade.speakFinalized('s1', 'x', 'vi', 2);
-    await new Promise((r) => setTimeout(r, 0));
-    // The neural path engaged (variant model in play) — web stayed silent.
-    expect(spoken).toEqual([]);
-  });
-});
-
-describe('issue #15: offer gating (AC-5/AC-6/AC-7)', () => {
-  it('the offer fires only for languages where the base pack is installed', () => {
-    // The App gates offerVariantOnce on neuralSpeaker.canSpeak(lang); this
-    // asserts the exact predicate semantics used for the gate.
-    const capable = { canSpeak: (lang: Lang) => lang === 'vi' };
-    const gate = (lang: Lang) => capable.canSpeak(lang);
-    expect(gate('vi')).toBe(true); // base installed -> offer allowed
-    expect(gate('de')).toBe(false); // base missing -> never offered
-  });
-
-  it('AC-7: a declined offer is not repeated (policy consumes the one-time slot)', async () => {
-    // Decline = the VariantVoiceOffer banner simply never shows again; the
-    // one-time policy is the same issue-#14 mechanism (covered there); this
-    // asserts the gate does not re-arm it on later speaks.
-    const { speaker: web } = fakeWebSpeaker();
     const { speaker: neural } = makeNeuralSpeaker();
     await neural.refreshInstalled(async () => ['tts-vi']);
     const facade = createAdaptiveSpeaker({ web, neural });
-    // Two speaks in a row: the offer decision runs once per language.
-    facade.speakFinalized('s1', 'a', 'vi', 2);
+    facade.speakFinalized('s1', 'x', 'vi');
     await new Promise((r) => setTimeout(r, 0));
-    facade.speakFinalized('s2', 'b', 'vi', 2);
-    await new Promise((r) => setTimeout(r, 0));
-    // No crash + no duplicate-dispatch side effects: the dedupe held.
-    expect(neural.canSpeak('vi')).toBe(true);
+    // The neural path engaged — web stayed silent.
+    expect(spoken).toEqual([]);
   });
 });

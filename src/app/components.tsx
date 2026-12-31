@@ -99,32 +99,6 @@ export function DownloadConsent({
   );
 }
 
-/**
- * Variant voice-pack offer (issue #14, AC-5): shown ONCE per language after
- * a second distinct speaker label was voiced. Download installs the extra
- * per-speaker voice (tts-<lang>-2); "Not now" declines — the pitch/
- * length-scale fallback (issue #11, AC-9) keeps working either way.
- */
-export function VariantVoiceOffer({
-  onDownload,
-  onDecline,
-}: {
-  onDownload: () => void;
-  onDecline: () => void;
-}) {
-  return (
-    <div class="banner info" role="status" aria-live="polite">
-      <span>🎙️ Download an extra voice for clearer speaker distinction?</span>{' '}
-      <button class="link" onClick={onDownload}>
-        Download
-      </button>{' '}
-      <button class="link" onClick={onDecline}>
-        Not now
-      </button>
-    </div>
-  );
-}
-
 export function LanguageSelector({
   pair,
   enabled,
@@ -196,7 +170,8 @@ export function SpeechToggle({
 /**
  * "Identify speakers" toggle (issue #11, decision D1): persisted under the
  * dedicated diarization.v1 key, default ON. When OFF, captions render with
- * no speaker label and TTS speaks with a single voice (AC-4).
+ * no speaker label. Issue #30: the label is caption-only — TTS speaks the
+ * ONE voice for the language either way.
  */
 export function DiarizationToggle({
   on,
@@ -210,7 +185,7 @@ export function DiarizationToggle({
       class={on ? 'diarization-toggle on' : 'diarization-toggle'}
       aria-pressed={on}
       aria-label={on ? 'Identify speakers: on' : 'Identify speakers: off'}
-      title="Label each speaker (Speaker 1, 2, …) and give each a distinct voice — all on-device"
+      title="Label each speaker (Speaker 1, 2, …) in the captions — all on-device"
       onClick={() => onToggle(!on)}
     >
       {on ? '👥' : '👤'} Identify speakers

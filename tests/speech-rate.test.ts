@@ -2,10 +2,9 @@
 // - persistence helpers: round-trip, clamp, garbage fallback, storage-throw
 //   fallback (dedicated `speech-rate.v1` key);
 // - Web Speech: utterance.rate === R on the next speak, live (no restart),
-//   in-flight utterances keep their rate; per-speaker pitch independent;
-// - neural: absolute length_scale = 1/R per synth (per-speaker multipliers
-//   stay RELATIVE to 1/R; no worker/model reload on a rate change; Speaker 1
-//   never inherits a previous speaker's offset);
+//   in-flight utterances keep their rate; no pitch offsets (#30);
+// - neural: absolute length_scale = 1/R per synth (the ONE voice's rate for
+//   every speaker, issue #30; no worker/model reload on a rate change);
 // - slider UI: value label, range/step attributes, disabled when speech OFF;
 // - defaults: without the getter both paths behave exactly as pre-#18.
 /** @vitest-environment happy-dom */
@@ -117,21 +116,20 @@ describe('Web Speech rate = R (issue #18, AC-3/AC-5/AC-6)', () => {
     expect(queued[0].rate).toBe(1.15);
   });
 
-  it('Speaker 1 and no-speaker lines are spoken at exactly R; per-speaker PITCH offsets stay independent of R', () => {
-    const { synth, queued } = fakeSynth([DE_VOICE]); // single voice -> pitch fallback path
+  it('every speaker line is spoken at exactly R — no per-speaker offsets (issue #30)', () => {
+    const { synth, queued } = fakeSynth([DE_VOICE]);
     const rate = 2;
     const speaker = createSpeaker({ synth, storage: memoryStorage(), getRate: () => rate });
     speaker.setEnabled(true);
 
-    speaker.speakFinalized('s1', 'eins', 'de', 1);
+    speaker.speakFinalized('s1', 'eins', 'de');
     speaker.speakFinalized('s0', 'ohnelabel', 'de');
-    speaker.speakFinalized('s2', 'zwei', 'de', 2);
+    speaker.speakFinalized('s2', 'zwei', 'de');
 
-    expect(queued[0].rate).toBe(2); // Speaker 1 = exactly R (AC-5)
-    expect(queued[0].pitch).toBeUndefined(); // baseline pitch untouched
-    expect(queued[1].rate).toBe(2); // no label: same user rate
-    expect(queued[2].rate).toBe(2); // rate is NOT multiplied per speaker...
-    expect(queued[2].pitch).toBe(1.25); // ...only the PITCH offset distinguishes (#11)
+    for (const u of queued) {
+      expect(u.rate).toBe(2); // every speaker: exactly R
+      expect(u.pitch).toBeUndefined(); // NEVER a pitch offset (issue #30)
+    }
   });
 
   it('the rate survives pair switch / session reset (user preference, AC-9)', () => {
@@ -202,8 +200,8 @@ describe('neural length_scale = 1/R per synth (issue #18, AC-4/AC-5/AC-6)', () =
     const audio = fakeAudio();
     const speaker = new NeuralTtsSpeaker({
       createWorker: () => worker,
-      loadVoice: async (lang, variant) => {
-        loads.push(`${lang}:${variant}`);
+      loadVoice: async (lang) => {
+        loads.push(lang);
         return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
       },
       audio: audio.backend,
@@ -221,41 +219,40 @@ describe('neural length_scale = 1/R per synth (issue #18, AC-4/AC-5/AC-6)', () =
     const t = makeSpeaker(() => 1 / rate);
     await t.speaker.refreshInstalled(async () => ['tts-en']);
 
-    t.speaker.speakFinalized('a', 'one', 'en', 1);
+    t.speaker.speakFinalized('a', 'one', 'en');
     await settle();
     expect(t.worker.sent[0].lengthScale).toBeCloseTo(1 / 1.25, 10);
     t.audio.endAll(); // playback ends -> active slot frees
 
     rate = 2; // slider moved: the NEXT line picks it up...
-    t.speaker.speakFinalized('b', 'two', 'en', 1);
+    t.speaker.speakFinalized('b', 'two', 'en');
     await settle();
     expect(t.worker.sent[1].lengthScale).toBeCloseTo(1 / 2, 10);
     // ...without ANY worker/model reload (#13 cache untouched, AC-4).
-    expect(t.loads).toEqual(['en:0']);
+    expect(t.loads).toEqual(['en']);
   });
 
-  it('per-speaker multipliers stay RELATIVE to 1/R; Speaker 1 never inherits an offset', async () => {
+  it('every speaker synthesizes at exactly 1/R — no per-speaker multipliers (issue #30)', async () => {
     let rate = 1.15;
     const t = makeSpeaker(() => 1 / rate);
-    await t.speaker.refreshInstalled(async () => ['tts-en']); // single model -> offsets
+    await t.speaker.refreshInstalled(async () => ['tts-en']);
 
-    t.speaker.speakFinalized('s1', 'one', 'en', 1);
+    t.speaker.speakFinalized('s1', 'one', 'en');
     await settle();
     t.audio.endAll();
-    t.speaker.speakFinalized('s2', 'two', 'en', 2); // 1.3x multiplier (#11)
+    t.speaker.speakFinalized('s2', 'two', 'en'); // another speaker: SAME rate
     await settle();
-    expect(t.worker.sent[1].lengthScale).toBeCloseTo((1 / 1.15) * 1.3, 10);
+    expect(t.worker.sent[1].lengthScale).toBeCloseTo(1 / 1.15, 10);
     t.audio.endAll();
 
-    rate = 1.6; // next-speak-only: the multiplier applies to the NEW base
-    t.speaker.speakFinalized('s3', 'three', 'en', 2);
+    rate = 1.6; // next-speak-only: the new rate applies to the next line
+    t.speaker.speakFinalized('s3', 'three', 'en');
     await settle();
-    expect(t.worker.sent[2].lengthScale).toBeCloseTo((1 / 1.6) * 1.3, 10);
+    expect(t.worker.sent[2].lengthScale).toBeCloseTo(1 / 1.6, 10);
     t.audio.endAll();
 
-    t.speaker.speakFinalized('s4', 'four', 'en', 1);
+    t.speaker.speakFinalized('s4', 'four', 'en');
     await settle();
-    // Regression of #11/QA-Defect-2 at a non-default R: Speaker 1 is EXACTLY 1/R.
     expect(t.worker.sent[3].lengthScale).toBeCloseTo(1 / 1.6, 10);
   });
 
@@ -286,7 +283,7 @@ describe('neural length_scale = 1/R per synth (issue #18, AC-4/AC-5/AC-6)', () =
     });
     await speaker.refreshInstalled(async () => ['tts-en']);
 
-    speaker.speakFinalized('a', 'in-flight', 'en', 1);
+    speaker.speakFinalized('a', 'in-flight', 'en');
     await settle();
     expect(worker.sent[0].lengthScale).toBeCloseTo(1 / 1.15, 10);
 
@@ -298,7 +295,7 @@ describe('neural length_scale = 1/R per synth (issue #18, AC-4/AC-5/AC-6)', () =
     expect(audio.played).toHaveLength(1);
     audio.endAll();
 
-    speaker.speakFinalized('b', 'next', 'en', 1);
+    speaker.speakFinalized('b', 'next', 'en');
     await settle();
     expect(worker.sent[1].lengthScale).toBeCloseTo(1 / 2, 10); // next synth = new rate
     expect(worker.sent[0].lengthScale).toBeCloseTo(1 / 1.15, 10); // in-flight unchanged

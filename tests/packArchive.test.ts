@@ -1,7 +1,7 @@
 // Pack container format (BTPK) used to map multi-file model sets onto the
 // single-blob ModelStore pipeline (issue #2 real-engine integration).
 import { describe, expect, it } from 'vitest';
-import { packFiles, unpackPack, findFile, requireFile, packSpeakerId } from '../src/models/packArchive';
+import { packFiles, unpackPack, findFile, requireFile } from '../src/models/packArchive';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -49,39 +49,35 @@ describe('pack container (BTPK v1)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Issue #22 (AC-22.7.1): optional per-pack speakerId in the container header
+// Issue #30: the per-pack speakerId header metadata (issue #22) is REMOVED.
+// The parser keeps accepting pre-#30 headers that carry the key (backward
+// compatibility: old installed caches must still unpack byte-identically).
 // ---------------------------------------------------------------------------
-describe('pack header speakerId metadata (issue #22, AC-22.7.1)', () => {
-  it('round-trips a speakerId through packFiles -> packSpeakerId', () => {
-    const data = packFiles([{ name: 'voice.onnx', bytes: enc('m') }], { speakerId: 2 });
-    expect(packSpeakerId(data)).toBe(2);
-    // unpackPack is unaffected: the same files come back.
-    expect(unpackPack(data).map((f) => f.name)).toEqual(['voice.onnx']);
-  });
-
-  it('packs WITHOUT metadata keep byte-identical headers and resolve to undefined', () => {
-    const data = packFiles([{ name: 'voice.onnx', bytes: enc('m') }]);
-    expect(packSpeakerId(data)).toBeUndefined();
-    // No speakerId key may leak into the header JSON (byte-stable checksums).
+describe('pack header backward compatibility (issue #30)', () => {
+  function rebuildWithSpeakerId(data: Uint8Array, speakerId: number): Uint8Array {
     const headerLen = data[5] | (data[6] << 8) | (data[7] << 16) | (data[8] << 24);
     const header = JSON.parse(new TextDecoder().decode(data.slice(9, 9 + headerLen)));
-    expect(header).not.toHaveProperty('speakerId');
-    expect(Object.keys(header)).toEqual(['files']);
+    const patched = new TextEncoder().encode(JSON.stringify({ ...header, speakerId }));
+    const out = new Uint8Array(9 + patched.length + data.length - 9 - headerLen);
+    out.set(data.subarray(0, 9));
+    new DataView(out.buffer).setUint32(5, patched.length, true);
+    out.set(patched, 9);
+    out.set(data.subarray(9 + headerLen), 9 + patched.length);
+    return out;
+  }
+
+  it('a pre-#30 header carrying speakerId still unpacks (field ignored, never rejected)', () => {
+    const data = rebuildWithSpeakerId(packFiles([{ name: 'voice.onnx', bytes: enc('m') }]), 2);
+    // unpackPack only reads `files` — the legacy key is ignored.
+    const files = unpackPack(data);
+    expect(files.map((f) => f.name)).toEqual(['voice.onnx']);
+    expect(new TextDecoder().decode(files[0].bytes)).toBe('m');
   });
 
-  it('rejects malformed speakerId values (never a garbage pin)', () => {
-    const base = packFiles([{ name: 'a', bytes: enc('x') }], { speakerId: 0 });
-    const headerLen = base[5] | (base[6] << 8) | (base[7] << 16) | (base[8] << 24);
-    const header = JSON.parse(new TextDecoder().decode(base.slice(9, 9 + headerLen)));
-    for (const bad of ['2', 1.5, -3, null]) {
-      const patched = new TextEncoder().encode(JSON.stringify({ ...header, speakerId: bad }));
-      const out = new Uint8Array(9 + patched.length + 1);
-      out.set(base.subarray(0, 4));
-      out[4] = 1;
-      new DataView(out.buffer).setUint32(5, patched.length, true);
-      out.set(patched, 9);
-      out[9 + patched.length] = 120; // payload byte
-      expect(packSpeakerId(out)).toBeUndefined();
-    }
+  it('packs built by the current writer carry NO speakerId key (byte-stable headers)', () => {
+    const data = packFiles([{ name: 'voice.onnx', bytes: enc('m') }]);
+    const headerLen = data[5] | (data[6] << 8) | (data[7] << 16) | (data[8] << 24);
+    const header = JSON.parse(new TextDecoder().decode(data.slice(9, 9 + headerLen)));
+    expect(Object.keys(header)).toEqual(['files']);
   });
 });

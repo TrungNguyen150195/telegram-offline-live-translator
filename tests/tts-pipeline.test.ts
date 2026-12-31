@@ -82,8 +82,8 @@ function makeHarness(opts: { lengthScale?: () => number } = {}): Harness {
   const loads: string[] = [];
   const speaker = new NeuralTtsSpeaker({
     createWorker: () => worker,
-    loadVoice: async (lang, variant) => {
-      loads.push(`${lang}:${variant}`);
+    loadVoice: async (lang) => {
+      loads.push(lang);
       return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
     },
     audio: {
@@ -351,14 +351,14 @@ describe('issue #19: pre-roll failure composes with the #16 guard path (AC-7)', 
 });
 
 describe('issue #19: non-regression (#13 dedupe + worker cache under pipelining)', () => {
-  it('dedupe still holds across pre-rolls; the per-variant cache is reused (no reload churn)', async () => {
+  it('dedupe still holds across pre-rolls; the per-language cache is reused (no reload churn)', async () => {
     const t = makeHarness();
-    await t.speaker.refreshInstalled(async () => ['tts-en', 'tts-en-2']);
-    t.speaker.speakFinalized('s1', 'line-1', 'en', 1); // variant 0
-    t.speaker.speakFinalized('s2', 'line-2', 'en', 2); // variant 1 (pre-rolled)
-    t.speaker.speakFinalized('s1', 'line-1-dup', 'en', 1); // duplicate id: never spoken twice
+    await t.speaker.refreshInstalled(async () => ['tts-en']);
+    t.speaker.speakFinalized('s1', 'line-1', 'en');
+    t.speaker.speakFinalized('s2', 'line-2', 'en'); // pre-rolled
+    t.speaker.speakFinalized('s1', 'line-1-dup', 'en'); // duplicate id: never spoken twice
     await drain(t, 2);
     expect(t.played).toEqual(['wav:line-1', 'wav:line-2']);
-    expect(t.loads).toEqual(['en:0', 'en:1']); // each variant loaded exactly once (#13 cache)
+    expect(t.loads).toEqual(['en']); // the language loaded exactly once (#13 cache)
   });
 });

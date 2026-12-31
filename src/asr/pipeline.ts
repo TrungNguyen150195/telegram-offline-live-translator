@@ -30,15 +30,14 @@ export interface PipelineDeps {
   /**
    * A finalized segment's translation landed (AC-TTS-2 hook: spoken exactly
    * once by the TTS speaker). Never called for partials, and never for
-   * stale (post-switch) segments. `speakerId` (issue #11) is the diarized
-   * 1-based speaker label of the segment — undefined when diarization is
-   * disabled or no speaker could be assigned (single-voice speak, AC-4).
+   * stale (post-switch) segments. Issue #30: the diarized speaker label is
+   * NOT forwarded here — it stays on the caption surfaces only; TTS speaks
+   * the ONE voice for the language for every speaker.
    */
   onTranslated?: (
     segmentId: string,
     translatedText: string,
     pair: LangPair,
-    speakerId?: number,
     /** Finalized source text — used by the app to persist the transcript. */
     sourceText?: string,
   ) => void;
@@ -433,7 +432,8 @@ export class AsrPipeline {
           this.deps.latency.markTranslationRendered(segmentId);
           // Issue #24: source text travels along so the app can persist the
           // full transcript history (persistence is never window-capped).
-          this.deps.onTranslated?.(segmentId, result.text, pair, speakerId ?? undefined, text);
+          // Issue #30: the speaker label is NOT forwarded to TTS.
+          this.deps.onTranslated?.(segmentId, result.text, pair, text);
         })(),
         timeoutMs,
         `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,

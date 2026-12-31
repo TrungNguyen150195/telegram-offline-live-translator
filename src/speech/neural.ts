@@ -28,41 +28,10 @@
 import type { Lang } from '../shared/types';
 import { SPEAK_RATE } from './tts';
 import { neuralTtsPackId } from '../models/packIds';
-import { packSpeakerId, requireFile, unpackPack } from '../models/packArchive';
+import { requireFile, unpackPack } from '../models/packArchive';
 import type { ModelStore } from '../models/store';
 import type { Speaker } from './tts';
 import { assetUrl } from '../shared/assetUrl';
-
-/**
- * Bounded per-speaker length_scale MULTIPLIERS (issue #11, AC-9): applied to
- * the base length_scale (1/SPEAK_RATE) only when the language has fewer than
- * 2 installed voice models (or when speakers wrap past the model count).
- * Speaker 1 stays at 1.0 = baseline (AC-14); Piper's length_scale is the
- * INVERSE of the rate, so >1 = slower/deeper and <1 = faster — the range
- * 0.8..1.5 stays clearly intelligible.
- */
-export const PER_SPEAKER_LENGTH_SCALE = [1.0, 1.3, 0.8, 1.5];
-
-/** Deterministic length_scale multiplier for a 1-based speaker label. */
-export function speakerLengthScaleFactor(speakerId: number): number {
-  return PER_SPEAKER_LENGTH_SCALE[(Math.max(1, Math.round(speakerId)) - 1) % PER_SPEAKER_LENGTH_SCALE.length];
-}
-
-/**
- * Per-pack speaker pin resolution (issue #22, AC-22.7.2 + edge case 1):
- * a configured speaker index is clamped/wrapped into the loaded config's
- * speaker range (never crashes, never silently sounds like another speaker
- * unless it genuinely wraps); a pack WITHOUT a speaker config resolves to
- * undefined = the engine default, byte-for-byte the pre-#22 behavior.
- */
-export function resolvePackSpeakerId(
-  speakerId: number | undefined,
-  numSpeakers: number | undefined,
-): number | undefined {
-  if (speakerId === undefined) return undefined;
-  if (!numSpeakers || numSpeakers <= 0) return speakerId;
-  return ((speakerId % numSpeakers) + numSpeakers) % numSpeakers;
-}
 
 /**
  * Resolve the ABSOLUTE base length_scale for one synthesis (issue #18):
@@ -103,22 +72,16 @@ export type NeuralWorkerInMsg =
       piperBase: string;
       /** Absolute same-origin URL of the onnxruntime wasm dir. */
       onnxBase: string;
-      /**
-       * Per-pack speaker pin (issue #22, AC-22.7.1/7.2): the speaker index a
-       * multi-speaker pack is configured with, selected from its
-       * speaker_id_map. Absent for single-speaker packs — the worker then
-       * behaves exactly as before (engine-default speaker).
-       */
-      speakerId?: number;
     }
   | {
       type: 'synth';
       id: number;
       text: string;
       /**
-       * Per-speak length_scale override (issue #11, AC-9): the per-speaker
-       * rate/pitch variant applied for THIS synthesis when the language has
-       * only one installed voice model. Absent = the config's base value.
+       * Per-synth ABSOLUTE length_scale (issue #18): the live user rate R
+       * applied for THIS synthesis. Always sent from the main thread — the
+       * worker's override replaces the config value, so the base value must
+       * be re-asserted on every synth (no offset ever sticks).
        */
       lengthScale?: number;
     };
@@ -201,11 +164,11 @@ function logEviction(evicted: SpeakRequest, queueSize: number): void {
 }
 
 /**
- * Worker-cache eviction observability (issue #26, AC-3): every per-variant
+ * Worker-cache eviction observability (issue #26, AC-3): every per-language
  * WORKER eviction (LRU overflow beyond MAX_LOADED_WORKERS or a pair-switch
  * eviction) increments this exported counter (readable in tests / via a
- * debug hook) AND emits a debug log carrying the evicted (lang, variant)
- * plus the RUNNING TOTALS — loadedWorkerCount and the estimated model
+ * debug hook) AND emits a debug log carrying the evicted language plus the
+ * RUNNING TOTALS — loadedWorkerCount and the estimated model
  * bytes still resident — so the next renderer OOM leaves a console trail
  * (user has "Preserve log" on; same no-user-banner decision as #19).
  * Bulk teardown via cancel()/reset() is session teardown, not memory
@@ -222,7 +185,7 @@ function logWorkerEviction(key: string, loadedWorkers: number, modelBytes: numbe
 }
 
 /**
- * How many loaded per-variant workers may live at once (LRU-bounded).
+ * How many loaded per-language workers may live at once (LRU-bounded).
  * Issue #26 (AC-1): reduced 3 -> 2. Each high-tier Piper pack holds ~121 MB
  * of model bytes, so the worst case is now 2 packs ≈ 242 MB of model bytes;
  * with the 2-4x WASM arena overhead that stays under the ~1 GB renderer
@@ -231,24 +194,20 @@ function logWorkerEviction(key: string, loadedWorkers: number, modelBytes: numbe
  */
 const MAX_LOADED_WORKERS = 2;
 
-/** Stable cache key for a (language, voice variant) engine (issue #13). */
-function workerCacheKey(lang: Lang, variant: number): string {
-  return `${lang}:${variant}`;
+/** Stable cache key for a language's engine (issue #13; single voice, #30). */
+function workerCacheKey(lang: Lang): string {
+  return lang;
 }
 
 export interface NeuralTtsDeps {
   /** Worker factory (Vite module worker in the app, fake worker in tests). */
   createWorker: NeuralWorkerFactory;
   /**
-   * Loads + unpacks a tts-<lang> pack (SHA-verified by ModelStore.load).
-   * `variant` (issue #11): 0 = the base `tts-<lang>` pack, n > 0 = the n-th
-   * additional voice model for the language (`tts-<lang>-<n+1>`) used to
-   * give distinct speakers distinct neural voices (AC-8).
-   * Issue #22 (AC-22.7.1): multi-speaker packs additionally carry a
-   * `speakerId` — the speaker of the pack's speaker_id_map this pack is
-   * pinned to (undefined = single-speaker pack, pre-#22 behavior).
+   * Loads + unpacks the tts-<lang> pack (SHA-verified by ModelStore.load).
+   * Issue #30: exactly ONE voice per language — no variant dimension, no
+   * per-pack speaker pin.
    */
-  loadVoice: (lang: Lang, variant: number) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer; speakerId?: number }>;
+  loadVoice: (lang: Lang) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer }>;
   audio: NeuralAudioBackend;
   /**
    * Called when synthesis fails (corrupt pack, worker error). Carries the
@@ -261,8 +220,8 @@ export interface NeuralTtsDeps {
    * feel, AC-NTTS-6). Issue #18: a FUNCTION is the live base rate getter —
    * re-resolved on EVERY synthesis (next-speak-only policy, AC-4/AC-6), so
    * a slider change applies to the next queued line without any worker or
-   * model reload. The value is the absolute BASE length_scale (1/R); the
-   * per-speaker factors stay relative multipliers of it (AC-5).
+   * model reload. The value is the absolute BASE length_scale (1/R) — the
+   * ONE voice's rate for every speaker (issue #30).
    */
   lengthScale?: number | (() => number);
   /**
@@ -278,8 +237,6 @@ interface SpeakRequest {
   segmentId: string;
   text: string;
   lang: Lang;
-  /** Diarized 1-based speaker label (issue #11); undefined = single voice. */
-  speakerId?: number;
 }
 
 interface LoadWaiter {
@@ -296,20 +253,13 @@ interface SynthWaiter {
 
 export class NeuralTtsSpeaker {
   private readonly deps: NeuralTtsDeps;
-  /** Sync view of installed tts-<lang> packs (AC-NTTS-2 routing check). */
   /**
-   * Languages whose BASE tts-<lang> pack (variant 0) is installed — the
-   * neural-capable set (issue #15, AC-1): a variant-only install must NOT
-   * enable the neural path (the base is the prerequisite; without it the
-   * variant packs alone cannot synthesize).
+   * Languages whose base tts-<lang> pack is installed — the neural-capable
+   * set (AC-NTTS-2). Issue #30: exactly one pack per language; stale
+   * variant ids (`tts-<lang>-2`, pre-#30 installs) are IGNORED here — they
+   * become inert (documented; user removes them via the storage UI).
    */
   private readonly installed = new Set<Lang>();
-  /**
-   * Installed voice-model COUNT per language (issue #11, AC-8): 1 = the base
-   * tts-<lang> pack only; >1 = additional models (tts-<lang>-2, …) available
-   * for distinct per-speaker neural voices.
-   */
-  private readonly variantCounts = new Map<Lang, number>();
   private readonly spoken = new Set<string>();
   /**
    * Issue #24 (AC-3): the dedupe set is bounded. One entry per spoken segment
@@ -332,9 +282,10 @@ export class NeuralTtsSpeaker {
     }
   }
   /**
-   * Loaded per-(lang, variant) engines (issue #13, AC-5/AC-6): bounded by
+   * Loaded per-language engines (issue #13, AC-5/AC-6): bounded by
    * MAX_LOADED_WORKERS with LRU eviction; a return to an already loaded
-   * variant reuses the cached worker instead of rebuilding the Piper engine.
+   * language reuses the cached worker instead of rebuilding the Piper
+   * engine. Issue #30: keyed by language only (no variant dimension).
    */
   private readonly workers = new Map<string, NeuralWorkerLike>();
   /**
@@ -364,16 +315,16 @@ export class NeuralTtsSpeaker {
   /**
    * Pre-rolled NEXT line (issue #19, pre-roll depth 1): while the active
    * line plays, the queue head is already synthesizing, so the inter-line
-   * gap collapses to decode+start. Its plan (variant + absolute lengthScale)
-   * locks at its synthesis start (AC-4); its wav is stashed and playback
-   * starts the moment the active line ends (or immediately if it ended
-   * first). A pre-roll is discarded with its line on cancel (epoch, AC-3)
-   * or eviction (dedupe mark freed, #13 un-poisoning).
+   * gap collapses to decode+start. Its plan (absolute lengthScale) locks at
+   * its synthesis start (AC-4); its wav is stashed and playback starts the
+   * moment the active line ends (or immediately if it ended first). A
+   * pre-roll is discarded with its line on cancel (epoch, AC-3) or eviction
+   * (dedupe mark freed, #13 un-poisoning).
    */
   private preroll: {
     req: SpeakRequest;
     epoch: number;
-    plan: { variant: number; lengthScale: number };
+    plan: { lengthScale: number };
     wav: ArrayBuffer | null;
   } | null = null;
   private sink: NeuralAudioSink | null = null;
@@ -388,27 +339,12 @@ export class NeuralTtsSpeaker {
   async refreshInstalled(listInstalledPacks: () => Promise<string[]>): Promise<void> {
     const ids = await listInstalledPacks();
     this.installed.clear();
-    this.variantCounts.clear();
-    const variantsByLang = new Map<Lang, Set<number>>();
+    // Issue #30: the id must be EXACTLY `tts-<lang>` — stale variant packs
+    // (tts-<lang>-2, pre-#30 installs) do not match and become inert (no
+    // migration, no auto-delete; the storage panel still lists them).
     for (const id of ids) {
-      const m = /^tts-([a-z]{2})(?:-(\d+))?$/.exec(id);
-      if (m) {
-        const lang = m[1] as Lang;
-        // Suffix n = the (n+1)-th voice: tts-vi = variant 0, tts-vi-2 = 1, …
-        const variant = m[2] ? parseInt(m[2], 10) - 1 : 0;
-        const seen = variantsByLang.get(lang) ?? new Set<number>();
-        seen.add(variant);
-        variantsByLang.set(lang, seen);
-      }
-    }
-    for (const [lang, variants] of variantsByLang) {
-      // Issue #15 (AC-1): only the BASE pack (variant 0) makes the language
-      // neural-capable; a variant-only install leaves canSpeak false.
-      if (variants.has(0)) this.installed.add(lang);
-      // The installed variants still count for voice planning (AC-3):
-      // installing the base later immediately yields full per-speaker
-      // distinctness with no re-download of the variants.
-      this.variantCounts.set(lang, variants.size);
+      const m = /^tts-([a-z]{2})$/.exec(id);
+      if (m) this.installed.add(m[1] as Lang);
     }
   }
 
@@ -417,24 +353,20 @@ export class NeuralTtsSpeaker {
     return this.installed.has(lang);
   }
 
-  /** Number of installed voice models for the language (AC-8). */
-  installedVoices(lang: Lang): number {
-    return this.variantCounts.get(lang) ?? 0;
-  }
-
   hasVoiceFor(lang: Lang): boolean {
     return this.canSpeak(lang);
   }
 
   /**
-   * Speak one finalized translated segment (deduped by segment id — the
-   * speaker label does not affect dedupe, AC-12). Latest-wins queue: a newer
-   * final replaces the pending slot (AC issue #9).
+   * Speak one finalized translated segment (deduped by segment id).
+   * Latest-wins queue: a newer final replaces the pending slot (AC issue
+   * #9). Issue #30: the diarized speaker label no longer reaches TTS —
+   * the one voice for the language speaks every segment.
    */
-  speakFinalized(segmentId: string, text: string, lang: Lang, speakerId?: number): void {
+  speakFinalized(segmentId: string, text: string, lang: Lang): void {
     if (!text.trim() || this.spoken.has(segmentId) || this.queuedIds.has(segmentId)) return;
     this.queuedIds.add(segmentId);
-    this.queue.push({ segmentId, text, lang, speakerId });
+    this.queue.push({ segmentId, text, lang });
     // Bounded queue (issues #13/#19, AC-5): at most QUEUE_CAP lines are
     // held system-wide (1 ACTIVE + QUEUE_CAP - 1 pending); pending counts
     // queued lines AND the pre-rolled queue head. The OLDEST pending line
@@ -468,7 +400,7 @@ export class NeuralTtsSpeaker {
   /**
    * Instantly stop playback + abort in-flight synthesis (AC-NTTS-4): the
    * whole queue is emptied (queued lines are NOT spoken after cancel) and
-   * ALL cached per-variant workers are terminated — the next speak rebuilds
+   * ALL cached per-language workers are terminated — the next speak rebuilds
    * lazily from the ModelStore cache (AC-10).
    */
   cancel(): void {
@@ -537,7 +469,7 @@ export class NeuralTtsSpeaker {
    */
   evictExceptLang(target: Lang): void {
     for (const [key, worker] of this.workers) {
-      if (key.startsWith(`${target}:`)) continue;
+      if (key === target) continue;
       this.workers.delete(key);
       this.workerModelBytes.delete(key);
       worker.terminate();
@@ -566,35 +498,6 @@ export class NeuralTtsSpeaker {
     this.loadWaiter = null;
     this.synthWaiters.clear();
     this.evictExceptLang(keepLang);
-  }
-
-  /**
-   * Per-speaker neural voice plan (issue #11, AC-8/AC-9/AC-14): pick the
-   * voice-model variant and the per-synth length_scale for this request.
-   * The lengthScale is ALWAYS an absolute value (QA loop 1, Defect 2: the
-   * worker's per-synth override replaces the config value, so omitting it
-   * for Speaker 1 would let a previous speaker's offset stick). Speaker 1
-   * (or no label) = baseline: variant 0 and exactly the base length_scale
-   * (1/SPEAK_RATE) — the issue-#8 rate feel is unchanged.
-   */
-  private voicePlan(req: SpeakRequest): { variant: number; lengthScale: number } {
-    // Issue #18: the base is re-resolved on EVERY synthesis, so the next
-    // queued line picks up the current user rate R (absolute 1/R); the
-    // per-speaker multipliers below stay relative to it (AC-4/AC-5).
-    const base = resolveBaseLengthScale(this.deps.lengthScale);
-    const sid = req.speakerId;
-    if (sid === undefined || sid <= 1) return { variant: 0, lengthScale: base };
-    const voices = this.variantCounts.get(req.lang) ?? 0;
-    if (voices < 2) {
-      // Single model: distinguish speakers by bounded length_scale offsets.
-      return { variant: 0, lengthScale: base * speakerLengthScaleFactor(sid) };
-    }
-    const variant = (sid - 1) % voices; // distinct model per speaker, wrapping
-    return {
-      variant,
-      // Wrapped speakers share a model: add a bounded rate offset on top.
-      lengthScale: sid - 1 >= voices ? base * speakerLengthScaleFactor(sid) : base,
-    };
   }
 
   /**
@@ -632,17 +535,18 @@ export class NeuralTtsSpeaker {
     // enqueue time, so queue bookkeeping can never poison a line that was
     // not actually spoken. Bounded (issue #24, AC-3).
     this.markSpoken(req.segmentId);
-    // Plan lock (issue #19, AC-4): variant + absolute lengthScale (rate per
-    // #18) are resolved at this line's synthesis start and carried with it —
-    // a slider change or speaker re-plan afterwards never mutates this audio.
-    void this.synthesizeAndPlay(req, epoch, this.voicePlan(req));
+    // Plan lock (issue #19, AC-4): the absolute lengthScale (rate per #18)
+    // is resolved at this line's synthesis start and carried with it — a
+    // slider change afterwards never mutates this audio. Issue #30: the
+    // plan is the same for every speaker (one voice, one rate).
+    void this.synthesizeAndPlay(req, epoch, this.planFor(req));
   }
 
   /** Synthesize the active line, then play it (errors -> fallback as today). */
   private async synthesizeAndPlay(
     req: SpeakRequest,
     myEpoch: number,
-    plan: { variant: number; lengthScale: number },
+    plan: { lengthScale: number },
   ): Promise<void> {
     try {
       const wav = await this.synthesize(req, myEpoch, plan);
@@ -674,7 +578,7 @@ export class NeuralTtsSpeaker {
     // (issue #24, AC-3).
     this.markSpoken(next.segmentId);
     // Plan lock at pre-roll synth start (issue #19, AC-4).
-    const plan = this.voicePlan(next);
+    const plan = this.planFor(next);
     this.preroll = { req: next, epoch, plan, wav: null };
     void this.drivePreroll(next, epoch, plan);
   }
@@ -683,7 +587,7 @@ export class NeuralTtsSpeaker {
   private async drivePreroll(
     req: SpeakRequest,
     myEpoch: number,
-    plan: { variant: number; lengthScale: number },
+    plan: { lengthScale: number },
   ): Promise<void> {
     try {
       const wav = await this.synthesize(req, myEpoch, plan);
@@ -728,6 +632,16 @@ export class NeuralTtsSpeaker {
   }
 
   /**
+   * The synthesis plan for one line (issue #19 plan lock): the ABSOLUTE
+   * length_scale (1/R from the live #18 getter). Issue #30: identical for
+   * EVERY speaker — one voice, one rate, no per-speaker offsets.
+   */
+  private planFor(req: SpeakRequest): { lengthScale: number } {
+    void req;
+    return { lengthScale: resolveBaseLengthScale(this.deps.lengthScale) };
+  }
+
+  /**
    * Synthesize one line on its LOCKED plan (issue #19, AC-4): worker select
    * + synth post + wav wait. Throws on worker/load errors (caller -> the
    * onSynthesisError fallback); after cancel the epoch checks make this a
@@ -736,9 +650,9 @@ export class NeuralTtsSpeaker {
   private async synthesize(
     req: SpeakRequest,
     myEpoch: number,
-    plan: { variant: number; lengthScale: number },
+    plan: { lengthScale: number },
   ): Promise<ArrayBuffer> {
-    await this.ensureWorker(req.lang, plan.variant, myEpoch);
+    await this.ensureWorker(req.lang, myEpoch);
     if (myEpoch !== this.epoch) throw new Error('synthesis superseded');
     const synthId = ++this.seq;
     const worker = this.worker;
@@ -747,8 +661,8 @@ export class NeuralTtsSpeaker {
       this.synthWaiters.set(synthId, { epoch: myEpoch, resolve, reject });
     });
     // Always send the ABSOLUTE per-synth length_scale (Defect 2): the
-    // worker's override replaces the config value, so Speaker 1 must
-    // re-assert the baseline or inherit the previous speaker's offset.
+    // worker's override replaces the config value, so the base value must
+    // be re-asserted on every synth (no offset ever sticks).
     worker.postMessage({ type: 'synth', id: synthId, text: req.text, lengthScale: plan.lengthScale });
     return out;
   }
@@ -781,24 +695,24 @@ export class NeuralTtsSpeaker {
   }
 
   /**
-   * Reuse or build the worker for this (language, voice variant) — issue #13
-   * (AC-5/AC-6): a variant already loaded this session is REUSED with zero
-   * ModelStore re-read and zero engine rebuild, so alternating speakers no
-   * longer reload the Piper engine per line. The loaded workers live in a
-   * bounded LRU-style cache (MAX_LOADED_WORKERS; the least recently used is
-   * terminated when the bound is exceeded, never leaked).
+   * Reuse or build the worker for this language — issue #13 (AC-5/AC-6):
+   * a language already loaded this session is REUSED with zero ModelStore
+   * re-read and zero engine rebuild. The loaded workers live in a bounded
+   * LRU-style cache (MAX_LOADED_WORKERS; the least recently used is
+   * terminated when the bound is exceeded, never leaked). Issue #30: the
+   * cache key is the language only (one voice per language).
    */
-  private async ensureWorker(lang: Lang, variant: number, myEpoch: number): Promise<void> {
-    const key = workerCacheKey(lang, variant);
+  private async ensureWorker(lang: Lang, myEpoch: number): Promise<void> {
+    const key = workerCacheKey(lang);
     const cached = this.workers.get(key);
     if (cached) {
       this.worker = cached; // reuse: no dispose, no reload (AC-5)
-      // Refresh recency so LRU eviction never drops a hot variant.
+      // Refresh recency so LRU eviction never drops a hot language.
       this.workers.delete(key);
       this.workers.set(key, cached);
       return;
     }
-    const { config, model, speakerId } = await this.deps.loadVoice(lang, variant);
+    const { config, model } = await this.deps.loadVoice(lang);
     if (myEpoch !== this.epoch) return; // cancelled while loading
     // Capture BEFORE the transfer: a detached buffer reports byteLength 0
     // (issue #26, AC-3 — the resident-bytes estimate).
@@ -817,13 +731,9 @@ export class NeuralTtsSpeaker {
         id: loadId,
         config,
         model,
-        // Issue #22 (AC-22.7.2): the pack's configured speaker index flows to
-        // the worker (used for EVERY synth on this pack); undefined for
-        // single-speaker packs = exactly the pre-#22 behavior.
-        speakerId,
         // Issue #16 (AC-1/AC-7): the worker prefixes its error messages with
         // this so the App banner / QA logs identify WHICH voice failed.
-        packId: `tts-${lang}-${variant}`.replace('-0', ''),
+        packId: `tts-${lang}`,
         piperBase: resolveBase('wasm/piper/'),
         onnxBase: resolveBase('wasm/piper/onnx/'),
       },
@@ -833,11 +743,11 @@ export class NeuralTtsSpeaker {
     // Registered only once fully loaded: a cached entry is always usable.
     this.workers.set(key, worker);
     this.workerModelBytes.set(key, modelBytes);
-    // Bounded cache: evict the LEAST recently used variant beyond the cap
+    // Bounded cache: evict the LEAST recently used language beyond the cap
     // (never the one just loaded — size check runs after insertion). The
     // evicted engine is TERMINATED, not just forgotten (no leaked workers).
     // Issue #26 (AC-1/AC-3): the cap is 2 (see MAX_LOADED_WORKERS) and every
-    // eviction logs the evicted (lang, variant) + running totals.
+    // eviction logs the evicted language + running totals.
     while (this.workers.size > MAX_LOADED_WORKERS) {
       const oldestKey = this.workers.keys().next().value as string | undefined;
       if (oldestKey === undefined) break;
@@ -940,19 +850,20 @@ export function createAdaptiveSpeaker(deps: AdaptiveSpeakerDeps): Speaker {
       deps.web.cancel();
       deps.neural.cancel();
     },
-    speakFinalized(segmentId: string, text: string, lang: Lang, speakerId?: number): void {
+    speakFinalized(segmentId: string, text: string, lang: Lang): void {
       if (!deps.web.enabled) return;
       if (deps.neural.canSpeak(lang)) {
-        // Issue #11: the diarized speaker label flows through to the neural
-        // path (per-speaker model / length_scale) — zero network either way.
-        deps.neural.speakFinalized(segmentId, text, lang, speakerId);
+        // The neural path — zero network either way. Issue #30: the
+        // diarized speaker label stays on the caption surfaces; TTS speaks
+        // the ONE voice for the language.
+        deps.neural.speakFinalized(segmentId, text, lang);
         return;
       }
       if (!offered.has(lang)) {
         offered.add(lang);
         deps.onNeuralMissing?.(lang);
       }
-      deps.web.speakFinalized(segmentId, text, lang, speakerId);
+      deps.web.speakFinalized(segmentId, text, lang);
     },
   };
 }
@@ -988,23 +899,18 @@ export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpea
     audio: options.audio ?? createWebAudioBackend(),
     onSynthesisError: options.onSynthesisError,
     lengthScale: options.lengthScale,
-    loadVoice: async (lang, variant) => {
-      const packId = neuralTtsPackId(lang, variant);
+    loadVoice: async (lang) => {
+      const packId = neuralTtsPackId(lang);
       const container = await options.store.load(packId);
       if (!container) throw new Error(`Neural voice pack '${packId}' is not installed`);
       const files = unpackPack(container);
       const configBytes = requireFile(files, NEURAL_TTS_CONFIG_FILE, packId);
       const modelBytes = requireFile(files, NEURAL_TTS_MODEL_FILE, packId);
       const config = JSON.parse(new TextDecoder().decode(configBytes)) as PiperVoiceConfig;
-      // Issue #22 (AC-22.7.1): multi-speaker packs pin ONE speaker of their
-      // speaker_id_map in the container header (fetch-models.mjs writes it).
-      // Single-speaker packs have no pin -> speakerId undefined.
-      const speakerId = packSpeakerId(container);
       // Piper's length_scale is the INVERSE of the speech rate — set it so
       // the neural voice matches the Web Speech SPEAK_RATE feel (AC-NTTS-6).
-      // Per-speaker variants (issue #11) override it per synth request.
       config.inference = { ...config.inference, length_scale: resolveBaseLengthScale(options.lengthScale) };
-      return { config, model: modelBytes.slice().buffer as ArrayBuffer, speakerId };
+      return { config, model: modelBytes.slice().buffer as ArrayBuffer };
     },
   });
 }

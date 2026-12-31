@@ -29,23 +29,21 @@ export interface PackEntryInput {
   bytes: Uint8Array;
 }
 
-/**
- * Optional per-pack metadata in the container header (issue #22, AC-22.7.1):
- * a multi-speaker voice pack can pin ONE speaker of its `speaker_id_map` so
- * a single VITS model serves multiple audible voices (one pack per speaker,
- * pack ids unchanged). Packs without the field behave exactly as before.
- */
-export interface PackMetaInput {
-  speakerId?: number;
-}
-
 export interface UnpackedFile {
   name: string;
   bytes: Uint8Array;
 }
 
-/** Build a pack container from named files (order preserved). */
-export function packFiles(files: readonly PackEntryInput[], meta?: PackMetaInput): Uint8Array {
+/**
+ * Build a pack container from named files (order preserved).
+ *
+ * Issue #30: the optional speaker-pin header metadata (issue #22) is gone —
+ * every pack is a plain `{ files }` header. The PARSER below still accepts
+ * headers carrying extra keys (e.g. the speaker pin written by pre-#30
+ * packs) so old installed caches keep unpacking byte-identically; the field
+ * is simply ignored.
+ */
+export function packFiles(files: readonly PackEntryInput[]): Uint8Array {
   if (files.length === 0) throw new Error('packFiles: no files given');
   const seen = new Set<string>();
   for (const f of files) {
@@ -53,13 +51,9 @@ export function packFiles(files: readonly PackEntryInput[], meta?: PackMetaInput
     if (seen.has(f.name)) throw new Error(`packFiles: duplicate file name '${f.name}'`);
     seen.add(f.name);
   }
-  // Header key order matters for byte-stable checksums: files first, then
-  // metadata — and the metadata key is OMITTED entirely when unset so packs
-  // built before issue #22 keep byte-identical headers.
-  const header =
-    meta?.speakerId !== undefined
-      ? { files: files.map((f) => ({ name: f.name, size: f.bytes.byteLength })), speakerId: meta.speakerId }
-      : { files: files.map((f) => ({ name: f.name, size: f.bytes.byteLength })) };
+  // Header key order matters for byte-stable checksums: `{ files }` only,
+  // byte-identical to the pre-#22 (and post-#30) header shape.
+  const header = { files: files.map((f) => ({ name: f.name, size: f.bytes.byteLength })) };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
   const total = 9 + headerBytes.byteLength + files.reduce((n, f) => n + f.bytes.byteLength, 0);
   const out = new Uint8Array(total);
@@ -103,10 +97,9 @@ function headerLength(data: Uint8Array): number {
 
 interface ParsedPackHeader {
   entries: { name: string; size: number }[];
-  speakerId?: number;
 }
 
-/** Shared header parse (magic/version/JSON) for unpackPack + packSpeakerId. */
+/** Shared header parse (magic/version/JSON) for unpackPack. */
 function parsePackHeader(data: Uint8Array): ParsedPackHeader {
   if (data.byteLength < 9) throw new Error('Model pack is truncated (container header missing)');
   if (data[0] !== 0x42 || data[1] !== 0x54 || data[2] !== 0x50 || data[3] !== 0x4b) {
@@ -117,7 +110,10 @@ function parsePackHeader(data: Uint8Array): ParsedPackHeader {
   }
   const headerLen = headerLength(data);
   if (9 + headerLen > data.byteLength) throw new Error('Model pack header is truncated');
-  let header: { files?: { name?: unknown; size?: unknown }[]; speakerId?: unknown };
+  // Backward compatibility (issue #30): the header schema stays `{ files }`
+  // and only `files` is read. Pre-#30 packs may carry extra metadata keys
+  // (e.g. the #22 speaker pin) — they are ignored, never rejected.
+  let header: { files?: { name?: unknown; size?: unknown }[] };
   try {
     header = JSON.parse(new TextDecoder().decode(data.subarray(9, 9 + headerLen)));
   } catch {
@@ -127,22 +123,7 @@ function parsePackHeader(data: Uint8Array): ParsedPackHeader {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('Model pack header lists no files');
   }
-  // Issue #22 (AC-22.7.1): optional per-pack speaker pin, validated lazily
-  // against the voice config by the caller (clamped there, edge case 1).
-  const speakerId =
-    typeof header.speakerId === 'number' && Number.isInteger(header.speakerId) && header.speakerId >= 0
-      ? header.speakerId
-      : undefined;
-  return { entries: entries as { name: string; size: number }[], speakerId };
-}
-
-/**
- * Per-pack speaker pin (issue #22, AC-22.7.1): the speaker index a
- * multi-speaker voice pack is configured with, or undefined for packs
- * without the field (single-speaker packs — exactly the pre-#22 behavior).
- */
-export function packSpeakerId(data: Uint8Array): number | undefined {
-  return parsePackHeader(data).speakerId;
+  return { entries: entries as { name: string; size: number }[] };
 }
 
 /** Find one file by exact name; undefined when the pack lacks it. */

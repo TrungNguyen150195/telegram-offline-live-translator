@@ -258,6 +258,8 @@ describe('engine context — LLM routing (AC-LLM-5/6/7 + switch hygiene)', () =>
     });
     const mt = await ctx.getMt('de->vi'); // loadPair fails -> falls back inside
     expect(labels).toEqual(['Bergamot']);
+    // The LLM chain runs first; its scripted-runtime failure surfaces the
+    // LLM banner directly (AC-LLM-7).
     expect(errors[0]).toContain('LLM translation unavailable');
     expect(errors[0]).toContain('GPU device lost');
     // The failing operation was retried on Bergamot and SUCCEEDS — with the

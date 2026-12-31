@@ -15,6 +15,7 @@
  * no CDN is contacted at runtime = fully offline, AC-LLM-10).
  */
 import { assetUrl } from '../../shared/assetUrl';
+import { diagLog } from '../../shared/diag';
 import type { LlmGenerateRequest, LlmRuntime } from './runtime';
 
 export interface LlmRuntimeAssets {
@@ -31,8 +32,11 @@ export function defaultLlmRuntimeAssets(): LlmRuntimeAssets {
   };
 }
 
-/** Context window: system + 2 context sentences + sentence fits easily. */
-const LLM_N_CTX = 2048;
+/** Context window: system + 2 context sentences + sentence fits easily.
+ *  Issue #46 device QA: reduced 2048 -> 512 to shrink the KV cache footprint;
+ *  the prompt (system + 2 context sentences + one sentence, <=128 tokens out)
+ *  fits comfortably in 512. */
+const LLM_N_CTX = 512;
 
 export interface WllamaRuntimeOptions {
   /** -1 = offload everything to WebGPU; 0 = CPU-only (fallback flavor). */
@@ -59,12 +63,14 @@ export async function createWllamaLlmRuntime(
   return {
     kind: gpuLayers === 0 ? 'cpu' : 'webgpu',
 
-    async load(modelBytes: Uint8Array): Promise<void> {
-      // Copy into a plain ArrayBuffer: the pack bytes must stay owned by the
-      // caller-agnostic Blob (wllama transfers/slices internally).
-      const copy = new Uint8Array(modelBytes.byteLength);
-      copy.set(modelBytes);
-      await wllama.loadModel([new Blob([copy.buffer])], {
+    async load(model: Uint8Array | Blob): Promise<void> {
+      // Issue #46 device QA: a file-backed Blob (OPFS) is passed through
+      // UNCHANGED — the WebView pages the GGUF in lazily instead of holding
+      // 462 MB in the JS heap (memory-backed loads were jetsam-killed). The
+      // bytes path wraps the buffer without copying it.
+      const blob = model instanceof Blob ? model : new Blob([model.buffer as ArrayBuffer]);
+      diagLog(`llm: model bytes ready (${(blob.size / 1048576).toFixed(0)} MB), loading…`);
+      await wllama.loadModel([blob], {
         n_ctx: LLM_N_CTX,
         n_gpu_layers: gpuLayers,
         // Use the GGUF-embedded Qwen3 chat template (jinja) and disable the
@@ -72,6 +78,7 @@ export async function createWllamaLlmRuntime(
         jinja: true,
         warmup: false,
       });
+      diagLog('llm: model LOADED ok');
       loaded = true;
     },
 

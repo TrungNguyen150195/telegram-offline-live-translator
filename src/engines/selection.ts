@@ -12,6 +12,7 @@ import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { isLlmPair, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
 import { assetUrl } from '../shared/assetUrl';
+import { nativeBridgeSupported } from '../mt/native/nativeEngine';
 
 export type EngineMode = 'real' | 'mock';
 
@@ -20,7 +21,7 @@ export type EngineMode = 'real' | 'mock';
  * NOT set on SelectionResult — existing selections are unchanged); the LLM
  * kinds are only ever selected for de<->vi pairs (#44).
  */
-export type LlmEngineKind = 'llm-webgpu' | 'llm-cpu';
+export type LlmEngineKind = 'llm-webgpu' | 'llm-cpu' | 'native';
 
 /** Same-origin LLM runtime assets (public/llm/wasm, fetched by fetch:models). */
 export function defaultLlmRuntimeAssetUrls(): string[] {
@@ -125,6 +126,8 @@ export interface SelectEngineOptions {
   probeWebGpu?: RuntimeProbe;
   /** LLM runtime WASM probe; defaults to a HEAD of the same-origin assets. */
   probeLlmRuntime?: RuntimeProbe;
+  /** Native (system Translation framework) bridge probe; defaults to the real bridge. */
+  probeNative?: RuntimeProbe;
 }
 
 /**
@@ -141,6 +144,10 @@ async function selectLlmEngine(
   opts: SelectEngineOptions,
 ): Promise<SelectionResult | null> {
   if (!opts.preferLlm || !isLlmPair(pair)) return null;
+  // Issue #44 device QA (Option A): the system Translation framework (native
+  // bridge) serves the pair with ZERO packs — check it first.
+  const probeNative = opts.probeNative ?? nativeBridgeSupported;
+  if (await probeNative()) return { mode: 'real', missingPacks: [], mtEngine: 'native' };
   const missingPacks: string[] = [];
   for (const id of requiredPackIdsForLlm(pair)) {
     try {

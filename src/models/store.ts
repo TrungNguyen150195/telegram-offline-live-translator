@@ -9,6 +9,7 @@
  *   separate namespace and are never touched.
  */
 import type { ModelPackDescriptor, PackMeta } from '../shared/types';
+import { diagLog } from '../shared/diag';
 import { AppError, ErrorCode } from '../shared/errors';
 import { verifyChecksum } from './checksum';
 import { Downloader, type DownloadProgress } from './downloader';
@@ -64,6 +65,13 @@ export class ModelStore {
     onProgress?: (p: DownloadProgress) => void,
   ): Promise<PackMeta> {
     try {
+      // [diag] report storage pressure + install stage (issue #46)
+      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        console.error(`[diag] storage: usage=${est.usage} quota=${est.quota}`);
+      }
+      console.error(`[diag] installing pack ${pack.id} (${pack.bytes} bytes)`);
+      diagLog(`downloaded OK, publishing ${pack.id}…`);
       const data = await this.downloader.download(pack.url, {
         expectedSha256: pack.sha256,
         totalBytes: pack.bytes,
@@ -76,6 +84,9 @@ export class ModelStore {
       );
       return meta;
     } catch (err) {
+      // [diag] surface install failures in the device console (issue #46)
+      console.error('[diag] install FAILED:', err instanceof Error ? `${err.name}: ${err.message} | stack: ${err.stack?.slice(0, 400)}` : String(err));
+      diagLog(`install FAILED: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
       await this.installer_.cleanupAborted(pack.id);
       throw err;
     }
@@ -92,6 +103,29 @@ export class ModelStore {
       throw new AppError(ErrorCode.ChecksumMismatch, `Cached pack ${packId} is corrupt; reinstall required`, true);
     }
     return data;
+  }
+
+  /**
+   * Issue #46 device QA: file-backed load for huge packs. Returns an OPFS
+   * File (lazily paged-in by consumers) instead of a 462 MB in-heap buffer.
+   * The checksum is still verified before the file is handed out (corrupt ->
+   * evicted, same contract as load()).
+   */
+  async loadFile(packId: string): Promise<File | undefined> {
+    if (!this.cache.getFile) {
+      const data = await this.load(packId);
+      return data ? new File([data.slice().buffer as ArrayBuffer], `${packId}.bin`) : undefined;
+    }
+    const file = await this.cache.getFile(`${PACK_PREFIX}${packId}`);
+    if (!file) return undefined;
+    const meta = await this.getMeta(packId);
+    const buf = new Uint8Array(await file.arrayBuffer()); // transient, freed after verify
+    if (!meta || !(await verifyChecksum(buf, meta.sha256))) {
+      await this.cache.delete(`${PACK_PREFIX}${packId}`);
+      await this.cache.delete(`${META_PREFIX}${packId}`);
+      throw new AppError(ErrorCode.ChecksumMismatch, `Cached pack ${packId} is corrupt; reinstall required`, true);
+    }
+    return file;
   }
 
   async getMeta(packId: string): Promise<PackMeta | undefined> {

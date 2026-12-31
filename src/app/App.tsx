@@ -592,11 +592,24 @@ export function App() {
   }
 
   const recording = phase === 'recording';
+  // Issue #40 device QA: tap the engine badge 5× within 3 s to run the voice
+  // probe (getVoices + speak test + report to the QA receiver). Gesture-gated:
+  // iOS requires a user gesture for speechSynthesis, and a boot-time
+  // getVoices() call hangs WKWebView (see selfTest.ts runVoiceProbe).
+  const badgeTaps = useRef<number[]>([]);
+  const onBadgeTap = () => {
+    const now = Date.now();
+    badgeTaps.current = [...badgeTaps.current.filter((t) => now - t < 3000), now];
+    if (badgeTaps.current.length >= 5) {
+      badgeTaps.current = [];
+      void import('./selfTest').then(({ runVoiceProbe }) => runVoiceProbe());
+    }
+  };
   return (
     <div>
       <h1>
         Live Translator{' '}
-        <span class="engine-badge" data-engine={engineMode}>
+        <span class="engine-badge" data-engine={engineMode} onClick={onBadgeTap}>
           engine: {engineMode}
         </span>
       </h1>

@@ -32,11 +32,56 @@ function overlay(): void {
   document.body.appendChild(box);
 }
 
+const collected: string[] = [];
+
 function show(msg: string): void {
   overlay();
   const box = document.getElementById('selftest-overlay');
   if (box) box.textContent += msg + '\n';
   log(msg);
+  collected.push(msg);
+}
+
+/** POST all collected lines to the QA report receiver (LAN Mac). */
+async function report(): Promise<void> {
+  try {
+    await fetch('http://192.168.178.74:8788/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ at: Date.now(), href: location.href, lines: collected }),
+    });
+    show('report sent to Mac ✓');
+  } catch (err) {
+    show('report POST failed: ' + String(err));
+  }
+}
+
+/** Attempt an actual Web Speech utterance and record end/error/timeout. */
+async function speakTest(lang: string): Promise<void> {
+  const synth = globalThis.speechSynthesis;
+  if (!synth) return;
+  const voice = (synth.getVoices() ?? []).find((v) => v.lang?.toLowerCase().startsWith(lang));
+  show(`speakTest: uttering "Xin chào" voice=${voice ? voice.name + ' [' + voice.lang + ']' : 'DEFAULT'}`);
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = (what: string) => {
+      if (settled) return;
+      settled = true;
+      show('speakTest result: ' + what);
+      resolve();
+    };
+    try {
+      const u = new SpeechSynthesisUtterance('Xin chào');
+      if (voice) u.voice = voice;
+      u.lang = voice?.lang ?? 'vi-VN';
+      u.onend = () => finish('utterance ENDED (speech produced)');
+      u.onerror = (e) => finish('utterance ERROR: ' + String((e as { error?: string }).error ?? e));
+      synth.speak(u);
+      setTimeout(() => finish('TIMEOUT 5s — no end/error event (speechSynthesis inert in this WebView?)'), 5000);
+    } catch (err) {
+      finish('threw: ' + String(err));
+    }
+  });
 }
 
 const log = (step: string, extra = ''): void => {
@@ -64,9 +109,24 @@ function dumpVoices(): void {
   show(`  (total voices listed: ${voices.length})`);
 }
 
+/**
+ * Voice probe for device QA — MUST be called from a user gesture (iOS gates
+ * speechSynthesis on gestures, and a boot-time getVoices() call was observed
+ * to hang the WKWebView WebContent process, which iOS then kills and reloads:
+ * the 'start' reload loop in the issue #40 QA session).
+ */
+export async function runVoiceProbe(): Promise<void> {
+  try {
+    dumpVoices();
+    await speakTest('vi');
+    await report();
+  } catch (err) {
+    show('probe FAILED: ' + String(err));
+  }
+}
+
 export async function runSelfTest(pair: LangPair): Promise<void> {
   log('start', `pair=${pair}`);
-  dumpVoices();
   try {
     const store = new ModelStore(new CacheStoragePackCache());
     log('model-gate: downloading missing packs…');

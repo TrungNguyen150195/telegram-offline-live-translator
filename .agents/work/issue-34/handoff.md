@@ -105,7 +105,7 @@
   - Deleted: `src/asr/diarization.ts`, `tests/diarization.test.ts`, `tests/pipeline-speakers.test.ts`, `tests/speaker-labels-ui.test.tsx`.
   - Modified: `src/asr/pipeline.ts`, `src/asr/engine.ts`, `src/session/sessionStore.ts`, `src/session/transcripts.ts`, `src/shared/types.ts`, `src/app/App.tsx`, `src/app/components.tsx`, `src/app/styles.css`, `src/speech/speechRate.ts`, `src/speech/tts.ts`, `src/speech/neural.ts`, `tests/pipeline.test.ts` (bookkeepingSizes → `{ provisional, finalizedSegments }`), `tests/speaker-voices.test.ts` (one stale diarization comment).
 - **Tests Added & Executed:** No new tests (pure removal; coverage of removed feature deleted with it). Full suite: **33 files / 353 tests passed** (was 36 files / 400 before pruning the 47 deleted diarization cases: diarization 21, pipeline-speakers 20, speaker-labels-ui 6). `tsc --noEmit` clean, `eslint .` clean, `vite build` green. AC-f non-regression suites all green: pair-switch(6), pivot(5), pivot-regression(8), mt-error-visibility(5), mt-real(11), provisional-translation(16), session(17), speech(23), speech-rate(15), speaker-voices(19), neural-tts(38), pipeline-tts(3), tts-pipeline(9), packArchive(8), pipeline(5), pipeline-initial-pair(4), engine-selection(10), latency(13), watchdog(22), app.boot(9). AC-d grep (`diariz`, all diarization symbols, `speakerFor`, `class="speaker"` badge) returns zero matches in `src/`, `tests/`, `scripts/`, `server/`.
-- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/[PR_NUMBER]
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/35 (DRAFT, "[#34] Remove speaker identification entirely", body opens with "Closes #34")
 
 ## QA Verification
 - **Verdict:** PENDING

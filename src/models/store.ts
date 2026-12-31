@@ -1,7 +1,8 @@
 /**
  * ModelStore: model pack lifecycle over a PackCache (AC-9, AC-10, AC-15).
  *
- * - install(): download (progress) -> atomic install -> metadata entry.
+ * - install(): STREAMING download (progress, incremental checksum, issue #46)
+ *   -> atomic install (no extra full-buffer hash cycle) -> metadata entry.
  * - load(): returns cached pack bytes, re-verifying the checksum on every
  *   load (non-regression invariant); corrupted entries are removed.
  * - listInstalled()/totalBytes(): storage indicator.
@@ -64,12 +65,30 @@ export class ModelStore {
     onProgress?: (p: DownloadProgress) => void,
   ): Promise<PackMeta> {
     try {
-      const data = await this.downloader.download(pack.url, {
-        expectedSha256: pack.sha256,
-        totalBytes: pack.bytes,
-        onProgress,
-      });
-      const { meta } = await this.installer_.install(pack.id, data, pack.sha256);
+      // Issue #46 (AC-DL-L2/L3): prefer the STREAMING download, which verifies
+      // the checksum incrementally over the chunks and returns the verified
+      // digest — the installer's publish phase then needs NO second full-buffer
+      // hash cycle. Fake downloaders in tests only implement download(); they
+      // transparently fall back to the legacy read-back-and-verify publish.
+      const streaming = this.downloader as Downloader & { downloadWithDigest?: Downloader['downloadWithDigest'] };
+      let data: Uint8Array;
+      let verifiedSha256: string | undefined;
+      if (typeof streaming.downloadWithDigest === 'function') {
+        const result = await streaming.downloadWithDigest(pack.url, {
+          expectedSha256: pack.sha256,
+          totalBytes: pack.bytes,
+          onProgress,
+        });
+        data = result.data;
+        verifiedSha256 = result.sha256;
+      } else {
+        data = await this.downloader.download(pack.url, {
+          expectedSha256: pack.sha256,
+          totalBytes: pack.bytes,
+          onProgress,
+        });
+      }
+      const { meta } = await this.installer_.install(pack.id, data, pack.sha256, { verifiedSha256 });
       await this.cache.put(
         `${META_PREFIX}${pack.id}`,
         new TextEncoder().encode(JSON.stringify(meta)),

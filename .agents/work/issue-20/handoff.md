@@ -69,7 +69,7 @@ None — all business rules (lineup, sources, quality tiers, vi freeze, release-
 - **#16 phoneme-id guard re-verification (AC-7):** no code change needed. Evidence: the guard (`src/speech/phonemeGuard.ts`) is voice-agnostic — `validPhonemeIds()` builds the valid-id set from each voice's own `phoneme_id_map` at synthesis time; `guardPhonemeIds()` drops unknown ids and only rejects on degenerate (>20% drop / empty) sequences. All 3 new voice configs were inspected: each carries a standard piper `phoneme_id_map` (154 symbols, contiguous ids 0–153 for thorsten-high/lessac-high; 130 symbols, 0–129 for ryan-high) including pad `_`=0, BOS `^`, EOS `$` — so in-map ids are always in-bounds for the embedding Gather, and out-of-map espeak codes are handled by the existing drop/reject policy. `tests/phoneme-guard.test.ts` passes unmodified.
 - **Files Changed:** `scripts/fetch-models.mjs` (TTS_VOICES + comments), `public/models/manifest.json` (3 changed TTS entries), `docs/models.md` (AC-12 voice names + sizes), `.agents/work/issue-20/handoff.md`.
 - **Tests Added & Executed:** no test changes required (no app code changed; pack ids unchanged). Full suite green: `npm test` 362/362 passed (38 files, incl. phoneme-guard, speaker-voices, variant-offer, download-consent), `npm run lint`, `npm run typecheck`, `npm run build` all pass.
-- **GitHub PR:** (draft — link added on creation)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/21 (draft, `Closes #20`; blocker + options documented in the PR body)
 
 ## QA Verification
 - **Verdict:** PENDING

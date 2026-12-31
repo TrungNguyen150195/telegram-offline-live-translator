@@ -198,6 +198,12 @@ interface SynthWaiter {
 export class NeuralTtsSpeaker {
   private readonly deps: NeuralTtsDeps;
   /** Sync view of installed tts-<lang> packs (AC-NTTS-2 routing check). */
+  /**
+   * Languages whose BASE tts-<lang> pack (variant 0) is installed — the
+   * neural-capable set (issue #15, AC-1): a variant-only install must NOT
+   * enable the neural path (the base is the prerequisite; without it the
+   * variant packs alone cannot synthesize).
+   */
   private readonly installed = new Set<Lang>();
   /**
    * Installed voice-model COUNT per language (issue #11, AC-8): 1 = the base
@@ -238,15 +244,26 @@ export class NeuralTtsSpeaker {
     const ids = await listInstalledPacks();
     this.installed.clear();
     this.variantCounts.clear();
+    const variantsByLang = new Map<Lang, Set<number>>();
     for (const id of ids) {
       const m = /^tts-([a-z]{2})(?:-(\d+))?$/.exec(id);
       if (m) {
         const lang = m[1] as Lang;
         // Suffix n = the (n+1)-th voice: tts-vi = variant 0, tts-vi-2 = 1, …
         const variant = m[2] ? parseInt(m[2], 10) - 1 : 0;
-        this.installed.add(lang);
-        this.variantCounts.set(lang, Math.max(this.variantCounts.get(lang) ?? 0, variant + 1));
+        const seen = variantsByLang.get(lang) ?? new Set<number>();
+        seen.add(variant);
+        variantsByLang.set(lang, seen);
       }
+    }
+    for (const [lang, variants] of variantsByLang) {
+      // Issue #15 (AC-1): only the BASE pack (variant 0) makes the language
+      // neural-capable; a variant-only install leaves canSpeak false.
+      if (variants.has(0)) this.installed.add(lang);
+      // The installed variants still count for voice planning (AC-3):
+      // installing the base later immediately yields full per-speaker
+      // distinctness with no re-download of the variants.
+      this.variantCounts.set(lang, variants.size);
     }
   }
 

@@ -355,7 +355,10 @@ export function App() {
         // Issue #14 (AC-5): once a SECOND distinct speaker was voiced, offer
         // the variant voice pack — exactly once per language (Decline keeps
         // the single-voice pitch/length-scale fallback; never re-offered).
-        if (speakerId !== undefined && speakerId > 1) {
+        // Issue #15 (AC-5/AC-6): the offer is meaningful only when the base
+        // tts-<lang> pack is INSTALLED (the neural path is live) — with the
+        // base missing, the existing base-pack offer path handles it instead.
+        if (speakerId !== undefined && speakerId > 1 && neuralSpeaker.canSpeak(parsePair(translatedPair).to)) {
           offerVariantOnce(parsePair(translatedPair).to);
         }
       },

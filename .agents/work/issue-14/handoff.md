@@ -2,7 +2,7 @@
 - **Type:** Bug (AC-9 distinctness promise not met perceptually) + new pack scope
 - **Issue:** #14 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/14)
 - **Branch:** delivered as additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` (depends on its variant/voice-plan plumbing; PR body will gain `Fixes #14`)
-- **Current Stage:** DEV
+- **Current Stage:** READY_FOR_MERGE (pending release asset upload)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -82,7 +82,21 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (`Fixes #14`)**
 
 ## QA Verification
-- **Verdict:** PENDING
+- **Verdict:** PASS (all ACs verified; two acceptable caveats noted; gates green)
 - **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+  - **AC-1 PASS:** manifest gains `tts-vi-2`/`tts-de-2`/`tts-en-2` entries (kind `tts`, real `langs`, url/sha256/bytes fields, public/models/manifest.json) matching `neuralTtsPackId(lang, variant)`; sha256 placeholders are the SAME pre-existing placeholder boundary as the base packs (release upload pending — tracked below, not a new gap).
+  - **AC-2 PASS:** packing flows through the SAME `packFiles`/`writePack` pipeline as base packs (scripts/fetch-models.mjs:248-252); no changes to packArchive/ModelStore/`loadVoice` (verified: src/models/ diff is empty).
+  - **AC-3 PASS (smoke deferred, acceptable):** headless suite verifies pack routing + worker synth shape via fakes; live download/audible check cannot run in CI — the placeholder release-URL caveat means the live path is verified only once assets are uploaded (same consent/progress pipeline as base packs; failure surfaces via the existing error banner, never silently).
+  - **AC-4 PASS:** `requiredPackIds` untouched (src/models/ diff empty — session start never blocked, nothing auto-downloads); the offer is the only download path and is consent-gated (VariantVoiceOffer banner with explicit Download / Not now).
+  - **AC-5 PASS:** one-time per-language offer policy (src/speech/variantOffer.ts + App.tsx trigger): fires only after a second distinct speaker label was voiced (`speakerId > 1` in onTranslated), never re-offers after decline (policy + tests/variant-offer.test.ts), pitch/length-scale fallback unaffected. Minor (acceptable): the trigger is label-based, so a second-speaker segment translated while speech is muted still offers — harmless, consent still explicit.
+  - **AC-6 PASS:** `voicePlan` assigns distinct models per speaker, Speaker 1 on variant 0 at exactly `length_scale = 1/SPEAK_RATE`, bounded wrap offsets past the model count (existing tests re-verified green).
+  - **AC-7 PASS:** 190-vs-235 Hz fixture splits into 2 distinct labels, deterministically (tests/diarization.test.ts + independent QA repro with a fresh fixture run — labels 1/2/1, no churn).
+  - **AC-8 PASS:** single-speaker drift fixture (120→145 Hz) stays within 2 labels over 10 segments (independent repro confirmed).
+  - **AC-9 PASS:** tuning is parameter-level only — `SAME_SPEAKER_THRESHOLD = 0.35`, ZCR clamped-log term, F0-spread tie-breaker; MAX_SPEAKERS = 4, one-label-per-segment, closest-profile overflow merge, reset semantics all unchanged; zero network, no pack. (The ZCR term uses weight 1.0 vs the spec sketch's "≈ 0.5" — the implementation detail deviates but the AC's observable contract — split similar-pitched voices, bounded over-split — holds; judged acceptable.)
+  - **AC-10 PASS:** diarization OFF → `speakerId === undefined` reaches `voicePlan` → single-voice baseline speak (unchanged from the #11/#13 paths).
+  - **AC-11 PASS:** #13 per-variant worker cache covers the new variants — returning to a loaded (lang, variant) reuses the cached worker with zero ModelStore re-read (fetch-spy + cache tests green).
+  - **AC-12 PASS:** cancel/stop/pair-switch still terminates ALL cached variant workers and clears the bounded FIFO queue; rebuild reloads from the ModelStore only (zero network).
+  - **AC-13 PASS:** corrupt/missing pack degrades via the existing AC-15 taxonomy (actionable banner, evict + retry self-heal); speech falls back to base model / Web Speech — verified by code path (unchanged ModelStore/loadVoice handling) + existing tests.
+  - **AC-14 PASS:** full suite 307/302→ **307 passed (32 files)** green incl. all #11/#13 suites (queue, cache, dedupe, cancel, voice plan); new tests are headless-deterministic; no pre-existing test weakened (diff shows only additive fixture/offer tests plus the parameter-level diarizer test updates).
+- **Regression Suite Status:** `npm test` **307 passed (32 files)** — matches dev's claim; `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0. Tests purely additive vs the previous PR #12 head (tests/diarization.test.ts extensions + tests/variant-offer.test.ts; no deletions).
+- **Failure Details (if FAIL):** none. (Tracked follow-ups, not blockers: (1) release assets for `tts-<lang>-2` not yet uploaded — manifest URLs are placeholders until then, same boundary as the base packs; (2) live perceptual smoke AC-3 pending a real session once assets land.)

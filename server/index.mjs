@@ -11,8 +11,11 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { join, normalize } from 'node:path';
 import { validateInitData } from '../src/server/validateInitData.ts';
+// Issue #36: static header policy (Cache-Control: no-cache for manifest.json)
+// lives in a pure, unit-tested helper (src/server/staticHeaders.ts).
+import { staticHeaders } from '../src/server/staticHeaders.ts';
 
 // Optional .env support: shell env vars win, .env fills the rest.
 if (existsSync('.env')) process.loadEnvFile('.env');
@@ -30,17 +33,6 @@ if (!botToken) {
   );
   process.exit(1);
 }
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.json': 'application/json',
-  '.wasm': 'application/wasm',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-};
 
 function sendJson(res, status, body) {
   const data = JSON.stringify(body);
@@ -96,7 +88,7 @@ const server = createServer(async (req, res) => {
     const abs = join(DIST, filePath);
     if (!abs.startsWith(DIST)) throw new Error('path traversal');
     const data = await readFile(abs);
-    res.writeHead(200, { 'Content-Type': MIME[extname(abs)] ?? 'application/octet-stream' });
+    res.writeHead(200, staticHeaders(filePath));
     res.end(data);
   } catch {
     sendJson(res, 404, { ok: false, reason: 'not_found' });

@@ -44,7 +44,10 @@ export interface ManifestFetcher {
 async function fetchManifestAt(fetchFn: typeof fetch, url: string): Promise<ModelPackDescriptor[]> {
   let res: Response;
   try {
-    res = await fetchFn(url);
+    // Issue #36: bypass the browser HTTP cache — a heuristically cached stale
+    // manifest would keep a freshly deployed release unseen across reloads.
+    // The single chokepoint covers modelGate and the direct App call sites.
+    res = await fetchFn(url, { cache: 'no-store' });
   } catch (err) {
     throw new AppError(ErrorCode.NetworkOffline, `Cannot reach ${url}`, true, err);
   }

@@ -54,6 +54,13 @@ export interface ModelPackDescriptor {
   sha256: string;
   /** Total size in bytes (from the release manifest, for progress + storage math). */
   bytes: number;
+  /**
+   * Per-pack speaker pin (issue #22, AC-22.7.3, optional): for multi-speaker
+   * voice packs (one VITS model, several audible voices) — the speaker index
+   * of the model's speaker_id_map this pack is pinned to. The pack container
+   * header carries the same pin; this manifest field documents it.
+   */
+  speakerId?: number;
 }
 
 /** Metadata persisted next to an installed pack. */

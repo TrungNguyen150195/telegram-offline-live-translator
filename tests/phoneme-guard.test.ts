@@ -93,3 +93,61 @@ describe('phoneme guard (issue #16, AC-7: pack id observability)', () => {
     expect(message).toMatch(/voice pack/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #22 (AC-22.11): the guard re-checked against the REAL VPBank v4 vi
+// voice config (the audition winner, MIT). The config is committed as a
+// fixture (4.9 KB) so this test exercises the actual production id space,
+// not just a config-shaped lookalike.
+// ---------------------------------------------------------------------------
+import { readFileSync } from 'node:fs';
+
+const REAL_VI_V4_CONFIG = JSON.parse(
+  readFileSync(new URL('./fixtures/vi-vpbank-v4-voice.onnx.json', import.meta.url), 'utf8'),
+) as {
+  phoneme_id_map: Record<string, number[]>;
+  num_symbols: number;
+  espeak: { voice: string };
+  num_speakers: number;
+  speaker_id_map: Record<string, number>;
+};
+
+describe('phoneme guard vs the REAL issue-#22 vi voice config (AC-22.11)', () => {
+  const realSet = validPhonemeIds(REAL_VI_V4_CONFIG.phoneme_id_map);
+
+  it('loads the real v4 config with its full id space + espeak vi voice', () => {
+    expect(realSet.size).toBe(Object.keys(REAL_VI_V4_CONFIG.phoneme_id_map).length);
+    expect(REAL_VI_V4_CONFIG.num_symbols).toBe(256);
+    expect(REAL_VI_V4_CONFIG.espeak.voice).toBe('vi'); // edge case 5: espeak voice variant
+    expect(realSet.has(0) && realSet.has(1) && realSet.has(2)).toBe(true); // pad/BOS/EOS
+  });
+
+  it('a realistic in-map vi sequence passes through the guard untouched', () => {
+    // Sample real ids straight from the committed config's map (plus BOS/EOS).
+    const sample = Object.values(REAL_VI_V4_CONFIG.phoneme_id_map)
+      .flat()
+      .slice(0, 40)
+      .filter((id) => id > 2);
+    const ids = [1, ...sample, 2];
+    const kept = guardPhonemeIds(ids, realSet);
+    expect(kept.ids).toEqual(ids);
+    expect(kept.dropped).toBe(0);
+    expect(kept.degenerate).toBe(false);
+  });
+
+  it('out-of-space ids (>= num_symbols 256) are dropped; all-unknown is rejected', () => {
+    const sample = Object.values(REAL_VI_V4_CONFIG.phoneme_id_map).flat().slice(0, 10);
+    const kept = guardPhonemeIds([1, ...sample, 300, 500, 2], realSet);
+    expect(kept.ids).toEqual([1, ...sample, 2]);
+    expect(kept.dropped).toBe(2);
+    expect(kept.degenerate).toBe(false);
+    // A sequence entirely outside the v4 id space is degenerate -> rejected.
+    const bad = guardPhonemeIds([300, 500, 700], realSet);
+    expect(bad.degenerate).toBe(true);
+  });
+
+  it('the v4 config really is the 5-speaker VPBank model the packs pin into', () => {
+    expect(REAL_VI_V4_CONFIG.num_speakers).toBe(5);
+    expect(Object.values(REAL_VI_V4_CONFIG.speaker_id_map)).toEqual([0, 1, 2, 3, 4]);
+  });
+});

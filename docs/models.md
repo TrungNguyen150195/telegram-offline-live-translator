@@ -39,15 +39,43 @@ npm run fetch:models # approx. 260 MB, needs network once
      The piper-tts-web JS engine bundle is NOT copied — it is imported and
      bundled at build time (its dist file is a bundler-targeted build that a
      browser cannot load standalone).
-   - voice packs (HuggingFace `rhasspy/piper-voices`, official repo only —
-     issue #20 max-quality lineup, exactly one female + one male per
-     language): `tts-vi` (vi_VN-vais1000-medium, F), `tts-de`
-     (de_DE-thorsten-high, M), `tts-en` (en_US-lessac-high, F), `tts-vi-2`
-     (vi_VN-25hours_single-low, M), `tts-de-2` (de_DE-kerstin-medium, F —
-     eva_k ships only x_low in the official repo, so the de female voice
-     switched to kerstin, the user-chosen official female medium voice),
-     `tts-en-2` (en_US-ryan-high, M) — each `.onnx` (~63 MB low/medium,
-     ~114–121 MB high) + `.onnx.json` config in one BTPK container.
+   - voice packs (issue #9; issue #20 de/en lineup; issue #22 Vietnamese):
+     - de/en from HuggingFace `rhasspy/piper-voices` (official repo only —
+       issue #20 max-quality lineup, one female + one male per language):
+       `tts-de` (de_DE-thorsten-high, M), `tts-en` (en_US-lessac-high, F),
+       `tts-de-2` (de_DE-kerstin-medium, F — eva_k ships only x_low in the
+       official repo, so the de female voice switched to kerstin, the
+       user-chosen official female medium voice), `tts-en-2`
+       (en_US-ryan-high, M) — each `.onnx` (~114–121 MB high, ~63 MB medium)
+       + `.onnx.json` config in one BTPK container.
+     - `tts-vi` / `tts-vi-2` — ONE multi-speaker VPBank VITS model
+       ([CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39](https://huggingface.co/CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39),
+       requested as `piper-v3-vietnamese-5speakers` — the HF repo was renamed
+       and redirects; 257 h verified training data, 5 speakers, ~77.1 MB onnx,
+       still far above the 20 MB `checkSize` minimum).
+       The model is downloaded once and packed TWICE with a per-pack
+       `speakerId` pin in the BTPK container header (mirrored into the
+       manifest entries — AC-22.7.1/7.3):
+       | pack id | speakerId | speaker |
+       |---|---|---|
+       | `tts-vi` | 0 | Ngọc Lan (femalenorth-01/default, female) — Speaker 1 baseline |
+       | `tts-vi-2` | 2 | Quang Huy (malenorth-01, male Northern) — Speaker 2+ (issue #22 audition winner) |
+       Pack ids are unchanged, so `neuralTtsPackId`, the variant-offer gates
+       and the consent flow work untouched. The worker resolves the pin
+       against the config's `num_speakers` (out-of-range pins wrap, they
+       never crash — issue #22 edge case 1). de/en packs carry no pin and
+       behave exactly as before (single-speaker, length_scale fallback).
+
+### Licenses (issue #22, AC-22.8)
+
+- **VPBank Vietnamese multi-speaker model (`tts-vi`, `tts-vi-2`): MIT** —
+  declared on the model card
+  (https://huggingface.co/CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39).
+  Source: the HuggingFace repo above; per-pack speaker pins as listed. The
+  permissive license is compatible with shipping the pack on GitHub Releases.
+- The retired rhasspy vi voices (`vi_VN-vais1000-medium`,
+  `vi_VN-25hours_single-low`) had no clearly documented per-voice license;
+  they are no longer fetched for vi. de/en rhasspy voices are unchanged.
 
 Every pack is written as **one `.pack` container** (custom `BTPK` format —
 see `src/models/packArchive.ts`) so the existing `ModelStore` pipeline keeps

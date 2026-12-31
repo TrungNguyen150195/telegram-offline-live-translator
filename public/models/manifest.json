@@ -80,8 +80,9 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-vi.bin",
-    "sha256": "54e8617f88233115bbd0275e76d8cd358de306ba0510d011d24d9cf19b7d7fe7",
-    "bytes": 63228278
+    "sha256": "0ef350275dfd3609b9329004a6788138effa8966cb1799f49c394c0cb7b50954",
+    "bytes": 77106019,
+    "speakerId": 0
   },
   {
     "id": "tts-de",
@@ -110,8 +111,9 @@
       "vi"
     ],
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-vi-2.bin",
-    "sha256": "19dc097f2c9f424752f8467024717a8bef664354df889a269042a0bcb9d79096",
-    "bytes": 63108799
+    "sha256": "83555d9f443aa56a59e02b41a950394cb60ab247bcde96b732f92845427a96f3",
+    "bytes": 77106019,
+    "speakerId": 2
   },
   {
     "id": "tts-de-2",

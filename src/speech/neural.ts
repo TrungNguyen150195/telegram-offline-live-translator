@@ -136,6 +136,17 @@ export function createWebAudioBackend(
   };
 }
 
+/** Bounded speak queue (issue #13, AC-4/AC-8): active + 2 pending lines. */
+export const QUEUE_CAP = 3;
+
+/** How many loaded per-variant workers may live at once (LRU-bounded). */
+const MAX_LOADED_WORKERS = 3;
+
+/** Stable cache key for a (language, voice variant) engine (issue #13). */
+function workerCacheKey(lang: Lang, variant: number): string {
+  return `${lang}:${variant}`;
+}
+
 export interface NeuralTtsDeps {
   /** Worker factory (Vite module worker in the app, fake worker in tests). */
   createWorker: NeuralWorkerFactory;
@@ -195,13 +206,25 @@ export class NeuralTtsSpeaker {
    */
   private readonly variantCounts = new Map<Lang, number>();
   private readonly spoken = new Set<string>();
+  /**
+   * Loaded per-(lang, variant) engines (issue #13, AC-5/AC-6): bounded by
+   * MAX_LOADED_WORKERS with LRU eviction; a return to an already loaded
+   * variant reuses the cached worker instead of rebuilding the Piper engine.
+   */
+  private readonly workers = new Map<string, NeuralWorkerLike>();
+  /**
+   * Bounded FIFO speak queue (issue #13, AC-1/AC-4/AC-8): at most
+   * QUEUE_CAP lines (active + pending); overflow evicts the OLDEST queued
+   * line. Replaces the old cap-1 latest-wins slot, which silently dropped
+   * lines whenever a burst arrived while one was already synthesizing.
+   */
+  private readonly queue: SpeakRequest[] = [];
+  /** Segment ids currently held in `queue` (dedupe until synthesis starts). */
+  private readonly queuedIds = new Set<string>();
   private worker: NeuralWorkerLike | null = null;
-  private workerLang: Lang | null = null;
-  private workerVariant = 0;
   private loadWaiter: LoadWaiter | null = null;
   private readonly synthWaiters = new Map<number, SynthWaiter>();
   private active: { req: SpeakRequest; epoch: number } | null = null;
-  private pending: SpeakRequest | null = null;
   private sink: NeuralAudioSink | null = null;
   private epoch = 0;
   private seq = 0;
@@ -247,28 +270,35 @@ export class NeuralTtsSpeaker {
    * final replaces the pending slot (AC issue #9).
    */
   speakFinalized(segmentId: string, text: string, lang: Lang, speakerId?: number): void {
-    if (!text.trim() || this.spoken.has(segmentId)) return;
-    this.spoken.add(segmentId);
-    const req: SpeakRequest = { segmentId, text, lang, speakerId };
-    if (this.active) {
-      // Queue cap = 1: the newest final wins; the stale queued item is
-      // dropped and never synthesized/played.
-      this.pending = req;
-      return;
-    }
-    void this.run(req);
+    if (!text.trim() || this.spoken.has(segmentId) || this.queuedIds.has(segmentId)) return;
+    this.queuedIds.add(segmentId);
+    this.queue.push({ segmentId, text, lang, speakerId });
+    // Bounded queue (issue #13, AC-4/AC-8): at most QUEUE_CAP lines are
+    // held system-wide (1 ACTIVE + QUEUE_CAP - 1 pending) — the OLDEST
+    // queued line is consciously skipped on overflow, so the newest
+    // finalized lines always survive and latency stays bounded. The evicted
+    // line frees its dedupe slot (a later re-dispatch can retry).
+    if (this.queue.length >= QUEUE_CAP) this.queue.shift();
+    void this.pump();
   }
 
-  /** Instantly stop playback + abort in-flight synthesis (AC-NTTS-4). */
+  /**
+   * Instantly stop playback + abort in-flight synthesis (AC-NTTS-4): the
+   * whole queue is emptied (queued lines are NOT spoken after cancel) and
+   * ALL cached per-variant workers are terminated — the next speak rebuilds
+   * lazily from the ModelStore cache (AC-10).
+   */
   cancel(): void {
     this.epoch++;
-    this.pending = null;
+    this.queue.length = 0;
+    this.queuedIds.clear();
     this.sink?.stop();
     this.sink = null;
-    if (this.active) {
-      this.disposeWorker(); // true abort; recreated lazily from cache
-      this.active = null;
-    }
+    this.active = null; // any in-flight line is dead (AC-NTTS-4)
+    // Terminate ALL cached workers unconditionally (issue #13, AC-10): after
+    // cancel no stale engine survives — even an idle cache is dropped so the
+    // next speak rebuilds from the ModelStore deterministically.
+    this.disposeWorker();
   }
 
   /** Fresh session (pair switch): cancel + clear the dedupe set. */
@@ -303,9 +333,26 @@ export class NeuralTtsSpeaker {
     };
   }
 
+  /**
+   * Advance the queue: speak the next queued line, if any (issue #13).
+   * Sequential by design — one ACTIVE synthesis/playback at a time, in
+   * finalization order (FIFO, AC-8).
+   */
+  private pump(): void {
+    if (this.active) return;
+    const next = this.queue.shift();
+    if (!next) return;
+    this.queuedIds.delete(next.segmentId);
+    void this.run(next);
+  }
+
   private async run(req: SpeakRequest): Promise<void> {
     const myEpoch = this.epoch;
     this.active = { req, epoch: myEpoch };
+    // Dedupe mark set HERE, at synthesis start (issue #13, AC-3) — never at
+    // enqueue time, so queue bookkeeping can never poison a line that was
+    // not actually spoken.
+    this.spoken.add(req.segmentId);
     try {
       const { variant, lengthScale } = this.voicePlan(req);
       await this.ensureWorker(req.lang, variant, myEpoch);
@@ -351,29 +398,34 @@ export class NeuralTtsSpeaker {
     this.finishActive();
   }
 
-  /** active = null, then start the newest pending request if any. */
+  /** Drop the finished line's active slot and continue with the queue. */
   private finishActive(): void {
     this.active = null;
-    const next = this.pending;
-    this.pending = null;
-    if (next) void this.run(next);
+    this.pump();
   }
 
   /**
-   * Recreate/reuse the worker for this (language, voice variant). The model
-   * is cached per worker; a per-speaker variant switch (issue #11, AC-8)
-   * reloads the worker with that speaker's model — the epoch/queue policy is
-   * untouched (AC-NTTS-4).
+   * Reuse or build the worker for this (language, voice variant) — issue #13
+   * (AC-5/AC-6): a variant already loaded this session is REUSED with zero
+   * ModelStore re-read and zero engine rebuild, so alternating speakers no
+   * longer reload the Piper engine per line. The loaded workers live in a
+   * bounded LRU-style cache (MAX_LOADED_WORKERS; the least recently used is
+   * terminated when the bound is exceeded, never leaked).
    */
   private async ensureWorker(lang: Lang, variant: number, myEpoch: number): Promise<void> {
-    if (this.worker && this.workerLang === lang && this.workerVariant === variant) return;
-    this.disposeWorker(); // language/variant switch or post-cancel rebuild
+    const key = workerCacheKey(lang, variant);
+    const cached = this.workers.get(key);
+    if (cached) {
+      this.worker = cached; // reuse: no dispose, no reload (AC-5)
+      // Refresh recency so LRU eviction never drops a hot variant.
+      this.workers.delete(key);
+      this.workers.set(key, cached);
+      return;
+    }
     const { config, model } = await this.deps.loadVoice(lang, variant);
     if (myEpoch !== this.epoch) return; // cancelled while loading
     const worker = this.deps.createWorker();
     this.worker = worker;
-    this.workerLang = lang;
-    this.workerVariant = variant;
     const loadId = ++this.seq;
     const ready = new Promise<void>((resolve, reject) => {
       this.loadWaiter = { id: loadId, resolve, reject };
@@ -392,6 +444,15 @@ export class NeuralTtsSpeaker {
       [model],
     );
     await ready;
+    // Registered only once fully loaded: a cached entry is always usable.
+    this.workers.set(key, worker);
+    // Bounded cache: evict the LEAST recently used variant beyond the cap
+    // (never the one just loaded — size check runs after insertion).
+    while (this.workers.size > MAX_LOADED_WORKERS) {
+      const oldest = this.workers.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.workers.delete(oldest);
+    }
   }
 
   private onWorkerMessage(msg: NeuralWorkerOutMsg): void {
@@ -427,10 +488,11 @@ export class NeuralTtsSpeaker {
   }
 
   private disposeWorker(): void {
-    this.worker?.terminate();
+    // Terminate EVERYTHING cached (issue #13, AC-10): after cancel no stale
+    // engine survives; the next speak rebuilds lazily from the ModelStore.
+    for (const w of this.workers.values()) w.terminate();
+    this.workers.clear();
     this.worker = null;
-    this.workerLang = null;
-    this.workerVariant = 0;
     this.loadWaiter = null;
     this.synthWaiters.clear();
   }

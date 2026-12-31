@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ModelStore } from '../src/models/store';
-import { ensureModelsForPair, gateErrorMessage } from '../src/app/modelGate';
+import { ensureModelsForPair, gateErrorMessage, planModelsForPair } from '../src/app/modelGate';
 import { requiredPackIds } from '../src/models/packIds';
 import { ErrorCode, AppError } from '../src/shared/errors';
 import type { ModelPackDescriptor } from '../src/shared/types';
@@ -243,5 +243,67 @@ describe('ensureModelsForPair (AC-14/AC-15)', () => {
     expect(gateErrorMessage(new AppError(ErrorCode.DownloadFailed, 'HTTP 503', true))).toMatch(
       /retry later/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #36 (AC-1): every client manifest fetch must bypass the browser HTTP
+// cache. The fix is the single chokepoint `fetchManifestAt` in
+// src/models/planner.ts, so BOTH client paths — (a) the model gate
+// (ensureModelsForPair via fetchManifestWithLocalOverride) and (b) the
+// consent plan (planModelsForPair) — must spy requests carrying
+// `cache: 'no-store'`, with no per-call-site duplication.
+// ---------------------------------------------------------------------------
+type InitSpy = typeof fetch & { calls: number; inits: Array<RequestInit | undefined>; urls: string[] };
+
+/** Fetch spy serving the local-override 404 fall-through, recording every init. */
+function manifestFetchSpy(manifestBody: string): InitSpy {
+  const fn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fn.calls++;
+    fn.inits.push(init);
+    fn.urls.push(String(input));
+    if (String(input).endsWith('manifest.local.json')) return new Response('none', { status: 404 });
+    return new Response(manifestBody, { status: 200 });
+  }) as unknown as InitSpy;
+  fn.calls = 0;
+  fn.inits = [];
+  fn.urls = [];
+  return fn;
+}
+
+describe('manifest fetch freshness (issue #36, AC-1)', () => {
+  it('(a) gate path: every manifest request carries cache: no-store (no-store overrides 404 fall-through)', async () => {
+    const cache = new FakePackCache(); // nothing cached -> manifest fetch required
+    const fetchFn = manifestFetchSpy(JSON.stringify(MANIFEST));
+    const store = storeWith(cache);
+
+    const result = await ensureModelsForPair({ store, fetchFn }, 'de->en');
+
+    expect(result).toEqual({ ok: true, offline: false, error: null });
+    // Local override 404 + committed manifest = exactly two requests, both fresh.
+    expect(fetchFn.calls).toBe(2);
+    expect(fetchFn.urls).toEqual([
+      expect.stringContaining('manifest.local.json'),
+      expect.stringContaining('manifest.json'),
+    ]);
+    for (const init of fetchFn.inits) {
+      expect(init).toMatchObject({ cache: 'no-store' });
+    }
+  });
+
+  it('(b) plan path: every manifest request carries cache: no-store', async () => {
+    const cache = new FakePackCache(); // nothing cached -> manifest fetch required
+    const fetchFn = manifestFetchSpy(JSON.stringify(MANIFEST));
+    const store = storeWith(cache);
+
+    const plan = await planModelsForPair({ store, fetchFn }, 'de->en');
+
+    expect(plan.complete).toBe(false);
+    expect(plan.offline).toBe(false);
+    expect(plan.missing.map((p) => p.id)).toEqual(['tinyasr-de', 'bergamot-de-en']);
+    expect(fetchFn.calls).toBe(2); // no extra fetches beyond the fall-through pair
+    for (const init of fetchFn.inits) {
+      expect(init).toMatchObject({ cache: 'no-store' });
+    }
   });
 });

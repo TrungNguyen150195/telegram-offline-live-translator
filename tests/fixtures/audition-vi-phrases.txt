@@ -1,0 +1,51 @@
+# Issue #22 — Phase 1 Vietnamese TTS audition phrase set (AC-22.1)
+#
+# ONE fixed phrase set, used IDENTICALLY for every candidate voice and the
+# current baseline voice (fair A/B per AC-22.1). Consumed by
+# scripts/build-voice-audition.mjs: every non-comment line becomes exactly one
+# WAV per voice, named <voice>-<slug>.wav.
+#
+# Format:  <slug><TAB><phrase text>
+#          lines starting with '#' and blank lines are ignored.
+#
+# Section 1 — tone minimal pairs (hỏi/ngã vs sắc/ngang/nặng).
+#             Each word is rendered on its own line so a single tone can be
+#             auditioned in isolation. The hỏi–sắc–ngang–ngã sequence is
+#             repeated across three different word shapes so the contrast is
+#             exercised multiple times (AC-22.1.1).
+# xa shape — hỏi / sắc / ngang / ngã sequence:
+01-xa-hoi	xã
+02-xa-sac	xá
+03-xa-ngang	xà
+04-xa-nga	xả
+# hỏi vs nặng:
+05-hoi-hoi	hỏi
+06-hoi-nang	họi
+# ngã vs ngang:
+07-nga-nga	ngã
+08-nga-ngang	nga
+# additional minimal pair — ma shape (hỏi / sắc / ngang / ngã):
+09-ma-hoi	mả
+10-ma-sac	má
+11-ma-ngang	ma
+12-ma-nga	mã
+# additional minimal pair — ti shape (hỏi / nặng / ngang):
+13-ti-hoi	tỷ
+14-ti-nang	tỵ
+15-ti-ngang	ti
+# additional minimal pair — du shape (hỏi / nặng):
+16-du-hoi	dữ
+17-du-nang	dự
+# additional minimal pair — la shape (hỏi / sắc / ngang / ngã):
+18-la-hoi	lả
+19-la-sac	lá
+20-la-ngang	la
+21-la-nga	lã
+# Section 2 — natural conversational sentences (10–20 words, colloquial,
+#             the kind of content a live de->vi translation produces).
+22-chat-network	Sao hôm nay mạng chậm thế, video họp load mãi không xong, hay là đổi sang giờ khác?
+23-chat-meeting	Ý anh là mai họp lúc mấy giờ nhỉ, hay để bữa khác cho tiện?
+# Section 3 — long sentence (25+ words, several tones in sequence, contains
+#             the hỏi word "hỏi" and the ngã word "ngã giá", plus sắc words
+#             "sôi" and "kịp") to test long-form tone stability and prosody.
+24-long-sentence	Hôm qua buổi họp nhóm kéo dài hơn hai tiếng, mọi người tranh luận rất sôi nổi về kế hoạch cắt giảm chi phí, anh trưởng nhóm hỏi mỗi người một ý kiến, còn em thì ngã giá với nhà cung cấp để chốt hợp đồng trước cuối quý cho kịp tiến độ.

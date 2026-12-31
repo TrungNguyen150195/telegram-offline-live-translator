@@ -15,6 +15,7 @@ import {
   NeuralTtsSpeaker,
   PER_SPEAKER_LENGTH_SCALE,
   createAdaptiveSpeaker,
+  resolvePackSpeakerId,
   speakerLengthScaleFactor,
   type NeuralAudioBackend,
   type NeuralWorkerLike,
@@ -227,10 +228,10 @@ const VOICE_CONFIG: PiperVoiceConfig = {
 };
 
 class FakeNeuralWorker implements NeuralWorkerLike {
-  sent: Array<{ type: string; id: number; text?: string; lengthScale?: number }> = [];
+  sent: Array<{ type: string; id: number; text?: string; lengthScale?: number; speakerId?: number }> = [];
   onmessage: ((ev: MessageEvent<NeuralWorkerOutMsg>) => void) | null = null;
   postMessage(msg: unknown): void {
-    const m = msg as { type: string; id: number; text?: string; lengthScale?: number };
+    const m = msg as { type: string; id: number; text?: string; lengthScale?: number; speakerId?: number };
     this.sent.push(m);
     if (m.type === 'load') {
       this.onmessage?.({ data: { type: 'ready', id: m.id } } as MessageEvent);
@@ -256,7 +257,7 @@ function fakeAudio() {
   return { backend, played, endFirst: () => ended.shift()?.() };
 }
 
-function makeNeural(loadCalls?: Array<[Lang, number]>) {
+function makeNeural(loadCalls?: Array<[Lang, number]>, speakerByVariant?: Record<number, number | undefined>) {
   const workers: FakeNeuralWorker[] = [];
   const { backend, played, endFirst } = fakeAudio();
   const speaker = new NeuralTtsSpeaker({
@@ -267,7 +268,12 @@ function makeNeural(loadCalls?: Array<[Lang, number]>) {
     },
     loadVoice: async (lang, variant) => {
       loadCalls?.push([lang, variant]);
-      return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
+      return {
+        config: structuredClone(VOICE_CONFIG),
+        model: new ArrayBuffer(8),
+        // Issue #22: multi-speaker packs return their per-pack speaker pin.
+        speakerId: speakerByVariant ? speakerByVariant[variant] : undefined,
+      };
     },
     audio: backend,
   });
@@ -420,6 +426,67 @@ describe('Neural per-speaker voices (AC-8, AC-9, AC-14)', () => {
     expect(neuralTtsPackId('vi')).toBe('tts-vi');
     expect(neuralTtsPackId('vi', 1)).toBe('tts-vi-2');
     expect(neuralTtsPackId('de', 2)).toBe('tts-de-3');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #22 — multi-speaker pack per-speaker pins (AC-22.7.2/7.4/7.5)
+// ---------------------------------------------------------------------------
+describe('Multi-speaker pack speaker pins (issue #22, AC-22.7)', () => {
+  it('vi multi-speaker packs: Speaker 1 -> variant 0 pin 0 (Ngọc Lan baseline); Speaker 2 -> variant 1 pin 2 (Quang Huy)', async () => {
+    const loadCalls: Array<[Lang, number]> = [];
+    const { speaker, workers, endFirst } = makeNeural(loadCalls, { 0: 0, 1: 2 });
+    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    speaker.speakFinalized('s1', 'mot', 'vi', 1);
+    await flush();
+    endFirst(); // s1 playback ends
+    speaker.speakFinalized('s2', 'hai', 'vi', 2);
+    await flush();
+    expect(loadCalls).toEqual([['vi', 0], ['vi', 1]]); // variant selection UNCHANGED (AC-22.7.3)
+    const load0 = workers[0].sent.find((m) => m.type === 'load')!;
+    const load1 = workers[1].sent.find((m) => m.type === 'load')!;
+    expect(load0.speakerId).toBe(0); // Speaker 1 baseline pin (AC-14 / AC-22.7.4)
+    expect(load1.speakerId).toBe(2); // Quang Huy pin (audition winner)
+    // Both vi packs serve the base rate on their own variant (no offset).
+    const synth1 = workers[0].sent.find((m) => m.type === 'synth')!;
+    const synth2 = workers[1].sent.find((m) => m.type === 'synth')!;
+    expect(synth1.lengthScale).toBeCloseTo(1 / SPEAK_RATE, 5);
+    expect(synth2.lengthScale).toBeCloseTo(1 / SPEAK_RATE, 5);
+  });
+
+  it('wrapped vi speakers keep the pack pin and get only the bounded length_scale offset (AC-22.7.4 wrapping)', async () => {
+    const { speaker, workers, endFirst } = makeNeural(undefined, { 0: 0, 1: 2 });
+    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    speaker.speakFinalized('s1', 'mot', 'vi', 3); // (3-1) % 2 = 0 -> variant 0 + offset
+    await flush();
+    endFirst();
+    speaker.speakFinalized('s2', 'hai', 'vi', 4); // (4-1) % 2 = 1 -> variant 1 + offset
+    await flush();
+    const synth3 = workers[0].sent.find((m) => m.type === 'synth')!;
+    const synth4 = workers[1].sent.find((m) => m.type === 'synth')!;
+    expect(synth3.lengthScale).toBeCloseTo((1 / SPEAK_RATE) * PER_SPEAKER_LENGTH_SCALE[2], 5);
+    expect(synth4.lengthScale).toBeCloseTo((1 / SPEAK_RATE) * PER_SPEAKER_LENGTH_SCALE[3], 5);
+    // Same pack speaker as the non-wrapped variant — only the rate differs.
+    expect(workers[0].sent.find((m) => m.type === 'load')!.speakerId).toBe(0);
+    expect(workers[1].sent.find((m) => m.type === 'load')!.speakerId).toBe(2);
+  });
+
+  it('packs WITHOUT a speaker pin send NO speakerId (de/en unchanged, AC-22.7.5)', async () => {
+    const { speaker, workers } = makeNeural();
+    await speaker.refreshInstalled(async () => ['tts-de', 'tts-de-2']);
+    speaker.speakFinalized('s1', 'hallo', 'de', 2);
+    await flush();
+    const load = workers[0].sent.find((m) => m.type === 'load')!;
+    expect(load.speakerId).toBeUndefined(); // pre-#22 behavior: engine-default speaker
+  });
+
+  it('resolvePackSpeakerId clamps/wraps out-of-range pins, never crashes (edge case 1)', () => {
+    expect(resolvePackSpeakerId(undefined, 5)).toBeUndefined(); // no pin -> unchanged
+    expect(resolvePackSpeakerId(2, 5)).toBe(2); // in range: pass-through
+    expect(resolvePackSpeakerId(7, 5)).toBe(2); // wraps
+    expect(resolvePackSpeakerId(-1, 5)).toBe(4); // wraps negative
+    expect(resolvePackSpeakerId(2, undefined)).toBe(2); // unknown num_speakers: passthrough
+    expect(resolvePackSpeakerId(3, 0)).toBe(3); // degenerate num_speakers: passthrough
   });
 });
 

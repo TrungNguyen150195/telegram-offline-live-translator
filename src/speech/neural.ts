@@ -28,7 +28,7 @@
 import type { Lang } from '../shared/types';
 import { SPEAK_RATE } from './tts';
 import { neuralTtsPackId } from '../models/packIds';
-import { requireFile, unpackPack } from '../models/packArchive';
+import { packSpeakerId, requireFile, unpackPack } from '../models/packArchive';
 import type { ModelStore } from '../models/store';
 import type { Speaker } from './tts';
 import { assetUrl } from '../shared/assetUrl';
@@ -46,6 +46,22 @@ export const PER_SPEAKER_LENGTH_SCALE = [1.0, 1.3, 0.8, 1.5];
 /** Deterministic length_scale multiplier for a 1-based speaker label. */
 export function speakerLengthScaleFactor(speakerId: number): number {
   return PER_SPEAKER_LENGTH_SCALE[(Math.max(1, Math.round(speakerId)) - 1) % PER_SPEAKER_LENGTH_SCALE.length];
+}
+
+/**
+ * Per-pack speaker pin resolution (issue #22, AC-22.7.2 + edge case 1):
+ * a configured speaker index is clamped/wrapped into the loaded config's
+ * speaker range (never crashes, never silently sounds like another speaker
+ * unless it genuinely wraps); a pack WITHOUT a speaker config resolves to
+ * undefined = the engine default, byte-for-byte the pre-#22 behavior.
+ */
+export function resolvePackSpeakerId(
+  speakerId: number | undefined,
+  numSpeakers: number | undefined,
+): number | undefined {
+  if (speakerId === undefined) return undefined;
+  if (!numSpeakers || numSpeakers <= 0) return speakerId;
+  return ((speakerId % numSpeakers) + numSpeakers) % numSpeakers;
 }
 
 /**
@@ -87,6 +103,13 @@ export type NeuralWorkerInMsg =
       piperBase: string;
       /** Absolute same-origin URL of the onnxruntime wasm dir. */
       onnxBase: string;
+      /**
+       * Per-pack speaker pin (issue #22, AC-22.7.1/7.2): the speaker index a
+       * multi-speaker pack is configured with, selected from its
+       * speaker_id_map. Absent for single-speaker packs — the worker then
+       * behaves exactly as before (engine-default speaker).
+       */
+      speakerId?: number;
     }
   | {
       type: 'synth';
@@ -193,8 +216,11 @@ export interface NeuralTtsDeps {
    * `variant` (issue #11): 0 = the base `tts-<lang>` pack, n > 0 = the n-th
    * additional voice model for the language (`tts-<lang>-<n+1>`) used to
    * give distinct speakers distinct neural voices (AC-8).
+   * Issue #22 (AC-22.7.1): multi-speaker packs additionally carry a
+   * `speakerId` — the speaker of the pack's speaker_id_map this pack is
+   * pinned to (undefined = single-speaker pack, pre-#22 behavior).
    */
-  loadVoice: (lang: Lang, variant: number) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer }>;
+  loadVoice: (lang: Lang, variant: number) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer; speakerId?: number }>;
   audio: NeuralAudioBackend;
   /**
    * Called when synthesis fails (corrupt pack, worker error). Carries the
@@ -663,7 +689,7 @@ export class NeuralTtsSpeaker {
       this.workers.set(key, cached);
       return;
     }
-    const { config, model } = await this.deps.loadVoice(lang, variant);
+    const { config, model, speakerId } = await this.deps.loadVoice(lang, variant);
     if (myEpoch !== this.epoch) return; // cancelled while loading
     const worker = this.deps.createWorker();
     this.worker = worker;
@@ -679,6 +705,10 @@ export class NeuralTtsSpeaker {
         id: loadId,
         config,
         model,
+        // Issue #22 (AC-22.7.2): the pack's configured speaker index flows to
+        // the worker (used for EVERY synth on this pack); undefined for
+        // single-speaker packs = exactly the pre-#22 behavior.
+        speakerId,
         // Issue #16 (AC-1/AC-7): the worker prefixes its error messages with
         // this so the App banner / QA logs identify WHICH voice failed.
         packId: `tts-${lang}-${variant}`.replace('-0', ''),
@@ -843,11 +873,15 @@ export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpea
       const configBytes = requireFile(files, NEURAL_TTS_CONFIG_FILE, packId);
       const modelBytes = requireFile(files, NEURAL_TTS_MODEL_FILE, packId);
       const config = JSON.parse(new TextDecoder().decode(configBytes)) as PiperVoiceConfig;
+      // Issue #22 (AC-22.7.1): multi-speaker packs pin ONE speaker of their
+      // speaker_id_map in the container header (fetch-models.mjs writes it).
+      // Single-speaker packs have no pin -> speakerId undefined.
+      const speakerId = packSpeakerId(container);
       // Piper's length_scale is the INVERSE of the speech rate — set it so
       // the neural voice matches the Web Speech SPEAK_RATE feel (AC-NTTS-6).
       // Per-speaker variants (issue #11) override it per synth request.
       config.inference = { ...config.inference, length_scale: resolveBaseLengthScale(options.lengthScale) };
-      return { config, model: modelBytes.slice().buffer as ArrayBuffer };
+      return { config, model: modelBytes.slice().buffer as ArrayBuffer, speakerId };
     },
   });
 }

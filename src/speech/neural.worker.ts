@@ -28,7 +28,7 @@
 import * as Ort from 'onnxruntime-web';
 import { OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine } from 'piper-tts-web';
 import { MAX_DROP_FRACTION, validPhonemeIds, type PhonemeIdMap } from './phonemeGuard';
-import type { PiperVoiceConfig } from './neural';
+import { resolvePackSpeakerId, type PiperVoiceConfig } from './neural';
 
 /** Voice data handed to the piper engine: [config, onnx model bytes]. */
 type VoiceData = [
@@ -41,6 +41,14 @@ let engine: {
   destroy?: () => void;
 } | null = null;
 let voice: VoiceData | null = null;
+/**
+ * Per-pack speaker pin (issue #22, AC-22.7.2): the speaker index this pack
+ * is configured with, resolved (clamped/wrapped) against the loaded config's
+ * num_speakers — edge case 1: an out-of-range pin wraps, it never crashes
+ * and never silently falls back to a wrong speaker. undefined for packs
+ * without a speaker config = the engine default (pre-#22 behavior).
+ */
+let packSpeaker: number | undefined = undefined;
 /** Pack id of the loaded voice (error observability, issue #16, AC-1/AC-7). */
 let loadedPackId = 'tts-<unknown>';
 /** In-map phoneme token ids of the loaded voice (guard, issue #16). */
@@ -135,6 +143,7 @@ self.onmessage = async (ev: MessageEvent) => {
     model?: ArrayBuffer;
     piperBase?: string;
     onnxBase?: string;
+    speakerId?: number;
     lengthScale?: number;
   };
   try {
@@ -145,6 +154,9 @@ self.onmessage = async (ev: MessageEvent) => {
       voice = [msg.config as VoiceData[0], new Uint8Array(msg.model)];
       baseLengthScale = voice[0].inference?.length_scale ?? null;
       loadedPackId = (msg as { packId?: string }).packId ?? loadedPackId;
+      // Issue #22 (AC-22.7.2 + edge case 1): resolve the pack's speaker pin
+      // against the config's num_speakers (clamp/wrap, never crash).
+      packSpeaker = resolvePackSpeakerId(msg.speakerId, voice[0].num_speakers);
       // The voice's id space (issue #16): every phoneme id the model knows.
       validIds = validPhonemeIds(voice[0].phoneme_id_map as PhonemeIdMap);
       await buildEngine({ piperBase: msg.piperBase, onnxBase: msg.onnxBase });
@@ -164,7 +176,10 @@ self.onmessage = async (ev: MessageEvent) => {
       if (target !== null) {
         voice[0].inference = { ...voice[0].inference, length_scale: target };
       }
-      const res = await engine.generate(String(msg.text), 'voice', 0);
+      // Issue #22 (AC-22.7.2): the pack's configured speaker (multi-speaker
+      // VITS) is used for EVERY synth on this pack; undefined = engine
+      // default speaker, exactly the pre-#22 single-speaker behavior.
+      const res = await engine.generate(String(msg.text), 'voice', packSpeaker);
       const wav = await res.file.arrayBuffer();
       self.postMessage({ type: 'audio', id: msg.id, wav }, [wav]);
       return;

@@ -34,3 +34,11 @@ AC-14 cache-first zero-fetch start; the offline-banner path; single-flight insta
 
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 217/217 ✅ (26 files), build ✅ (11.8 s). CI intentionally not watched.
+
+## QA Verification (issue #10, heads `186f7a4` + `dadb538`) — PASS
+- **Verdict: PASS** (all 6 ACs verified in a clean checkout; one non-blocking defect D1 found and fixed pre-merge).
+- **Gates:** lint PASS · typecheck PASS · `npm test` PASS — **26 files / 218 tests** (3 consecutive green runs) · build PASS.
+- **AC-DL-1..6 all PASS** (plan-only step with zero downloads before consent; cancel = no partial state; switch-consent keeps the working pair; cached pairs = zero prompts + zero network; offline+missing = unchanged no-prompt behavior).
+- **D1 fixed (`dadb538`):** corrupt cached pack during planning → actionable "corrupted … retry" banner instead of silent failure; regression test incl. self-heal (corrupt entry evicted → next plan lists the packs as missing).
+- **Coordinator E2E (real Chrome, fresh profile):** Start → prompt "This needs 2 model packs (tinyasr-de, bergamot-de-en) — ~68 MB" with ZERO downloads before consent; Cancel → nothing; retry → prompt again; Download → exactly 2 packs → session starts automatically.
+- **Follow-ups (non-blocking):** distinct message when a CONSENTED download fails (currently degrades to the offline banner); PR #6 draft/ready wording in body.

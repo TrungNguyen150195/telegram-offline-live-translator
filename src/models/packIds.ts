@@ -1,5 +1,4 @@
-/**
- * Pack-id derivation — the SINGLE source of truth (AC-14).
+/** Pack-id derivation — the SINGLE source of truth (AC-14).
  *
  * Ids must be derivable offline (no manifest fetch) so the cache can be
  * checked before any network access, and they must match the ids published in
@@ -9,6 +8,8 @@
  *   MT:   bergamot-<from>-<to>      (directional — de->en needs bergamot-de-en)
  *   Pivot (de<->vi): two directional MT packs via English, e.g.
  *         de->vi needs bergamot-de-en + bergamot-en-vi.
+ *   LLM (#44): llm-qwen3-0.6b-q4 — one instruct GGUF serving BOTH directions
+ *         of a de<->vi pair in a single direct pass (no English pivot).
  *
  * Note: manifest sha256 checksums remain 000…0 placeholders until the real
  * GitHub Release artifacts ship (declared v1 boundary); the ids, however, are
@@ -16,6 +17,33 @@
  */
 import type { Lang, LangPair } from '../shared/types';
 import { isDirectPair, parsePair } from '../shared/languages';
+
+/**
+ * Issue #44: the on-device LLM translator pack (Qwen3-0.6B-Instruct Q4_K_M
+ * GGUF, ~460 MB, official lmstudio-community Hugging Face build). One GGUF
+ * serves BOTH de->vi and vi->de (and the WebGPU + Wllama-CPU runtimes), so a
+ * de<->vi session needs only the source-language ASR pack + this pack.
+ */
+export const LLM_MT_PACK_ID = 'llm-qwen3-0.6b-q4';
+
+/**
+ * True when the pair is German <-> Vietnamese — the LLM engine's direct
+ * single-pass path (#44). en pairs stay on Bergamot.
+ */
+export function isLlmPair(pair: LangPair): boolean {
+  const { from, to } = parsePair(pair);
+  return (from === 'de' && to === 'vi') || (from === 'vi' && to === 'de');
+}
+
+/**
+ * Required pack ids when the LLM MT path is selected for the pair (#44,
+ * AC-LLM-6): the source ASR pack + the ONE LLM pack — the two Bergamot pivot
+ * legs are NOT required (and the Bergamot engine is not booted).
+ */
+export function requiredPackIdsForLlm(pair: LangPair): string[] {
+  const { from } = parsePair(pair);
+  return [`tinyasr-${from}`, LLM_MT_PACK_ID];
+}
 
 export function requiredPackIds(pair: LangPair): string[] {
   const { from, to } = parsePair(pair);

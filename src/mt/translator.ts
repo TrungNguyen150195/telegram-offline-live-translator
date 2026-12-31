@@ -12,6 +12,14 @@ export interface MtEngine {
   translate(text: string, from: Lang, to: Lang): Promise<string>;
   /** Preload the models required for a pair (no-op when already loaded). */
   loadPair(pair: LangPair): Promise<void>;
+  /**
+   * Optional per-engine pass-structure override (issue #44). Engines whose
+   * pass structure differs from the generic pivotPath walk (the LLM engine's
+   * DIRECT single-pass de<->vi — no English pivot) implement this; the free
+   * translateWithTimings delegates here so the pipeline needs no changes.
+   * The returned passes feed the AC-11 latency recorder as-is.
+   */
+  translateWithTimings?(text: string, from: Lang, to: Lang): Promise<TranslationResult>;
 }
 
 export interface TranslationResult {
@@ -36,6 +44,8 @@ export class PivotTranslator implements MtEngine {
   }
 
   async translateWithTimings(text: string, from: Lang, to: Lang): Promise<TranslationResult> {
+    // Delegate to engines that own their pass structure (#44 direct LLM path).
+    if (this.direct.translateWithTimings) return this.direct.translateWithTimings(text, from, to);
     const path = pivotPath(from, to);
     const passes: PassTiming[] = [];
     let current = text;
@@ -57,6 +67,9 @@ export async function translateWithTimings(
   to: Lang,
   now: () => number = () => performance.now(),
 ): Promise<TranslationResult> {
+  // Delegate to engines that own their pass structure (#44 direct LLM path —
+  // exactly ONE pass for de<->vi, no English pivot legs in the timings).
+  if (engine.translateWithTimings) return engine.translateWithTimings(text, from, to);
   const path = pivotPath(from, to);
   const passes: PassTiming[] = [];
   let current = text;

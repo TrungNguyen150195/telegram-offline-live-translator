@@ -132,7 +132,7 @@ describe('ensureModelsForPair (AC-14/AC-15)', () => {
     expect(result.ok).toBe(true);
     expect(result.offline).toBe(true);
     expect(result.error).toBeNull();
-    expect(fetchFn.calls).toBe(1); // manifest attempted exactly once
+    expect(fetchFn.calls).toBe(2); // override + committed manifest both attempted (issue #38 fall-through)
     expect(requestedUrls).toEqual([]); // no pack download attempted offline
   });
 

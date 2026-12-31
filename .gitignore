@@ -22,3 +22,7 @@ ios/App/App/capacitor.config.json
 ios/App/output/
 ios/DerivedData/
 xcuserdata/
+
+# issue-44: wllama (llama.cpp WASM/WebGPU) runtime assets are fetched locally
+# by `npm run fetch:models` — never committed.
+public/llm/

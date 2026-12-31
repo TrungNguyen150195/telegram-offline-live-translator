@@ -22,6 +22,8 @@
     "@capacitor/cli": "^8.7.2",
     "@capacitor/core": "^8.7.2",
     "@capacitor/ios": "^8.7.2",
+    "@wllama/wllama": "4.1.0",
+    "@wllama/wllama-compat": "4.1.0",
     "piper-tts-web": "^1.1.2",
     "preact": "^10.24.0"
   },

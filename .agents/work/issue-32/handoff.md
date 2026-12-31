@@ -94,3 +94,21 @@
 - **AC Verification Notes:**
 - **Regression Suite Status:**
 - **Failure Details (if FAIL):**
+
+## QA Verification
+- **Verdict:** PASS (independent verification, loop 1 — all 6 ACs verified; diff is exactly the removal surface)
+- **AC Verification Notes:**
+
+| AC | Result | Evidence (independently verified in the diff) |
+|---|---|---|
+| AC-1 Boot = clean slate | PASS | Boot effect: `setCaptions(restoreCaptions(pair))` REMOVED (replaced by the clean-refresh comment); boot never calls `listRecent`. New `tests/app.boot.test.tsx` "App clean boot" block covers ALL required cases with a `Storage.prototype.getItem` spy: demo + chunked (230 seeded → **0** `ul.captions li`, **0** transcript reads, `store.list()` still 230), demo + legacy single-key (25 seeded → 0 captions, 0 reads, legacy key neither read-to-migration nor deleted — still present), Telegram mode with valid auth (230 seeded → 0 captions, 0 reads, storage intact, real Telegram path asserted via no "Demo mode"). |
+| AC-2 Pipeline not seeded | PASS | `initialCaptions: restoreCaptions(pair)` → `initialCaptions: []`; both restore call sites gone (`grep restoreCaptions src/` = only the hoisted definition at App.tsx:62; tests reference it only in a comment). First caption comes from live ASR; in-session stop/start memory semantics (#24 AC-16) untouched — no stop-preserve test or code changed. |
+| AC-3 Chunked writes unchanged | PASS | `src/session/transcripts.ts` diff = doc comments + the `TRANSCRIPT_RESTORE_LIMIT` comment ONLY — chunk keys, one-chunk-per-save, legacy migration, quota taxonomy, corrupt-chunk skip are byte-identical; `tests/session.test.ts` has ZERO diff and passes (batching/quota/corrupt-chunk/legacy-migration/`listRecent`). |
+| AC-4 Watchdog adjustments | PASS | Marker/notice/suppression/timings untouched (`watchdog.test.ts` zero diff, all pass). Toast wording EXACTLY `Restarted to free memory. Captions start fresh.` — appears only at App.tsx:307 (the one toast site) + the updated doc comment in `memoryWatchdog.ts` (BA-specified comment update); old wording `Reloaded to free memory` = zero matches in src/ AND tests/; the no-marker negative assertion updated to the new string; post-reload view asserted 0 captions. |
+| AC-5 In-session window unchanged | PASS | `sessionStore.ts` NOT in the diff — `RESTORE` reducer, `capCaptionWindow`, upsert/eviction/late-drop all byte-identical; `tests/session.test.ts` "caption render window" + "RESTORE caps" tests pass untouched. The App simply never dispatches `RESTORE` anymore (no production feed path). |
+| AC-6 Non-regression | PASS | `npm test` **400/400 passed (36 files)** — `tests/watchdog.test.ts` (#28), #27 caps/eviction, #13/#19, #10 consent, #30 single-voice suites all zero-diff and green; lint ✓, typecheck ✓, build ✓ (12.5 s). |
+
+- **Dev deviation audit (hoisted `restoreCaptions`):** confirmed — moved to a module-level export in `App.tsx` taking the store as a parameter; body is line-identical semantics (listRecent(CAPTION_WINDOW_CAP) → pair filter → transcriptToCaption; try/catch → `[]`); carries the BA's test-only doc comment verbatim; **zero production callers** (both former call sites removed; only the definition remains). `transcriptToCaption`/`listRecent` kept with the BA's doc comments in `transcripts.ts` — per the Coordinator "do not delete mid-issue" decision; flagged for cleanup with a future history UI.
+- **Regression Suite Status:** 400/400 (36 files) · lint ✓ · typecheck ✓ · build ✓.
+- **Repo/release state:** PR #33 still **draft** (OPEN, base main) · `origin/main` = `489e30f` (no #32 commits) · all other branches untouched (`7231618`/`8f9b2b7`/`463b0b5`/`c2b318d`/`8b4b620`) · release `models-v1` now holds exactly the 3 manifest-matching TTS assets (`tts-vi` 54e8617f… ✓, `tts-de` 53f6e09b… ✓, `tts-en` 9bd370d5… ✓; the gated variant-binary deletions + vi replacement were executed outside this PR) — no #32-related release changes.
+- **Failure Details (if FAIL):** none.

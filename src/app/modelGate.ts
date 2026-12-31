@@ -16,6 +16,8 @@ import { AppError, ErrorCode, toAppError } from '../shared/errors';
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { ensurePairModels, fetchManifestWithLocalOverride, requiredPackIds } from '../models/planner';
+import { nativeLlmPackAvailable } from '../models/nativePersist';
+import { LLM_MT_PACK_ID } from '../models/packIds';
 import type { DownloadProgress } from '../models/downloader';
 import { diagLog } from '../shared/diag';
 
@@ -40,6 +42,12 @@ export interface ModelGateDeps {
    * the LLM pack instead of the two Bergamot pivot legs (AC-LLM-6/9).
    */
   packIds?: (pair: LangPair) => string[];
+  /**
+   * Issue #49: runs after a pack's verified install (the LLM pack hands its
+   * bytes to the native llama.cpp plugin exactly once, then the web GGUF
+   * bytes are deleted — AC-NLM-4/OQ-2). Add-on only; never blocks the gate.
+   */
+  afterPackInstall?: (packId: string) => Promise<void>;
 }
 
 export async function ensureModelsForPair(
@@ -54,7 +62,10 @@ export async function ensureModelsForPair(
       (fetchFn) => fetchManifestWithLocalOverride(fetchFn),
       deps.fetchFn ?? fetch,
       deps.onProgress,
-      deps.packIds ? { packIds: deps.packIds } : undefined,
+      {
+        ...(deps.packIds ? { packIds: deps.packIds } : {}),
+        ...(deps.afterPackInstall ? { afterPackInstall: deps.afterPackInstall } : {}),
+      },
     );
     diagLog('gate: ensurePairModels OK');
     return { ok: true, offline: false, error: null };
@@ -134,7 +145,11 @@ export async function planModelsForPair(
   const missingIds: string[] = [];
   try {
     for (const id of ids) {
-      if (!(await deps.store.load(id))) missingIds.push(id);
+      // Issue #49: the LLM pack is "installed" for planning when it is
+      // web-cached OR already persisted as the native sandbox file.
+      const webCached = await deps.store.load(id);
+      const nativeAvailable = !webCached && id === LLM_MT_PACK_ID && (await nativeLlmPackAvailable(deps.store, id));
+      if (!webCached && !nativeAvailable) missingIds.push(id);
     }
   } catch (err) {
     return { complete: false, offline: false, missing: [], totalBytes: 0, error: gateErrorMessage(toAppError(err)) };

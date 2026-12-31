@@ -24,11 +24,31 @@ export interface LlmGenerateRequest {
   temperature?: number;
 }
 
+/**
+ * Issue #49: a reference to the natively persisted GGUF (OQ-2) — the pack id
+ * plus the expected SHA-256. The native runtime loads the model by MMAP-ING
+ * the sandbox file behind this reference; the GGUF bytes NEVER cross the
+ * bridge on a load (AC-NLM-2).
+ */
+export interface LlmModelHandle {
+  packId: string;
+  sha256: string;
+}
+
 export interface LlmRuntime {
-  /** Which runtime flavor this instance runs — drives the engine indicator. */
-  readonly kind: 'webgpu' | 'cpu';
-  /** Load the GGUF weights (bytes from the ModelStore cache — offline). */
-  load(model: Uint8Array | Blob): Promise<void>;
+  /**
+   * Which runtime flavor this instance runs — drives the engine indicator.
+   * Issue #49 adds 'native' (llama.cpp Capacitor plugin, indicator
+   * "LLM · Native") alongside the two wllama WASM flavors.
+   */
+  readonly kind: 'webgpu' | 'cpu' | 'native';
+  /**
+   * Load the GGUF weights. Web flavors take the bytes/file from the
+   * ModelStore cache (offline). The native runtime takes a LlmModelHandle
+   * (mmap from disk, AC-NLM-2); a byte payload is accepted ONLY for the
+   * one-time persist handoff (AC-NLM-4 — never loaded from bytes directly).
+   */
+  load(model: Uint8Array | Blob | LlmModelHandle): Promise<void>;
   /** One bounded generation; resolves with the raw model output. */
   generate(request: LlmGenerateRequest): Promise<string>;
   /** Terminate the runtime worker(s) and free the weights/KV cache. */

@@ -12,11 +12,23 @@ import { AppError, ErrorCode } from '../shared/errors';
 import type { ModelStore } from './store';
 import type { DownloadProgress } from './downloader';
 import { assetUrl } from '../shared/assetUrl';
-import { requiredPackIds, requiredPackIdsForLlm } from './packIds';
+import { requiredPackIds, requiredPackIdsForLlm, LLM_MT_PACK_ID } from './packIds';
+import { nativeLlmPackAvailable } from './nativePersist';
 
 // packIds.ts is the single source of truth for the id convention; re-exported
 // here so planner consumers have one import site.
 export { requiredPackIds };
+
+/**
+ * Issue #49: the LLM pack counts as available for a de<->vi pair when it is
+ * web-cached OR already persisted as the native sandbox file (after the
+ * one-time persist handoff the web GGUF bytes are deleted and only the meta
+ * entry stays — AC-NLM-4/OQ-2).
+ */
+async function isPackAvailable(store: ModelStore, id: string): Promise<boolean> {
+  if (await store.load(id)) return true;
+  return id === LLM_MT_PACK_ID && (await nativeLlmPackAvailable(store, id));
+}
 
 /**
  * AC-14 gate: cache-first readiness check with checksum-verified reads
@@ -36,7 +48,7 @@ export async function packsReadyOrOffline(
   const ids = opts.llm ? requiredPackIdsForLlm(pair) : requiredPackIds(pair);
   const missing: string[] = [];
   for (const id of ids) {
-    if (!(await store.load(id))) missing.push(id);
+    if (!(await isPackAvailable(store, id))) missing.push(id);
   }
   return { ready: missing.length === 0, missing };
 }
@@ -129,14 +141,15 @@ export async function ensurePairModels(
   fetchFn: typeof fetch = fetch,
   onProgress?: (packId: string, p: DownloadProgress) => void,
   // Issue #44: injectable pack-id derivation (LLM-aware set for de<->vi).
-  opts: { packIds?: (pair: LangPair) => string[] } = {},
+  // Issue #49: afterPackInstall — the one-time native persist handoff add-on
+  // (runs after the verified install of the LLM pack, never blocking it).
+  opts: { packIds?: (pair: LangPair) => string[]; afterPackInstall?: (packId: string) => Promise<void> } = {},
 ): Promise<PlanResult> {
   const ids = (opts.packIds ?? requiredPackIds)(pair);
   const cached: string[] = [];
   const missing: string[] = [];
   for (const id of ids) {
-    const data = await store.load(id);
-    if (data) cached.push(id);
+    if (await isPackAvailable(store, id)) cached.push(id);
     else missing.push(id);
   }
   if (missing.length === 0) return { offline: false, cached, installed: [] };
@@ -155,6 +168,9 @@ export async function ensurePairModels(
     }
     await store.install(pack, onProgress ? (p) => onProgress(id, p) : undefined);
     installed.push(id);
+    // Issue #49 add-on (AC-NLM-4): the verified bytes are handed to the
+    // native plugin exactly once, then the web GGUF copy is deleted (OQ-2).
+    await opts.afterPackInstall?.(id);
   }
   return { offline: false, cached, installed };
 }

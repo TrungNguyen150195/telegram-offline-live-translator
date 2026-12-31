@@ -8,6 +8,7 @@
  *   errors    -> mic denied (AC-12), offline (AC-14), backgrounded (AC-16)
  */
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Capacitor } from '@capacitor/core';
 import { initTelegramApp, registerBackgroundingHooks } from '../telegram/webapp';
 import { authenticateSession } from '../telegram/session';
 import { detectFeatures, probeEnvironment } from '../features/detect';
@@ -206,6 +207,15 @@ export function App() {
       // zero transcript reads. Persisted transcripts stay storage-only (#24
       // machinery kept); they are never auto-rendered on boot.
       setScreen({ kind: 'ready' });
+      // Issue #40 device verification: ?selftest=1 (or a VITE_SELFTEST=1 build)
+      // runs the real translation pipeline end-to-end (no mic) and logs
+      // [selftest] steps to the console.
+      if (
+        new URLSearchParams(window.location.search).has('selftest') ||
+        import.meta.env.VITE_SELFTEST === '1'
+      ) {
+        import('./selfTest').then(({ runSelfTest }) => runSelfTest('de->vi'));
+      }
     })();
   }, []);
 
@@ -241,7 +251,13 @@ export function App() {
   // AC-NTTS-2: one-click neural-voice download offer. Fired (once per
   // language) when TTS speaks but the tts-<lang> pack is missing; offline
   // manifest failures keep the Web Speech fallback with no offer.
+  // Issue #40 device finding: in the native iOS shell the piper voice
+  // (~60 MB) + onnxruntime spike the WKWebView WebContent process past its
+  // jetsam budget while ASR+MT models are resident — the OS kills the
+  // process and the session resets. The system voice (Web Speech) is the
+  // memory-safe path there, so the offer is suppressed when native.
   async function offerNeuralVoice(lang: Lang): Promise<void> {
+    if (Capacitor.isNativePlatform()) return;
     if (neuralOfferRef.current || downloadRef.current) return;
     try {
       const manifest = await fetchManifestWithLocalOverride(fetch);
@@ -276,6 +292,13 @@ export function App() {
 
   /** Scan installed tts-<lang> packs into the neural speaker's routing view. */
   async function refreshNeuralPacks(neural: NeuralTtsSpeaker): Promise<void> {
+    // Issue #40: in the native iOS shell the piper voice is never routed to
+    // (see offerNeuralVoice) — even an already-cached pack stays unused so a
+    // cached download cannot push WebContent past the jetsam budget.
+    if (Capacitor.isNativePlatform()) {
+      await neural.refreshInstalled(async () => []);
+      return;
+    }
     const store = new ModelStore(new CacheStoragePackCache());
     await neural.refreshInstalled(async () => (await store.listInstalled()).map((m) => m.id));
   }

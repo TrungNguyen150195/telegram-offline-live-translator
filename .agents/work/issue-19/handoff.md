@@ -2,7 +2,7 @@
 - **Type:** Bug (performance + residual skipping)
 - **Issue:** #19 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/19)
 - **Branch:** additional commits on PR #12 branch `feat/issue-11-per-speaker-voices` (PR body will gain `Fixes #19`)
-- **Current Stage:** DEV
+- **Current Stage:** QA
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -50,9 +50,15 @@
   2. QUEUE_CAP 5: recommended; the cap is a dev-tunable constant, not a business rule, but note the trade-off (higher cap = fewer skips, more speech lag behind captions under sustained bursts).
 ## Dev Implementation
 - **Root Cause / Design Approach:**
-- **Files Changed:**
+  - **Pipelining (AC-1/AC-2, pre-roll depth 1):** the single-slot `run()` was split into independently awaitable stages: `synthesize()` (worker select + synth post + wav wait, epoch-checked) and `playAndFinish()` (unchanged). New state: `active = { req, epoch, stage: 'synth'|'play' }` (one slot, stage-gated) and `preroll = { req, epoch, plan, wav }` (the queue head synthesizing ahead). `pump()` starts the active line when the slot is free and calls `maybePreroll()` — which shifts the queue head ONLY while a line is PLAYING (no two concurrent synths) — stashing its wav; on the active line's playback end `finishActive -> pump -> promotePreroll()` starts the pre-rolled line's playback immediately (zero synth wait). If the pre-roll was still in flight at promotion, its wav arrival starts playback directly (`drivePreroll` sees the active slot is its own); if playback ended first, `promotePreroll` plays the stashed wav.
+  - **Epoch safety (AC-3):** `cancel()/reset()` now also clear the pre-roll slot; a late pre-roll wav finds no pre-roll slot and no active slot of its own -> dropped, never played (no ghost audio). Synth waiters are cleaned by the existing `disposeWorker()`.
+  - **Plan lock (AC-4):** `voicePlan()` (variant + absolute lengthScale per #18) is resolved at the line's SYNTHESIS start — fresh-active in `startActive`, pre-roll in `maybePreroll` — and carried through `synthesize()`; a slider change or re-plan never mutates in-flight or pre-rolled audio (next-speak policy unchanged).
+  - **Cap + observability (AC-5/AC-6):** `QUEUE_CAP = 5` (1 active + 4 pending; pending counts queued lines AND the pre-rolled head — evicting the pre-rolled head discards its synth and frees its dedupe mark per #13 un-poisoning). Every eviction increments the exported `evictionCounter` and emits a `console.debug` (segment id, queue size, lang); no user-facing banner.
+- **Files Changed:** `src/speech/neural.ts` (pipeline restructure + cap + counter), `tests/tts-pipeline.test.ts` (new), `tests/tts-queue.test.ts` (three cap-dependent tests updated to cap-5 semantics — the #13 rules themselves unchanged).
 - **Tests Added & Executed:**
-- **GitHub PR:**
+  - `tests/tts-pipeline.test.ts` (9): next synth posted while the current line plays + playback of N+1 with no additional synth round-trip (slow held-release fake worker); pre-roll in flight at promotion plays right after its synth lands (no second synth); cancel/reset discards an in-flight pre-roll — wav never plays, playback stopped, fresh speak works; plan lock under a #18 slider change (locked 1/1.15 pre-roll vs 1/2 next speak); QUEUE_CAP = 5 + oldest-pending eviction INCLUDING the pre-rolled head + re-dispatch after eviction; eviction counter + debug log (segment/lang, exactly one call); failed pre-roll -> onSynthesisError without interrupting the playing line; dedupe + per-variant cache reuse across pre-rolls (each variant loaded once).
+  - Full gates: `npm test` **362 passed / 38 files** (353 + 9); `npm run lint`, `npm run typecheck`, `npm run build` all exit 0.
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (body has `Fixes #19`)
 
 ## QA Verification
 - **Verdict:** PENDING

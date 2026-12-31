@@ -76,8 +76,10 @@ export class FallbackMtEngine implements MtEngine {
   }
 
   dispose(): void {
-    this.active.dispose();
-    if (this.fallback && this.fallback !== this.active) this.fallback.dispose();
+    // Tear down BOTH engines: the primary (even when it failed earlier —
+    // its runtime/worker must not leak) and the fallback, when engaged.
+    this.opts.primary.dispose();
+    this.fallback?.dispose();
     this.fallback = null;
     this.active = this.opts.primary;
   }

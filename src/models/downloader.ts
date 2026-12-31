@@ -1,12 +1,22 @@
 /**
- * Resumable model downloader with progress (AC-9).
- * Downloads from GitHub Releases, reports progress, resumes via HTTP Range
- * from a previous partial buffer, and verifies the SHA-256 checksum before
- * the bytes are handed to the installer.
+ * Resumable, STREAMING model downloader with progress (AC-9).
+ *
+ * Issue #46 (AC-DL-L2): the body is streamed into ONE preallocated
+ * Uint8Array(totalBytes) written chunk-by-chunk, and the SHA-256 is computed
+ * INCREMENTALLY over the stream chunks while they arrive. The previous
+ * accumulate-all-chunks -> concat -> full-buffer crypto.subtle pipeline
+ * tripled the peak heap (~1.45 GB for the 484 MB LLM pack) and jetsamed
+ * WKWebView right at the end of the download. The peak is now exactly one
+ * totalBytes buffer; the pathological cases (unknown/lying totalBytes) grow
+ * the buffer geometrically instead of accumulating a chunks array.
+ *
+ * Resume semantics are unchanged (AC-9): a partial prefix is resumed via
+ * HTTP Range (server 206) and folded into the SAME incremental hash, so the
+ * digest still covers the complete file. The checksum is verified BEFORE any
+ * byte is handed to the installer (AC-9/AC-DL-L3).
  */
-import { diagLog } from '../shared/diag';
 import { AppError, ErrorCode } from '../shared/errors';
-import { sha256Hex } from './checksum';
+import { IncrementalSha256 } from './sha256';
 
 export interface DownloadProgress {
   receivedBytes: number;
@@ -25,11 +35,33 @@ export interface DownloadOptions {
   decoder?: (body: ReadableStream<Uint8Array>) => AsyncIterable<Uint8Array>;
 }
 
+export interface DownloadResult {
+  data: Uint8Array;
+  /** Verified SHA-256 of the COMPLETE file (== expectedSha256). */
+  sha256: string;
+}
+
+/** Fallback capacity when the manifest advertises no size (grown on demand). */
+const UNKNOWN_SIZE_INITIAL_BYTES = 1024 * 1024;
+
 export class Downloader {
-  private lastQuarter = 0; // [diag] per-download milestone tracker
+  /**
+   * Optional instance-level fetch (tests / embedders). Per-call opts.fetchFn
+   * still wins; the global fetch remains the production default.
+   */
+  constructor(private readonly defaultFetchFn?: typeof fetch) {}
+
   async download(url: string, opts: DownloadOptions): Promise<Uint8Array> {
-    this.lastQuarter = 0; // [diag] per-download milestone tracker
-    const fetchFn = opts.fetchFn ?? fetch;
+    return (await this.downloadWithDigest(url, opts)).data;
+  }
+
+  /**
+   * Streaming download that also returns the verified digest, so the caller
+   * (ModelStore) can hand it to the atomic installer and the publish phase
+   * needs NO second full-buffer hash cycle (AC-DL-L3, issue #46).
+   */
+  async downloadWithDigest(url: string, opts: DownloadOptions): Promise<DownloadResult> {
+    const fetchFn = opts.fetchFn ?? this.defaultFetchFn ?? fetch;
     const headers: Record<string, string> = {};
     if (opts.resumeFrom && opts.resumeFrom.byteLength > 0) {
       headers.Range = `bytes=${opts.resumeFrom.byteLength}-`;
@@ -51,8 +83,13 @@ export class Downloader {
         ? opts.resumeFrom
         : new Uint8Array(0);
 
-    const chunks: Uint8Array[] = [resumed];
     let received = resumed.byteLength;
+    // ONE preallocated buffer for the whole file (AC-DL-L2). totalBytes is the
+    // FULL advertised size — under a resume it already covers the prefix.
+    let buffer: Uint8Array<ArrayBuffer> = new Uint8Array(initialCapacity(received, opts.totalBytes));
+    buffer.set(resumed, 0);
+    const hash = new IncrementalSha256();
+    hash.update(resumed);
     opts.onProgress?.({ receivedBytes: received, totalBytes: opts.totalBytes, fraction: opts.totalBytes > 0 ? received / opts.totalBytes : 0 });
 
     const body = res.body;
@@ -61,36 +98,35 @@ export class Downloader {
 
     try {
       for await (const chunk of stream) {
-        chunks.push(chunk);
+        if (received + chunk.byteLength > buffer.byteLength) {
+          // Pathological only (server overruns the advertised size, or the
+          // manifest advertised 0): grow geometrically instead of accumulating.
+          buffer = growBuffer(buffer, received + chunk.byteLength);
+        }
+        buffer.set(chunk, received);
+        hash.update(chunk);
         received += chunk.byteLength;
         opts.onProgress?.({
           receivedBytes: received,
           totalBytes: opts.totalBytes,
           fraction: opts.totalBytes > 0 ? received / opts.totalBytes : 0,
         });
-        // [diag] milestone log every 25% (issue #46 investigation)
-        const quarter = Math.floor((received / Math.max(1, opts.totalBytes)) * 4);
-        if (quarter > (this.lastQuarter ?? 0)) {
-          this.lastQuarter = quarter;
-          // [diag] on-screen milestone (issue #46 investigation)
-          diagLog(`download ${(received / 1048576).toFixed(0)} MB / ${(opts.totalBytes / 1048576).toFixed(0)} MB`);
-          console.debug(`[model-gate] download progress: ${received} / ${opts.totalBytes} bytes`);
-        }
       }
     } catch (err) {
       throw new AppError(ErrorCode.NetworkOffline, 'Connection lost during download', true, err);
     }
 
-    const data = concat(chunks);
-    const actual = await sha256Hex(data);
-    if (actual.toLowerCase() !== opts.expectedSha256.toLowerCase()) {
+    // Incremental digest over the streamed chunks — NO concat, NO full-buffer
+    // crypto.subtle copy (AC-DL-L2).
+    const sha256 = hash.digestHex();
+    if (sha256.toLowerCase() !== opts.expectedSha256.toLowerCase()) {
       throw new AppError(
         ErrorCode.ChecksumMismatch,
-        `Checksum mismatch for ${url}: expected ${opts.expectedSha256}, got ${actual}`,
+        `Checksum mismatch for ${url}: expected ${opts.expectedSha256}, got ${sha256}`,
         true,
       );
     }
-    return data;
+    return { data: received === buffer.byteLength ? buffer : buffer.subarray(0, received), sha256 };
   }
 
   private async *iterate(body: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
@@ -107,13 +143,14 @@ export class Downloader {
   }
 }
 
-function concat(chunks: Uint8Array[]): Uint8Array {
-  const total = chunks.reduce((n, c) => n + c.byteLength, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
+/** Known advertised size -> ONE exact allocation; unknown -> grown on demand. */
+function initialCapacity(resumedBytes: number, totalBytes: number): number {
+  if (totalBytes > 0) return Math.max(totalBytes, resumedBytes);
+  return Math.max(resumedBytes, UNKNOWN_SIZE_INITIAL_BYTES);
+}
+
+function growBuffer(current: Uint8Array, needed: number): Uint8Array<ArrayBuffer> {
+  const next = new Uint8Array(Math.max(current.byteLength * 2, needed));
+  next.set(current, 0);
+  return next;
 }

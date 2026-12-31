@@ -12,6 +12,7 @@ import {
   NEURAL_TTS_MODEL_FILE,
   NEURAL_TTS_CONFIG_FILE,
   NeuralTtsSpeaker,
+  SPOKEN_DEDUPE_CAP,
   createAdaptiveSpeaker,
   createNeuralTtsSpeaker,
   type NeuralAudioBackend,
@@ -538,5 +539,62 @@ describe('NeuralTtsSpeaker asset-base resolution (worker cannot resolve vite "./
     const load = workers[0].sent.find((m) => m.type === 'load') as unknown as { piperBase: string; onnxBase: string };
     expect(load.piperBase).toBe('https://app.example.tg/base/wasm/piper/');
     expect(load.onnxBase).toBe('https://app.example.tg/base/wasm/piper/onnx/');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #24 (AC-3): the spoken-dedupe Set is pruned oldest-first past
+// SPOKEN_DEDUPE_CAP; queue semantics (#13/#19) and recent dedupe unchanged.
+// ---------------------------------------------------------------------------
+describe('NeuralTtsSpeaker bounded spoken set (issue #24, AC-3)', () => {
+  it('prunes the oldest spoken ids past the cap without re-speaking recent lines', async () => {
+    const played: string[] = [];
+    const backend: NeuralAudioBackend = {
+      play: async (wav, onEnded) => {
+        played.push(new TextDecoder().decode(wav));
+        queueMicrotask(onEnded); // playback "ends" immediately: queue drains
+        return { stop() {} };
+      },
+    };
+    const speaker = new NeuralTtsSpeaker({
+      createWorker: () => new FakeNeuralWorker(),
+      loadVoice: async () => ({ config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) }),
+      audio: backend,
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+
+    const total = SPOKEN_DEDUPE_CAP + 5;
+    for (let i = 0; i < total; i++) {
+      speaker.speakFinalized(`s${i}`, `line ${i}`, 'vi');
+      await flushAsync();
+    }
+    await flushAsync();
+
+    const spoken = (speaker as unknown as { spoken: Set<string> }).spoken;
+    expect(spoken.size).toBeLessThanOrEqual(SPOKEN_DEDUPE_CAP);
+    expect(spoken.has(`s${total - 1}`)).toBe(true); // recent ids retained
+    expect(spoken.has('s0')).toBe(false); // oldest pruned
+    // Exactly-once semantics intact: every line spoken exactly once.
+    expect(played).toHaveLength(total);
+    expect(new Set(played).size).toBe(total);
+  });
+
+  it('pruning never frees the dedupe mark of a queued/active line', async () => {
+    // Hold synthesis so the active line stays in its synth stage while the
+    // spoken set would (hypothetically) cross the prune threshold.
+    const { speaker, workers, endFirst } = makeNeural({
+      configure: (w) => {
+        w.holdSynth = true;
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('active', 'held', 'vi');
+    await waitUntil(() => workers[0]?.sent.some((m) => m.type === 'synth'), 'synth');
+    // A late re-dispatch of the ACTIVE segment must still be deduped.
+    speaker.speakFinalized('active', 'held', 'vi');
+    expect((speaker as unknown as { spoken: Set<string> }).spoken.has('active')).toBe(true);
+    workers[0].holdSynth = false;
+    endFirst();
+    await flushAsync();
   });
 });

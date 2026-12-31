@@ -4,6 +4,20 @@
  */
 import type { Caption, LangPair, SessionPhase } from '../shared/types';
 
+/**
+ * Issue #24 (AC-1): render-state caption window. At most the most recent
+ * CAPTION_WINDOW_CAP captions are held in memory / rendered; older entries
+ * are evicted from render state but stay in persistence (transcripts).
+ */
+export const CAPTION_WINDOW_CAP = 200;
+
+/** Bounded-window helper: keep only the most recent CAPTION_WINDOW_CAP entries. */
+export function capCaptionWindow(captions: Caption[]): Caption[] {
+  return captions.length > CAPTION_WINDOW_CAP
+    ? captions.slice(captions.length - CAPTION_WINDOW_CAP)
+    : captions;
+}
+
 export interface SessionState {
   pair: LangPair;
   phase: SessionPhase;
@@ -31,6 +45,15 @@ export type SessionAction =
        * touches `translatedText`, and never reaches TTS / latency metrics.
        */
       provisional?: boolean;
+    }
+  | {
+      /**
+       * Issue #24 (AC-2): boot restore. Seeds render state from persisted
+       * transcripts; the reducer caps the restored list to the most recent
+       * CAPTION_WINDOW_CAP entries (full history stays in storage).
+       */
+      type: 'RESTORE';
+      captions: Caption[];
     };
 
 export function initialSessionState(pair: LangPair = 'de->en'): SessionState {
@@ -39,7 +62,13 @@ export function initialSessionState(pair: LangPair = 'de->en'): SessionState {
 
 function upsertCaption(captions: Caption[], caption: Caption): Caption[] {
   const idx = captions.findIndex((c) => c.id === caption.id);
-  if (idx === -1) return [...captions, caption];
+  if (idx === -1) {
+    // Issue #24 (AC-1): bounded append — evicting the OLDEST caption keeps
+    // render state flat; the evicted segment stays in persisted transcripts.
+    // A late update targeting an evicted id is then dropped by TRANSLATED
+    // (idx === -1) — no phantom re-insertion (BA edge case).
+    return capCaptionWindow([...captions, caption]);
+  }
   const next = captions.slice();
   next[idx] = { ...next[idx], ...caption };
   return next;
@@ -107,6 +136,11 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
         }),
       };
     }
+    case 'RESTORE':
+      // Issue #24 (AC-2): boot restore keeps only the most recent window in
+      // memory; nothing is deleted from storage. Generation/phase untouched
+      // so a restored caption can never shadow a live session's stale-guard.
+      return { ...state, captions: capCaptionWindow(action.captions) };
     case 'TRANSLATED': {
       if (action.generation !== state.generation) return state;
       const idx = state.captions.findIndex((c) => c.id === action.segmentId);

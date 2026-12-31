@@ -10,7 +10,8 @@ import type { LatencyRecorder } from '../shared/latency';
 import type { LangPair } from '../shared/types';
 import { parsePair } from '../shared/languages';
 import { translateWithTimings, type MtEngine } from '../mt/translator';
-import { reduceSession, type SessionState, type SessionAction } from '../session/sessionStore';
+import { reduceSession, capCaptionWindow, type SessionState, type SessionAction } from '../session/sessionStore';
+import type { Caption } from '../shared/types';
 
 export interface PipelineDeps {
   /** Factory must wire the callbacks into the engine. */
@@ -38,7 +39,15 @@ export interface PipelineDeps {
     translatedText: string,
     pair: LangPair,
     speakerId?: number,
+    /** Finalized source text — used by the app to persist the transcript. */
+    sourceText?: string,
   ) => void;
+  /**
+   * Issue #24 (AC-2): captions restored from persisted transcripts at
+   * boot/session start. Capped to the most recent CAPTION_WINDOW_CAP by the
+   * session store; the full history stays in storage.
+   */
+  initialCaptions?: Caption[];
   /**
    * Pair the pipeline starts in. MUST be the user's currently selected pair —
    * a pre-Start selection never goes through switchPair, so without this the
@@ -80,6 +89,32 @@ export const PROVISIONAL_THROTTLE_MS = 700;
 
 /** Min char-length growth for a partial change to count as "material". */
 const PROVISIONAL_MIN_LENGTH_DELTA = 8;
+
+/**
+ * Issue #24: per-segment bookkeeping caps. A multi-hour session must not
+ * grow these maps/sets without bound; the OLDEST entries are evicted
+ * oldest-first once the cap is exceeded. Segment ids are never revisited
+ * after ~500 newer segments, so eviction is invisible to live behavior.
+ */
+export const PIPELINE_BOOKKEEPING_CAP = 500;
+
+/** Evict the oldest entries of a string-keyed Map (insertion order) down to `cap`. */
+function pruneMapOldest<V>(map: Map<string, V>, cap: number): void {
+  while (map.size > cap) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+  }
+}
+
+/** Evict the oldest entries of a Set (insertion order) down to `cap`. */
+function pruneSetOldest(set: Set<string>, cap: number): void {
+  while (set.size > cap) {
+    const oldest = set.keys().next();
+    if (oldest.done) break;
+    set.delete(oldest.value);
+  }
+}
 
 /**
  * Look-back window for labeling a segment's FIRST partial (issue #11): the
@@ -152,13 +187,27 @@ export class AsrPipeline {
     this.state = {
       pair: deps.initialPair ?? 'de->en',
       phase: 'idle',
-      captions: [],
+      // Issue #24 (AC-2): boot-restore captions, already capped to the
+      // bounded render window by capCaptionWindow.
+      captions: capCaptionWindow(deps.initialCaptions ?? []),
       generation: 0,
     };
   }
 
   getState(): SessionState {
     return this.state;
+  }
+
+  /**
+   * Issue #24 observability: live sizes of the per-segment bookkeeping
+   * (bounded by PIPELINE_BOOKKEEPING_CAP) — used by headless QA checks.
+   */
+  bookkeepingSizes(): { provisional: number; finalizedSegments: number; speakerLabels: number } {
+    return {
+      provisional: this.provisional.size,
+      finalizedSegments: this.finalizedSegments.size,
+      speakerLabels: this.speakerLabels.size,
+    };
   }
 
   private dispatch(action: SessionAction): void {
@@ -240,6 +289,8 @@ export class AsrPipeline {
     if (label === null && engineSpeakerId !== undefined) label = engineSpeakerId;
     if (label === null) return null;
     this.speakerLabels.set(segmentId, label);
+    // Issue #24: bounded bookkeeping.
+    pruneMapOldest(this.speakerLabels, PIPELINE_BOOKKEEPING_CAP);
     return label;
   }
 
@@ -286,6 +337,15 @@ export class AsrPipeline {
     if (!st) {
       st = { lastDispatchedAt: 0, lastScheduledText: null, inFlight: false, dirty: false, pendingText: null };
       this.provisional.set(segmentId, st);
+      // Issue #24: bounded bookkeeping — never evict an in-flight segment's
+      // state (its dirty re-run lives there).
+      if (this.provisional.size > PIPELINE_BOOKKEEPING_CAP) {
+        for (const [oldId, oldSt] of this.provisional) {
+          if (this.provisional.size <= PIPELINE_BOOKKEEPING_CAP) break;
+          if (oldSt.inFlight) continue;
+          this.provisional.delete(oldId);
+        }
+      }
     }
     if (st.inFlight) {
       st.dirty = true;
@@ -351,6 +411,9 @@ export class AsrPipeline {
     // From here on, the FINAL owns this segment: any in-flight or later
     // provisional result is dead and must not overwrite the final (AC-PT-2).
     this.finalizedSegments.add(segmentId);
+    // Issue #24: bounded bookkeeping (oldest segment ids evicted; ids are
+    // never revisited that far back in a live session).
+    pruneSetOldest(this.finalizedSegments, PIPELINE_BOOKKEEPING_CAP);
     const speakerId = this.speakerFor(segmentId, engineSpeakerId, startMs, endMs);
     this.dispatch({ type: 'FINAL', segmentId, text, pair, generation, speakerId });
 
@@ -368,7 +431,9 @@ export class AsrPipeline {
           this.deps.latency.markSegmentFinalized(segmentId, result.passes);
           this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
           this.deps.latency.markTranslationRendered(segmentId);
-          this.deps.onTranslated?.(segmentId, result.text, pair, speakerId ?? undefined);
+          // Issue #24: source text travels along so the app can persist the
+          // full transcript history (persistence is never window-capped).
+          this.deps.onTranslated?.(segmentId, result.text, pair, speakerId ?? undefined, text);
         })(),
         timeoutMs,
         `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,

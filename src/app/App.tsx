@@ -34,6 +34,8 @@ import { VariantOfferPolicy } from '../speech/variantOffer';
 import { decideVariantOffer, installVariantPack } from './variantOfferFlow';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
+import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
+import { TranscriptsStore, transcriptToCaption } from '../session/transcripts';
 import type { Lang } from '../shared/types';
 
 type Screen =
@@ -57,6 +59,30 @@ export function App() {
   const [engineMode, setEngineMode] = useState<EngineMode>('mock');
   const [engineError, setEngineError] = useState<string | null>(null);
   const [switchingPair, setSwitchingPair] = useState(false);
+  // Issue #24 (AC-6): transcript persistence failures surface as an
+  // actionable banner — never a crash, and the session continues.
+  const [storageError, setStorageError] = useState<string | null>(null);
+
+  // Issue #24: transcript persistence/restore (own namespace, separate from
+  // the model cache). Full history is persisted; only the render window
+  // (CAPTION_WINDOW_CAP) is ever held in memory.
+  const transcriptsRef = useRef<TranscriptsStore | null>(null);
+  function transcripts(): TranscriptsStore {
+    if (!transcriptsRef.current) transcriptsRef.current = new TranscriptsStore();
+    return transcriptsRef.current;
+  }
+
+  /** Issue #24 (AC-2): capped restore of persisted history for the pair. */
+  function restoreCaptions(forPair: LangPair): Caption[] {
+    try {
+      return transcripts()
+        .listRecent(CAPTION_WINDOW_CAP)
+        .filter((t) => t.pair === forPair)
+        .map(transcriptToCaption);
+    } catch {
+      return []; // restore is best-effort; never blocks boot or a session
+    }
+  }
 
   // Issues #7 + #9: speak finalized translations aloud. The facade routes
   // per-speak: neural Piper voice when the tts-<lang> pack is installed,
@@ -163,6 +189,9 @@ export function App() {
       } else {
         setDemoMode(true);
       }
+      // Issue #24 (AC-2): boot restore — at most the most recent
+      // CAPTION_WINDOW_CAP entries enter memory; storage stays untouched.
+      setCaptions(restoreCaptions(pair));
       setScreen({ kind: 'ready' });
     })();
   }, []);
@@ -321,6 +350,7 @@ export function App() {
   async function startSession() {
     setMicError(null);
     setDownloadError(null);
+    setStorageError(null);
     // Issue #10 (AC-DL-1/5/6): plan first — cached pairs start with zero
     // prompts and zero downloads; missing+online packs require consent;
     // offline+missing keeps the non-blocking banner path (no prompt).
@@ -363,6 +393,9 @@ export function App() {
     engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
       initialPair: pair, // honor a pre-Start pair selection (AC-8 start state)
+      // Issue #24 (AC-2): restore the persisted history window into pipeline
+      // state so the display survives Start/stop cycles (storage keeps all).
+      initialCaptions: restoreCaptions(pair),
       getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
       getMtEngine: (p) => engineCtx.getMt(p),
       latency,
@@ -383,8 +416,27 @@ export function App() {
       // language of the pair (never partials — this only fires on
       // TRANSLATED), with the segment's diarized speaker identity so each
       // speaker gets a distinct local voice (AC-7..AC-11).
-      onTranslated: (segmentId, translatedText, translatedPair, speakerId) => {
+      onTranslated: (segmentId, translatedText, translatedPair, speakerId, sourceText) => {
         speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to, speakerId);
+        // Issue #24 (AC-1/AC-5): every finalized segment is appended to the
+        // persisted transcript — full history, including segments already
+        // evicted from the render window. Batched + quota-safe (AC-6): a
+        // storage failure shows the actionable banner and NEVER aborts
+        // playback or ASR.
+        try {
+          transcripts().save({
+            pair: translatedPair,
+            text: sourceText ?? '',
+            translatedText,
+          });
+        } catch (err) {
+          const appErr = toAppError(err);
+          setStorageError(
+            appErr.code === ErrorCode.StorageQuotaExceeded
+              ? 'Transcript storage is full. Captions and speech keep working; free up space to keep saving transcripts.'
+              : `${appErr.message} Transcripts may not be saved.`,
+          );
+        }
         // Issue #14 (AC-5): once a SECOND distinct speaker was voiced, offer
         // the variant voice pack — exactly once per language (Decline keeps
         // the single-voice pitch/length-scale fallback; never re-offered).
@@ -559,6 +611,14 @@ export function App() {
         <div class="banner warn" role="status" aria-live="polite">
           Translation problem: {mtError}{' '}
           <button class="link" onClick={() => setMtError(null)}>Dismiss</button>
+        </div>
+      )}
+      {/* Issue #24 (AC-6): quota-safe transcript persistence — visible,
+          dismissible, non-fatal; the session continues unaffected. */}
+      {storageError && (
+        <div class="banner warn" role="status" aria-live="polite">
+          {storageError}{' '}
+          <button class="link" onClick={() => setStorageError(null)}>Dismiss</button>
         </div>
       )}
       {engineError && <div class="banner warn">{engineError}</div>}

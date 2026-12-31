@@ -17,6 +17,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { h, render } from 'preact';
 import { App } from '../src/app/App';
+import { TranscriptsStore } from '../src/session/transcripts';
 
 const containers: HTMLElement[] = [];
 
@@ -140,5 +141,37 @@ describe('App boot gate (amended AC-2 / AC-13)', () => {
     await waitFor(container, 'Unsupported client');
     expect(container.textContent).toContain('Telegram client >= 7.0');
     expect(container.textContent).toContain('6.0');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #24 (AC-2): boot restore — at most the most recent 200 persisted
+// entries enter render state; storage keeps the full history untouched.
+// ---------------------------------------------------------------------------
+describe('App boot restore (issue #24, AC-2)', () => {
+  it('restores at most the most recent 200 captions and deletes nothing', async () => {
+    window.localStorage.clear();
+    stubTelegram({ initData: '', version: '6.0' });
+    stubCapabilities();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }));
+
+    const store = new TranscriptsStore(window.localStorage as unknown as Storage);
+    const total = 230;
+    for (let i = 0; i < total; i++) {
+      store.save({ pair: 'de->en', text: `old caption ${i}`, translatedText: `trans ${i}` });
+    }
+
+    const container = mountApp();
+    await waitFor(container, 'Live Translator');
+
+    const items = container.querySelectorAll('ul.captions li');
+    expect(items.length).toBe(200); // window cap, not 230
+    expect(items[0].textContent).toContain('old caption 30'); // oldest 30 evicted
+    expect(items[199].textContent).toContain('old caption 229');
+    // Storage still holds the FULL history (nothing deleted at boot).
+    expect(store.list()).toHaveLength(total);
+    window.localStorage.clear();
   });
 });

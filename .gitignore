@@ -11,3 +11,7 @@ models-local/
 public/wasm/
 public/models/*.pack
 public/models/manifest.local.json
+
+# issue-22 phase 1: local audition samples (WAVs, manifest, README) are never
+# committed — user listens locally and picks a winner (AC-22.4).
+audition/

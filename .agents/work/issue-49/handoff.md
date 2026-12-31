@@ -75,7 +75,57 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/50 (Draft; body contains "Closes #49" + device-QA checklist for AC-NLM-15..18). Head: `c2b7d2a` (before the handoff commit).
 
 ## QA Verification
-- **Verdict:** PENDING
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+
+**QA stage:** Verified independently against the real diff (`7d96e42` merge-base → head `24a92b3`, PR #50) — every AC re-derived from the actual code/diff and tests, all gates re-run fresh in this session. Prose not trusted.
+
+### Verdict: PASS (headless scope, AC-NLM-1..14)
+
+Mandatory follow-up before the PR leaves Draft: AC-NLM-15..18 device QA per the PR checklist (correctly not claimed anywhere).
+
+### AC Verification Matrix
+
+| AC | Verdict | Evidence (re-derived from code/diff, not prose) |
+|----|---------|--------------------------------------------------|
+| AC-NLM-1 | PASS | `src/mt/llm/runtime.ts`: `LlmRuntime.kind` extended with `'native'`, new `LlmModelHandle {packId, sha256}`, `load(model: Uint8Array \| Blob \| LlmModelHandle)` — same interface seam. `createNativeLlamaRuntime` (src/mt/llm/nativeLlama.ts) is contract-compatible; `LlmMtEngine`/`FallbackMtEngine`/prompt-strip-sanitize diffs are additive only (optional `loadPackHandle` dep). `tests/native-llm.test.ts` (35 tests, count verified) drives the REAL engine chain headless via a scripted `FakeLlamaBridge`, incl. end-to-end translate through `LlmMtEngine` + `FallbackMtEngine` with a native primary. |
+| AC-NLM-2 | PASS | JS side: handle path issues only `nativeModelStatus({packId, sha256})` + `loadModel({packId, sha256, nCtx})` — test asserts zero byte payloads and zero persist calls on the load path; `LlmMtEngine` tries the handle first (reference-first load). Swift side: `loadModel` receives only packId/sha256/nCtx, verifies full-file SHA-256, then mmaps (`use_mmap = true` in `LlamaCppCoreImpl`; real `mmap(2)` in the stub). No GGUF-byte parameter exists on any load surface, JS or Swift. |
+| AC-NLM-3 | PASS (headless contract) | Plugin `generate` runs on a serial background `inferenceQueue` + `Task.detached` (never main); JS awaits the bridge promise. Headless contract asserted (async resolution, bounded params passthrough). Device responsiveness belongs to AC-NLM-16. |
+| AC-NLM-4 | PASS | `NativeModelPersistor.doPersist`: status check first (idempotent — skips when persisted+matching; test asserts ZERO re-transfer), then persistBegin → persistChunk×N (1 MiB `NATIVE_PERSIST_CHUNK_BYTES = 1 << 20`, OQ-3) → persistCommit. Swift: writes `<packId>.gguf.tmp`, publishes via rename (`moveItem`) only after full-file SHA-256 (CryptoKit, streaming 1 MiB reads) matches; sidecar `<packId>.gguf.sha256` written. `afterPackInstall` runs strictly after the unchanged `store.install` (#46) — add-on only. Single-flight per pack via module-level chain map; concurrent-persist test passes. |
+| AC-NLM-5 | PASS | Interrupted write: only the `.tmp` exists (final path appears only via rename; `nativeModelStatus` reports not-persisted); `persistBegin` truncates leftover tmp. Commit mismatch → tmp deleted + reject → typed `ChecksumMismatch` in JS. `loadModel` re-verifies full SHA-256 BEFORE mmap (corrupt file never loaded; test: status mismatch → reject, zero loadModel calls). Byte-path recovery re-persists when the web copy still exists. |
+| AC-NLM-6 | PASS | Offline cold-start test: after the one-time persist + web-byte deletion, `packsReadyOrOffline` (native-aware planner) reports ready, selection returns `llm-native`, engine loads by reference with zero new persist chunks, zero byte payloads, zero fetches, exactly one `loadModel`. Missing native file degrades per AC-NLM-5 (typed error → fallback chain), no crash path found. |
+| AC-NLM-7 | PASS | Runtime: `generationSeq` guard drops results of superseded/disposed generations; generate after dispose throws (no callbacks); `dispose()` calls abort → dispose, never throws. Plugin: `Task.cancel` with `isCancelled` polled between tokens (early compute free), superseding generate cancels the in-flight task (old call rejected `GENERATION_CANCELLED`). Pipeline stale-drop untouched (pipeline.ts byte-identical). Tests: dispose-during-generation surfaces no text; hot pair-switch disposes/rebuilds. |
+| AC-NLM-8 | PASS | `clearAllWithNative` (wired into App `clearModels`) deletes every native sandbox file after `store.clearAll()`; plugin `deleteModel` removes `.gguf`/`.sha256`/`.tmp`. Corrupt-eviction parity: `loadPackBytes/loadPackFileWithNativeEviction` in context.ts call `deleteNativeModel` on web-entry errors (test: corrupt web pack evicts native file + visible fallback). Storage indicator parity via the kept meta (OQ-2). |
+| AC-NLM-9 | PASS | `selectLlmEngine` probes the native plugin first (probe memoized-false per session, never retried — tested), then `nativeLlmPackAvailable`. `'llm-native'` added to `LlmEngineKind`; `LLM_ENGINE_LABELS['llm-native'] = 'LLM · Native'`. Each tier gated on its dependency (probe and model-availability tests). Native chain built only for `mtEngineKind === 'llm-native'`. |
+| AC-NLM-10 | PASS (OQ-1) | Chain implemented exactly per OQ-1: native LLM → Apple bridge (`NativeMtEngine` intact, demoted) → wllama WebGPU → wllama CPU → Bergamot, each switch visible via onFallback + indicator. Tests: native outranks Apple; native unavailable → Apple tier selected. |
+| AC-NLM-11 | PASS | Plain-browser path unchanged: native probe fails (memoized false), `createLlmFirstEngine` untouched for 'llm-webgpu'/'llm-cpu'; `loadPackHandle` is injected only on the native chain's LlmMtEngine. No diffs under src/mt beyond the declared files (wllama runtime, prompt, real.ts untouched). Test: plain-browser chain identical with zero plugin involvement. |
+| AC-NLM-12 | PASS | `FallbackMtEngine` semantics unchanged; native chain cascades visibly native → Apple → WebGPU → CPU → Bergamot with onFallback + indicator updates; English-pivot behavior preserved (test: full cascade, session still translates via Bergamot). |
+| AC-NLM-13 | PASS | `LLM_MT_ENABLED_DEFAULT = import.meta.env.VITE_LLM_MT !== 'off'` (ON). Opt-out: storage `llm-mt.v1='off'` (override wins) or `VITE_LLM_MT=off`. `tests/llm-flag.test.ts` updated: default ON (incl. null storage), override wins, junk → default-ON, pair scoping intact (en pairs never LLM), throwing storage degrades to default without throwing. |
+| AC-NLM-14 | PASS | Gates re-run fresh (below) all green; `src/asr/pipeline.ts` byte-identical vs merge-base; #46 streaming/checksum code (`downloader.ts`, `checksum.ts`, `installer.ts`, `sha256.ts`) byte-identical; en pairs remain Bergamot (unchanged routing); prompt/sanitize tests unchanged and green — native output flows through the same `sanitizeLlmOutput` in `LlmMtEngine.translate` (llmEngine.ts), so AC-LLM-2/3 contract holds for the native runtime. |
+| AC-NLM-15..18 | NOT VERIFIED (device-only; correctly not claimed) | No headless or in-repo claim of these passing: PR body checklist boxes are unchecked with an explicit "NOT faked" statement; the Dev section says they need the vendored core; the test-suite header states they are device-only. Stub honesty verified: `LlamaCppCoreStub.coreName = "llama.cpp-stub"` surfaced via `isSupported()`, stub generation is a clearly-labeled deterministic echo, the stub's `mmap(2)` of the sandbox file is real, real C-API code compiles under `canImport(llama)`. |
+
+### PR metadata check
+- Title starts with `[#49]`: YES ("[#49] Native llama.cpp Capacitor plugin (mmap'd weights) — LLM becomes the default MT engine").
+- Body contains `Closes #49`: YES. Device-QA checklist for AC-NLM-15..18 present with unchecked boxes and blank measurement fields: YES.
+- Draft: YES. Head OID = `24a92b3…` = the verified commit.
+
+### Regression Suite Status (fresh run in this QA session)
+
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — 42 test files, 495 tests passed, 0 failed (was 41/460; +35 in tests/native-llm.test.ts, llm-flag updated in place) |
+| `npm run lint` (eslint) | PASS — exit 0, no findings |
+| `npm run typecheck` (tsc --noEmit) | PASS — exit 0 |
+| `npm run build` (vite) | PASS — built successfully (~12 s) |
+| `swiftc -parse` (both new Swift files) | PASS — clean |
+| `plutil -lint project.pbxproj` | PASS — OK |
+
+Hard gates re-verified by byte comparison against merge-base `7d96e42`: `src/asr/pipeline.ts` IDENTICAL; `src/models/downloader.ts`, `src/models/checksum.ts`, `src/models/installer.ts`, `src/models/sha256.ts` IDENTICAL; no diffs under `src/mt` beyond the declared files (wllama runtime, Bergamot path, `real.ts`, prompt untouched).
+
+### Discrepancies / observations (non-blocking)
+
+1. Observation (AC-NLM-6 / first-session selection cost): `nativeLlmPackAvailable` calls `store.load(LLM_MT_PACK_ID)` — a full ~460 MB read into the JS heap — on every selection while the pack is not yet natively persisted. This matches the pre-existing readiness-read pattern and no AC is violated, but on the first session after download it means a full web-cache read during selection in addition to the persist handoff. A cheap meta/sidecar-only readiness check could be a follow-up.
+2. Cosmetic comment drift: the `LlamaCppCore.swift` stub header says `isSupported` reports `core: "stub"` while the actual value is `llama.cpp-stub` (code and JS-side docs are consistent; wording only).
+3. Swift plugin code is parse-checked only (no full Xcode in this environment); a full `xcodebuild` compile of the App target (including the Capacitor bridging of the new plugin) has not been executed anywhere in the pipeline — fold into device QA.
+
+### Failure Details (if FAIL)
+
+Not applicable — verdict PASS (headless scope). Blocking precondition for merge: device QA AC-NLM-15..18 after vendoring the llama.cpp SwiftPM product (so `isSupported()` reports `llama.cpp`, not `llama.cpp-stub`).

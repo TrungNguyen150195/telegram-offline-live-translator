@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #44 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/44)
 - **Branch:** `feat/issue-44-llm-translator` (based on #43 branch)
-- **Current Stage:** BA
+- **Current Stage:** QA
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -69,7 +69,44 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/45 (DRAFT; AC-LLM-11..14 listed there as the device-QA checklist)
 
 ## QA Verification
-- **Verdict:** PENDING | PASS | FAIL
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+- **Verdict:** FAIL — one edge-case defect (D1, hot pair switch into de<->vi does not engage the LLM path). All 10 automatable ACs pass on their primary paths, all suites are green, PR metadata/scope/pipeline-invariance checks all clean. AC-LLM-11..14 are DEFERRED_TO_DEVICE (not failures).
+- **Reviewed against:** PR #45 (head `85da29a` == local HEAD, DRAFT, base `main`), issue #44, `git diff df2bca9..HEAD` (the #44-only diff; PR also contains the unmerged #43/#42 base commits as expected).
+
+### AC Verification Notes
+| AC | Result | Evidence |
+|----|--------|----------|
+| AC-LLM-1 (single direct pass, no pivot) | PASS | `LlmMtEngine.translateWithTimings` returns exactly one `PassTiming {from,to}` (`src/mt/llm/llmEngine.ts`); free `translateWithTimings` + `PivotTranslator` delegate to engine-owned pass structure (`src/mt/translator.ts`). Pipeline-level: `tests/llm-pipeline.test.ts` "ONE generation per FINAL; exactly one de->vi PassTiming; no English leg" — 1 pass/segment, prompts never mention English. |
+| AC-LLM-2 (prompt: system restriction + context + sentence) | PASS | `src/mt/llm/prompt.ts`: system "…Output ONLY the translation, nothing else."; `Context (previous sentences, do not translate):` block (≤2 prior sentences) + `Sentence to translate:` block. Tests: `tests/llm-engine.test.ts` (AC-LLM-2 describe) + prompt assertions in `tests/llm-pipeline.test.ts` AC-LLM-3 test. |
+| AC-LLM-3 (no stripped-context artifact) | PASS | Engine echoes the input context lines verbatim + fresh translation last (`llmEngine.ts` `translate`), so the pipeline's unchanged `stripContextTranslation(result.text, context.length)` (`src/asr/pipeline.ts:365`) extracts exactly the final-sentence translation. Tests: `tests/llm-engine.test.ts` output-contract describe, `tests/llm-pipeline.test.ts` AC-LLM-3 (caption == engine output, `translationErrors` empty). Sanitizer edges (fences/labels/quotes/think blocks) covered. |
+| AC-LLM-4 (pipeline unchanged) | PASS | `git diff df2bca9..HEAD -- src/asr/pipeline.ts` is **empty** — byte-identical in the #44 commits (the pipeline diff vs origin/main is entirely the #43/#42 base). Invariants verified with the LLM engine in `tests/llm-pipeline.test.ts`: provisional single-line pass, 30 s timeout → single visible banner, AC-8 stale-drop after switchPair, material gate suppresses empty segments; `onTranslated`/TTS receives exactly one dispatch per finalized segment. |
+| AC-LLM-5 (selection picks LLM, indicator) | PASS on the session-start path; **edge-case FAIL → D1** | `selectLlmEngine` (`src/engines/selection.ts`): WebGPU probe → `llm-webgpu`, else WASM probe → `llm-cpu`; `tests/llm-selection.test.ts` covers de->vi, vi->de, WebGPU-fail→CPU. Indicator labels "LLM · WebGPU"/"LLM · CPU" wired via `LLM_ENGINE_LABELS` + `mtEngineLabel` badge in `App.tsx`. **D1 breaks the hot-switch direction en→de ⇒ de<->vi (see Failure Details).** |
+| AC-LLM-6 (LLM pack set, no Bergamot boot) | PASS | `requiredPackIdsForLlm` = `tinyasr-<from>` + `llm-qwen3-0.6b-q4` (no pivot legs); `packsReadyOrOffline(..., {llm:true})` and `planModelsForPair({packIds})` use it (`src/models/{packIds,planner}.ts`, `App.packIdsForPair`); `requiredPackIds` base set asserted unchanged. Engine context boots zero Bergamot workers on a healthy LLM session (`tests/llm-selection.test.ts` "healthy LLM session: Bergamot worker is NOT booted"). |
+| AC-LLM-7 (visible fallback, session survives) | PASS | `FallbackMtEngine` fires `onFallback` exactly once on first load/translate failure, retries the failing op on Bergamot; context maps it to `onEngineError("LLM translation unavailable (…) — switched to Bergamot.")` + indicator "Bergamot" (`src/mt/llm/llmFallback.ts`, `src/engines/context.ts`); App fetches pivot legs on demand (`onMtEngineChange` → `ensureModels`). Tests: `tests/llm-engine.test.ts` (fallback describe incl. no-infinite-retry, dispose tears down BOTH engines) + `tests/llm-selection.test.ts` "LLM failure -> VISIBLE fallback". Never silent. |
+| AC-LLM-8 (Bergamot pivot preserved on fallback) | PASS | `FallbackMtEngine.translateWithTimings` routes the Bergamot fallback through the unchanged generic pivot; test asserts `['de->en','en->vi']` two-leg timings and that the indicator shows the real engine. |
+| AC-LLM-9 (manifest entry + unchanged ModelStore) | PASS, with a noted deviation | `public/models/manifest.json` adds `llm-qwen3-0.6b-q4`, `kind:"llm"`, langs `[de,vi]`, real sha256 `cd47557a…b548` (not a 000…0 placeholder), 484,219,808 bytes. Deviation: 484 MB decimal (~462 MiB) is ~7% above the AC's "≈ 400–450 MB" — documented in the PR body; **flagging for BA sign-off, not gating**. ModelStore install/load/verify pipeline untouched; tests: `tests/llm-selection.test.ts` "manifest contains the llm-qwen3-0.6b-q4 entry with real coordinates" + "installs/loads through the UNCHANGED ModelStore pipeline" (checksum-verified install, corrupt load evicts → AC-LLM-7 path). |
+| AC-LLM-10 (offline start, zero network) | PASS | Test "cached LLM pair starts with ZERO network calls" (`packsReadyOrOffline` cache-first, selection + engine load, `fetchCalls === 0`). LLM runtime fetches only same-origin `assetUrl('llm/wasm/wllama.wasm'|'wllama-compat.wasm')` + cached GGUF bytes; `allowOffline: true`; model weights come from `store.load` (ModelStore cache). No CDN anywhere in `src/mt/llm/`. Missing deps surface via the existing retryable AppError taxonomy. |
+| AC-LLM-11..14 (device spikes / quality gate / device fallback / stability) | DEFERRED_TO_DEVICE | Manual device QA on iPhone 14 Pro Max, iOS 26; checklist present in the PR body. Not automatable here — per verdict rules these are not failures. |
+
+### Regression Suite Status
+- New suites: `npx vitest run tests/llm-engine.test.ts tests/llm-selection.test.ts tests/llm-pipeline.test.ts` → **45/45 passed** (19 + 20 + 6).
+- Full suite: `npm test` → **39 files, 432/432 passed** (matches the expected 387 prior + 45 new; all previously-green suites stay green).
+- `npm run lint` → clean (exit 0). `npm run typecheck` → clean (exit 0). `npm run build` → success (wllama isolated as a lazy chunk; only pre-existing onnxruntime/piper eval warnings).
+- Scope guardrails: #44-only diff (`df2bca9..HEAD`) touches no `src/asr/**` files; `src/asr/pipeline.ts` byte-identical; no #44 commits on `origin/main` (0 matches); PR head == local HEAD; PR is DRAFT, title starts "[#44]", body contains "Closes #44" + Device QA checklist for AC-LLM-11..14.
+- Watchpoints re-verified: de<->vi LLM = one translate pass (AC-LLM-1); Bergamot two-leg pivot intact for the fallback and en pairs; fallback banner + indicator, never silent; hot switch de->vi ⇒ en->de disposes the LLM engine (context `getMt` routing, tested) — but see D1 for the reverse direction; 30 s timeout yields a single banner; `onTranslated` exactly-once per segment; pack download via unchanged ModelStore with real sha256; `VITE_LLM_MT` gates the path and defaults OFF (`llmFlag.ts`: default only when `import.meta.env.VITE_LLM_MT === 'on'`; note: `llmFlag.ts` itself has **no unit test** — default-OFF verified by code inspection only; non-blocking).
+
+### Failure Details (if FAIL)
+**D1 — Hot pair switch into de<->vi never engages the LLM path (silent Bergamot pivot / missing-pack banners).**
+- Steps to reproduce (deterministic, code-level; a runtime repro test was policy-denied, so the path is cited instead):
+  1. Flag-on build (`VITE_LLM_MT=on`, device-QA config) with the LLM pack cached.
+  2. Start a session on an **en pair** (e.g. `en->de`). `beginSession` creates the engine context with `mtEngineKind: undefined` (selection for en pairs has no `mtEngine`).
+  3. Tap `de->vi` (hot switch). `hotSwitchPair` runs `selectEngines`, which returns `{ mode: 'real', mtEngine: 'llm-webgpu' }`.
+  4. `src/app/pairSwitch.ts:82-84` rebuilds the context **only when `selection.mode !== deps.currentMode`** — both are `'real'`, so `rebuildContext` is **skipped** and the stale Bergamot-only context is kept.
+  5. `AsrPipeline.getMt('de->vi')` on that context hits the `mtEngineKind`-undefined branch of `src/engines/context.ts` → boots `BergamotMtEngine` for `de->vi`.
+- Expected: indicator switches to "LLM · WebGPU" and translation runs as one direct LLM pass (handoff edge case: "hot pair switch de->vi ↔ en->de mid-session → LLM engine disposed/recreated … **and vice versa**").
+- Actual: no banner, no indicator change, and either (a) a silent two-leg English pivot if the Bergamot pivot legs happen to be cached — the exact quality problem #44 exists to fix, in violation of the "never silent" requirement — or (b) retryable missing-pack (`bergamot-*-…`) errors if they are not, instead of the LLM path. The LLM engine is never constructed for the rest of the session.
+- Affected reachable states: any context created without `mtEngineKind` (session started on an en pair, or started while the flag/localStorage override was off) followed by a hot switch into de<->vi. The covered direction (LLM session → en pair → back) works and is tested (`tests/llm-selection.test.ts` "hot pair switch de->vi -> en->de disposes the LLM runtime…").
+- Suggested fix direction (for Dev, not applied by QA): rebuild the context when `selection.mtEngine` differs from the current context's MT kind (not just on `mode` change), or pass the pair-aware LLM preference into the existing context so `getMt` can route de<->vi to the LLM path without a rebuild.
+
+### Sign-off summary
+- Automatable ACs: 10/10 pass on primary paths; 1 edge-case defect (D1) blocks PASS. Device items AC-LLM-11..14: DEFERRED_TO_DEVICE.
+- QA retry 1 of 2 recommended after a Dev fix for D1 plus a regression re-run of `npm test`/`lint`/`typecheck`/`build` and the three LLM suites.

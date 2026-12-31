@@ -256,6 +256,28 @@ describe('AdaptiveSpeaker routing (AC-NTTS-2)', () => {
     facade.cancel();
     expect(workers).toEqual([]); // nothing active: no worker created
   });
+
+  it('setEnabled(false) cancels the neural backend too (QA defect D1, AC-NTTS-4)', async () => {
+    const { speaker: web, enable } = fakeWebSpeaker();
+    const cancelSpy = vi.fn();
+    const neural = {
+      canSpeak: () => true,
+      speakFinalized: vi.fn(),
+      cancel: cancelSpy,
+      reset: vi.fn(),
+      hasVoiceFor: () => true,
+    } as unknown as NeuralTtsSpeaker;
+    const facade = createAdaptiveSpeaker({ web, neural });
+    enable();
+    facade.speakFinalized('s1', 'Xin chao', 'vi');
+    expect(neural.speakFinalized).toHaveBeenCalled();
+
+    facade.setEnabled(false); // toggle-off must stop neural speech immediately
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    facade.setEnabled(true); // re-enable does not cancel
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('NeuralTtsSpeaker (worker + queue + cancel)', () => {

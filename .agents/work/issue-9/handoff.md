@@ -68,3 +68,25 @@ Whole-utterance synthesis (the package has no streaming API); first audio of a s
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 196/196 ✅ (25 files), build ✅ (worker chunk `neural.worker-*.js` emitted). CI intentionally not watched.
 - Real-model smoke (needs `npm run fetch:models`): enable 🔊, speak → with `tts-<target>` pack installed the neural voice plays; without it the Web Speech voice plays + the download offer appears.
+
+## QA FAIL defects + fixes (issue #9 re-verification round)
+
+### D1 — TTS toggle-off did not cancel neural speech
+- Root cause: `createAdaptiveSpeaker.setEnabled(on)` delegated only to the Web Speech speaker; the neural backend kept playing/synthesizing after toggle-off (Web Speech cancels on `setEnabled(false)` — pinned by tests/speech.test.ts).
+- Fix (`src/speech/neural.ts`): the facade now calls `deps.neural.cancel()` when `!on` — full parity with the Web Speech toggle semantics (AC-NTTS-4).
+- Test: facade `setEnabled(false)` cancels the neural side exactly once (re-enable does not re-cancel).
+
+### D1b — stale closure in the memoized speaker (minor)
+- Root cause: the memoized adaptive speaker captured the FIRST render's `offerNeuralVoice`/`installNeuralVoice` closures, whose guards read initial null `neuralOffer`/`download` state.
+- Fix (`src/app/App.tsx`): `neuralOfferRef`/`downloadRef` refs kept current during render; the guards read the refs. Behavior preserved: one offer per language, hidden during downloads.
+
+### D2 — spurious CHECKSUM_MISMATCH when pressing Start right after selecting a pair (coordinator-reproduced, ~50% flaky)
+- Root cause: pre-Start pair selection downloads packs via `switchPair -> ensureModels`; pressing Start runs `ensureModels` again — the cache check sees still-downloading packs as missing (not yet committed) and starts SECOND, CONCURRENT installs of the same pack ids. Every call site creates its OWN ModelStore, so the racing `AtomicInstaller` runs interleave writes to the same `partial:/pack:/meta:` Cache API keys -> interleaved bytes -> checksum failure (worked ~50% of the time by luck). Served files verified byte-perfect — not a data problem.
+- Fix:
+  1. `src/models/store.ts` — MODULE-LEVEL single-flight registry (`inFlightInstalls`, keyed by pack id): concurrent `install()` calls for the same id join the in-flight download+install across ALL ModelStore instances; the entry is removed when the promise settles (failures stay retryable; joiners share the result, progress callbacks remain with the first caller).
+  2. `src/models/installer.ts` — defensive second layer: `AtomicInstaller.install` now serializes per pack id via a module-level install chain, so same-id publishes can never interleave even if a caller bypasses the single-flight.
+  - Optional pair-level short-circuit in ensureModelsForPair deliberately NOT added (pack-level single-flight is the core fix; change kept minimal).
+- Tests (`tests/modelStore.test.ts`, +5): (a) two concurrent installs on one store -> exactly one download, both resolve valid meta, cache valid; (b) same across TWO DIFFERENT ModelStore instances sharing a cache (the actual bug); (c) sequential installs still work (registry entry removed on settle); (d) failed download clears the entry so a retry works.
+
+### Verification
+- Gates local: lint ✅, typecheck ✅, test 201/201 ✅ (25 files), build ✅. CI intentionally not watched.

@@ -345,6 +345,10 @@ export function createAdaptiveSpeaker(deps: AdaptiveSpeakerDeps): Speaker {
     },
     setEnabled(on: boolean) {
       deps.web.setEnabled(on);
+      // QA defect D1 (issue #9): parity with the Web Speech speaker, which
+      // cancels in-flight speech on toggle-off — the neural backend must
+      // stop playing/synthesizing too (AC-NTTS-4).
+      if (!on) deps.neural.cancel();
     },
     hasVoiceFor(lang: Lang): boolean {
       return deps.neural.canSpeak(lang) || deps.web.hasVoiceFor(lang);

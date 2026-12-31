@@ -22,6 +22,15 @@ export interface InstallResult {
   meta: PackMeta;
 }
 
+/**
+ * MODULE-LEVEL per-id install chains (defensive second layer, issue #9 QA):
+ * serializes concurrent installs of the same pack id across ALL installer
+ * instances, so two racing installs can never interleave writes to the same
+ * partial:/pack: keys. ModelStore.install() already single-flights downloads;
+ * this keeps the publish phase safe even if a caller bypasses it.
+ */
+const installChains = new Map<string, Promise<InstallResult>>();
+
 export class AtomicInstaller {
   constructor(
     private readonly cache: PackCache,
@@ -29,6 +38,21 @@ export class AtomicInstaller {
   ) {}
 
   async install(
+    packId: string,
+    data: Uint8Array,
+    expectedSha256: string,
+  ): Promise<InstallResult> {
+    const prev = installChains.get(packId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(() => this.doInstall(packId, data, expectedSha256));
+    installChains.set(packId, run);
+    try {
+      return await run;
+    } finally {
+      if (installChains.get(packId) === run) installChains.delete(packId);
+    }
+  }
+
+  private async doInstall(
     packId: string,
     data: Uint8Array,
     expectedSha256: string,

@@ -61,6 +61,14 @@ export function App() {
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
   const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  // QA defect D2 (issue #9): the memoized adaptive speaker captures the FIRST
+  // render's offerNeuralVoice/installNeuralVoice closures, whose guards would
+  // read stale null offer/download state. These refs always hold the current
+  // values so the guards behave correctly from any render's closure.
+  const neuralOfferRef = useRef<{ lang: Lang; bytes: number } | null>(null);
+  const downloadRef = useRef<{ id: string; fraction: number } | null>(null);
+  neuralOfferRef.current = neuralOffer;
+  downloadRef.current = download;
   const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
   const neuralSpeaker = useMemo(
     () =>
@@ -158,7 +166,7 @@ export function App() {
   // language) when TTS speaks but the tts-<lang> pack is missing; offline
   // manifest failures keep the Web Speech fallback with no offer.
   async function offerNeuralVoice(lang: Lang): Promise<void> {
-    if (neuralOffer || download) return;
+    if (neuralOfferRef.current || downloadRef.current) return;
     try {
       const manifest = await fetchManifestWithLocalOverride(fetch);
       const pack = manifest.find((p) => p.id === neuralTtsPackId(lang));
@@ -170,8 +178,9 @@ export function App() {
 
   /** Install the offered neural voice pack via the existing download pipeline. */
   async function installNeuralVoice(): Promise<void> {
-    if (!neuralOffer) return;
-    const { lang } = neuralOffer;
+    const offer = neuralOfferRef.current;
+    if (!offer) return;
+    const { lang } = offer;
     const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
     try {
       const manifest = await fetchManifestWithLocalOverride(fetch);

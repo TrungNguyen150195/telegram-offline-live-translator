@@ -50,9 +50,11 @@
 
 ## Dev Implementation
 - **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
+  - **Guard (AC-2..AC-5):** NEW `src/speech/phonemeGuard.ts` — `guardPhonemeIds(ids, validIds)` drops out-of-map ids pre-ONNX (BOS/EOS/pad preserved — they are part of the map); degenerate sequences (empty after filtering, or > 20% ids dropped — `MAX_DROP_FRACTION`) reject with a clear error naming the drop statistics. `neural.worker.ts` wires it around `PiperWebEngine`'s `phonemizeRuntime` (guarded wrapper filtering `phoneme_ids` + the reverse-mapped `phonemes` array before the result reaches the ONNX call) — no lib fork, no new deps, no network (zero-cloud intact), length_scale/per-synth override semantics untouched.
+  - **Observability (AC-1/AC-7):** the worker load message carries the pack id (`neural.ts` threads it; e.g. `tts-vi-2`), worker errors are prefixed with it, so the App banner / QA logs identify WHICH voice failed; load failures (main thread) already name the pack id.
+- **Files Changed:** src/speech/phonemeGuard.ts (NEW), src/speech/neural.worker.ts (guard wiring + error pack id), src/speech/neural.ts (pack id threading)
+- **Tests Added & Executed:** tests/phoneme-guard.test.ts (9): in-map pass-through, out-of-map drop (AC-2), BOS/EOS/pad never stripped, degenerate rejection + drop statistics (AC-3), healthy-voice zero drops (AC-5), pack-id observability format (AC-1/AC-7). Full suite: **npm test 325 passed (34 files)**; npm run lint clean; npm run typecheck clean; npm run build ok.
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (`Fixes #16`)**
 
 ## QA Verification
 - **Verdict:** PENDING

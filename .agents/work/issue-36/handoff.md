@@ -51,3 +51,24 @@
 - **AC Verification Notes:**
 - **Regression Suite Status:**
 - **Failure Details (if FAIL):**
+
+## QA Verification
+- **Verdict:** PASS (independent verification, loop 1 — AC-1..AC-6 all verified)
+- **AC Verification Notes:**
+
+| AC | Result | Evidence (independently verified in the diff/source) |
+|---|---|---|
+| AC-1 Client no-store via chokepoint | PASS | `fetchManifestAt` in `src/models/planner.ts` now calls `fetchFn(url, { cache: 'no-store' })` — the single chokepoint behind `fetchPackManifest`/`fetchManifestWithLocalOverride` (modelGate `ensureModelsForPair`/`planModelsForPair`) and the direct App call sites; no per-call-site duplication. **Fetch-spy tests assert the init OBJECT, not just call counts:** the spy records every `(input, init)` and the tests assert `init` `toMatchObject({ cache: 'no-store' })` for EVERY request on BOTH paths — (a) gate path (`ensureModelsForPair`, 2 requests incl. the `manifest.local.json` 404 fall-through, both carrying no-store) and (b) plan path (`planModelsForPair`, 2 requests, plan shape + missing ids asserted). |
+| AC-2 Server header, scoped | PASS | New pure helper `src/server/staticHeaders.ts`: `Cache-Control: no-cache` iff `/\/manifest\.json$/` matches the resolved path — `GET /models/manifest.json` (and root `/manifest.json`) → `application/json` + `no-cache`; **`manifest.local.json` correctly EXCLUDED** (ends `local.json` — the regex cannot match it; intentional per Dev, harmless: it is a dev-only Vite-served override); non-manifest assets (html/js/css/wasm/svg/png/ico + unknown-extension fallback) keep content-type-only behavior — the MIME table moved VERBATIM from `server/index.mjs` (8 extensions + values compared line-by-line; the helper tests pin the full table). Wired into the single static `res.writeHead(200, staticHeaders(filePath))`. Query strings cannot poison the regex: `filePath` derives from `url.pathname` (query already split). |
+| AC-3 Server non-regression | PASS | Path-traversal guard unchanged (`normalize(decodeURIComponent(pathname))` + leading-`../` strip + `abs.startsWith(DIST)`); 404 JSON shape `{ ok: false, reason: 'not_found' }` unchanged; `/api/validate` (401/500 paths) and health route untouched; `sendJson` untouched. |
+| AC-4 Local override + single-fetch semantics | PASS | `manifest-override.test.ts` passes UNMODIFIED (4 tests: local preferred, 404 fall-through, non-404 errors surface, exactly-one-fetch semantics) — `no-store` changes only HTTP cache behavior, not control flow. |
+| AC-5 Offline error mapping | PASS | `modelGate.test.ts` existing suites pass unmodified (offline banner `{ ok: true, offline: true }` and no-consent offline plan semantics; NetworkOffline mapping in `fetchManifestAt`'s catch untouched — only the fetch init gained the option). |
+| AC-6 Suite green | PASS | `npm test` **406/406 (37 files)** · `npm run lint` ✓ · `npm run typecheck` ✓ · `npm run build` ✓ (11.5 s). New tests: 2 modelGate fetch-spy + 4 staticHeaders = 6 (367+6 = ... consistent with 400 pre-#36 + 6 = 406 ✓). |
+
+- **Dev deviations audited:**
+  1. **MIME table move:** verified equivalent — the `STATIC_MIME` table in `staticHeaders.ts` is line-for-line the removed `MIME` table (same 8 extensions, same values); `extname(filePath)` vs the old `extname(abs)` is extension-identical (abs = `join(DIST, filePath)`); unknown-extension fallback `application/octet-stream` preserved. Behavior byte-identical for all non-manifest assets.
+  2. **`manifest.local.json` exclusion:** intentional (regex `/\/manifest\.json$/` cannot match `...manifest.local.json`) and harmless — the local override is fetched with no-store client-side anyway (it must never be cached, and it isn't: the client option covers it); the server header would only matter if the dev override were served statically, which is not a production path.
+  3. **No dist commit:** confirmed — `git diff main...HEAD --stat` shows only the 6 source/test/handoff files; `dist/` is git-ignored.
+- **Regression Suite Status (spot-checked):** manifest-override 4 (unmodified) · download-consent 12 · offlineBanner 3 (#10/#15) · speaker-voices 19 (#30) · session 17 + app.boot 9 (#32/#24) · modelGate 12 (10 existing unmodified + 2 new) · staticHeaders 4 (new) — full run 406/406.
+- **Repo/release state:** PR #37 still **draft** (OPEN, base main) · `origin/main` = `745d133` (no #36 commits) · other branches untouched (`ecdf9a4` #34, `1e4ef1f` #32, `8b4b620` #28, `c2b318d` #26, `463b0b5` #24, `b6f2b25` #30) · release `models-v1`: 10 assets, unchanged.
+- **Failure Details (if FAIL):** none.

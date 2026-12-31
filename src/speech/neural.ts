@@ -200,8 +200,36 @@ function logEviction(evicted: SpeakRequest, queueSize: number): void {
   );
 }
 
-/** How many loaded per-variant workers may live at once (LRU-bounded). */
-const MAX_LOADED_WORKERS = 3;
+/**
+ * Worker-cache eviction observability (issue #26, AC-3): every per-variant
+ * WORKER eviction (LRU overflow beyond MAX_LOADED_WORKERS or a pair-switch
+ * eviction) increments this exported counter (readable in tests / via a
+ * debug hook) AND emits a debug log carrying the evicted (lang, variant)
+ * plus the RUNNING TOTALS — loadedWorkerCount and the estimated model
+ * bytes still resident — so the next renderer OOM leaves a console trail
+ * (user has "Preserve log" on; same no-user-banner decision as #19).
+ * Bulk teardown via cancel()/reset() is session teardown, not memory
+ * pressure: it terminates workers without logging evictions.
+ */
+export const workerEvictionCounter = { total: 0 };
+
+/** One worker eviction = counter increment + a debug-level log (AC-3). */
+function logWorkerEviction(key: string, loadedWorkers: number, modelBytes: number): void {
+  workerEvictionCounter.total += 1;
+  console.debug(
+    `[tts] worker eviction: worker=${key} loadedWorkers=${loadedWorkers} modelBytes=${modelBytes}`,
+  );
+}
+
+/**
+ * How many loaded per-variant workers may live at once (LRU-bounded).
+ * Issue #26 (AC-1): reduced 3 -> 2. Each high-tier Piper pack holds ~121 MB
+ * of model bytes, so the worst case is now 2 packs ≈ 242 MB of model bytes;
+ * with the 2-4x WASM arena overhead that stays under the ~1 GB renderer
+ * budget, where 3 packs (~363 MB raw -> ~0.7-1.5 GB with overhead) could
+ * exceed it and OOM the renderer tab.
+ */
+const MAX_LOADED_WORKERS = 2;
 
 /** Stable cache key for a (language, voice variant) engine (issue #13). */
 function workerCacheKey(lang: Lang, variant: number): string {
@@ -309,6 +337,13 @@ export class NeuralTtsSpeaker {
    * variant reuses the cached worker instead of rebuilding the Piper engine.
    */
   private readonly workers = new Map<string, NeuralWorkerLike>();
+  /**
+   * Estimated resident model bytes per cached worker key (issue #26, AC-3):
+   * the loaded voice-model byte length, captured BEFORE the buffer is
+   * transferred (detached buffers report byteLength 0). Powers the running
+   * `modelBytes` total in the eviction log / observability.
+   */
+  private readonly workerModelBytes = new Map<string, number>();
   /**
    * Bounded FIFO speak queue (issue #13, AC-1/AC-4/AC-8): at most
    * QUEUE_CAP lines (active + pending); overflow evicts the OLDEST queued
@@ -437,6 +472,21 @@ export class NeuralTtsSpeaker {
    * lazily from the ModelStore cache (AC-10).
    */
   cancel(): void {
+    this.stopAllInFlight();
+    // Terminate ALL cached workers unconditionally (issue #13, AC-10): after
+    // cancel no stale engine survives — even an idle cache is dropped so the
+    // next speak rebuilds from the ModelStore deterministically.
+    this.disposeWorker();
+  }
+
+  /**
+   * Kill everything IN FLIGHT (epoch bump, queue/pre-roll/active/sink
+   * teardown) without touching the idle worker cache — the worker-disposal
+   * decision belongs to the caller: cancel() terminates ALL cached workers
+   * (AC-NTTS-4 / #13 AC-10), the pair-switch reset() keeps only the new
+   * target language's workers (issue #26, AC-2).
+   */
+  private stopAllInFlight(): void {
     this.epoch++;
     this.queue.length = 0;
     this.queuedIds.clear();
@@ -447,16 +497,56 @@ export class NeuralTtsSpeaker {
     this.sink?.stop();
     this.sink = null;
     this.active = null; // any in-flight line is dead (AC-NTTS-4)
-    // Terminate ALL cached workers unconditionally (issue #13, AC-10): after
-    // cancel no stale engine survives — even an idle cache is dropped so the
-    // next speak rebuilds from the ModelStore deterministically.
-    this.disposeWorker();
   }
 
-  /** Fresh session (pair switch): cancel + clear the dedupe set. */
-  reset(): void {
-    this.cancel();
+  /** Estimated model bytes resident across ALL cached workers (AC-3). */
+  private residentModelBytes(): number {
+    let total = 0;
+    for (const bytes of this.workerModelBytes.values()) total += bytes;
+    return total;
+  }
+
+  /**
+   * Evict (terminate) every cached worker whose language is NOT `target`
+   * (issue #26, AC-2): after a pair switch only the new target language is
+   * spoken, so "target-language-only residency" — workers of the previous
+   * target language (and any other language) are TERMINATED rather than
+   * lingering in the LRU cache holding hundreds of MB of arena. Every
+   * eviction is logged (AC-3). Intended from the pair-switch teardown path
+   * (reset): in-flight state is already dead there (epoch bump + waiter
+   * clear), so this only touches the idle cache.
+   */
+  evictExceptLang(target: Lang): void {
+    for (const [key, worker] of this.workers) {
+      if (key.startsWith(`${target}:`)) continue;
+      this.workers.delete(key);
+      this.workerModelBytes.delete(key);
+      worker.terminate();
+      if (this.worker === worker) this.worker = null;
+      logWorkerEviction(key, this.workers.size, this.residentModelBytes());
+    }
+  }
+
+  /**
+   * Fresh session (pair switch): cancel + clear the dedupe set.
+   * Issue #26 (AC-2): WITH a target language, the reset is a pair switch —
+   * the new target's workers stay warm (target-language-only residency) and
+   * every other language's workers are evicted (terminated, AC-2), instead
+   * of the previous target's engines lingering in the LRU cache. WITHOUT a
+   * target language the pre-#26 full teardown applies (no worker survives).
+   */
+  reset(keepLang?: Lang): void {
+    this.stopAllInFlight();
     this.spoken.clear();
+    if (keepLang === undefined) {
+      this.disposeWorker();
+      return;
+    }
+    // In-flight waits are dropped exactly as in disposeWorker (the epoch
+    // bump above already invalidated every late result, AC-NTTS-4).
+    this.loadWaiter = null;
+    this.synthWaiters.clear();
+    this.evictExceptLang(keepLang);
   }
 
   /**
@@ -691,6 +781,9 @@ export class NeuralTtsSpeaker {
     }
     const { config, model, speakerId } = await this.deps.loadVoice(lang, variant);
     if (myEpoch !== this.epoch) return; // cancelled while loading
+    // Capture BEFORE the transfer: a detached buffer reports byteLength 0
+    // (issue #26, AC-3 — the resident-bytes estimate).
+    const modelBytes = model.byteLength;
     const worker = this.deps.createWorker();
     this.worker = worker;
     const loadId = ++this.seq;
@@ -720,15 +813,20 @@ export class NeuralTtsSpeaker {
     await ready;
     // Registered only once fully loaded: a cached entry is always usable.
     this.workers.set(key, worker);
+    this.workerModelBytes.set(key, modelBytes);
     // Bounded cache: evict the LEAST recently used variant beyond the cap
     // (never the one just loaded — size check runs after insertion). The
     // evicted engine is TERMINATED, not just forgotten (no leaked workers).
+    // Issue #26 (AC-1/AC-3): the cap is 2 (see MAX_LOADED_WORKERS) and every
+    // eviction logs the evicted (lang, variant) + running totals.
     while (this.workers.size > MAX_LOADED_WORKERS) {
       const oldestKey = this.workers.keys().next().value as string | undefined;
       if (oldestKey === undefined) break;
       const oldest = this.workers.get(oldestKey);
       this.workers.delete(oldestKey);
+      this.workerModelBytes.delete(oldestKey);
       oldest?.terminate();
+      logWorkerEviction(oldestKey, this.workers.size, this.residentModelBytes());
     }
   }
 
@@ -767,8 +865,11 @@ export class NeuralTtsSpeaker {
   private disposeWorker(): void {
     // Terminate EVERYTHING cached (issue #13, AC-10): after cancel no stale
     // engine survives; the next speak rebuilds lazily from the ModelStore.
+    // Session teardown, NOT a memory-pressure eviction: nothing is logged
+    // (issue #26, AC-3 scope note).
     for (const w of this.workers.values()) w.terminate();
     this.workers.clear();
+    this.workerModelBytes.clear();
     this.worker = null;
     this.loadWaiter = null;
     this.synthWaiters.clear();
@@ -809,9 +910,12 @@ export function createAdaptiveSpeaker(deps: AdaptiveSpeakerDeps): Speaker {
     hasVoiceFor(lang: Lang): boolean {
       return deps.neural.canSpeak(lang) || deps.web.hasVoiceFor(lang);
     },
-    reset() {
+    reset(keepLang?: Lang) {
       deps.web.reset();
-      deps.neural.reset();
+      // Issue #26 (AC-2): the pair switch forwards the NEW target language —
+      // the neural backend then keeps only that language's workers warm
+      // (target-language-only residency) and terminates the rest.
+      deps.neural.reset(keepLang);
     },
     cancel() {
       deps.web.cancel();

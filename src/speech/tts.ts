@@ -156,8 +156,15 @@ export interface Speaker {
   cancel(): void;
   /** True when a voice matching the target language is installed. */
   hasVoiceFor(lang: Lang): boolean;
-  /** Drop the spoken-segment dedupe state (fresh session, AC-8). */
-  reset(): void;
+  /**
+   * Drop the spoken-segment dedupe state (fresh session, AC-8).
+   * Issue #26 (AC-2): `keepLang` marks a PAIR SWITCH — the neural backend
+   * then keeps only the new target language's workers warm ("target-language-
+   * only residency") and evicts (terminates) the rest; undefined = the
+   * pre-#26 full teardown. The Web Speech backend has no worker cache and
+   * ignores it.
+   */
+  reset(keepLang?: Lang): void;
 }
 
 const FALLBACK_HINT = (locale: string) =>

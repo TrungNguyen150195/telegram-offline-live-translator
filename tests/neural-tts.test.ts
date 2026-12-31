@@ -15,6 +15,7 @@ import {
   SPOKEN_DEDUPE_CAP,
   createAdaptiveSpeaker,
   createNeuralTtsSpeaker,
+  workerEvictionCounter,
   type NeuralAudioBackend,
   type NeuralWorkerLike,
   type NeuralWorkerOutMsg,
@@ -640,5 +641,136 @@ describe('NeuralTtsSpeaker bounded spoken set (issue #24, AC-3)', () => {
     workers[0].holdSynth = false;
     endFirst();
     await flushAsync();
+  });
+});
+
+/**
+ * Issue #26 — renderer OOM (peak model memory). Headless fakes only:
+ * (AC-1) MAX_LOADED_WORKERS 3 -> 2 bounds the concurrent model residency,
+ * (AC-2) a pair switch evicts (terminates) workers of non-target languages
+ * (target-language-only residency), (AC-3) every worker eviction logs the
+ * evicted (lang, variant) + running totals, (AC-4) the observability
+ * counters update. #13/#19 queue semantics, #11 per-speaker voices and
+ * #24 caps are covered by the existing suites (no regression).
+ */
+describe('issue #26 — worker cache memory ceiling (AC-1..AC-4)', () => {
+  /** Distinct model sizes per lang so the resident-bytes math is observable. */
+  function sizedLoadVoice() {
+    const sizes: Record<Lang, number> = { de: 1000, en: 2000, vi: 3000 };
+    const loads: Lang[] = [];
+    return {
+      loads,
+      loadVoice: async (lang: Lang) => {
+        loads.push(lang);
+        return { config: structuredClone(VOICE_CONFIG) as never, model: new ArrayBuffer(sizes[lang]) };
+      },
+    };
+  }
+
+  /** Speak one line per lang, fully played, so each load settles in sequence. */
+  async function speakLine(
+    m: ReturnType<typeof makeNeural>,
+    id: string,
+    text: string,
+    lang: Lang,
+  ): Promise<void> {
+    m.speaker.speakFinalized(id, text, lang);
+    await flushAsync();
+    m.endFirst();
+    await flushAsync();
+  }
+
+  const alive = (workers: FakeNeuralWorker[]) => workers.filter((w) => !w.terminated).length;
+
+  it('AC-1: at most 2 workers are EVER alive concurrently (peak model memory = 2 packs, not 3)', async () => {
+    const lv = sizedLoadVoice();
+    const m = makeNeural({ loadVoice: lv.loadVoice as LoadVoiceFn });
+    await m.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de', 'tts-en']);
+
+    let peak = 0;
+    for (const [id, text, lang] of [
+      ['s1', 'Chao', 'vi'],
+      ['s2', 'Hallo', 'de'],
+      ['s3', 'Hello', 'en'],
+    ] as const) {
+      await speakLine(m, id, text, lang);
+      peak = Math.max(peak, alive(m.workers));
+    }
+    expect(m.workers).toHaveLength(3); // all three were built this session
+    expect(peak).toBe(2); // never 3 alive at once (was reachable pre-#26)
+    expect(lv.loads).toEqual(['vi', 'de', 'en']); // every language really loaded
+  });
+
+  it('AC-1/AC-4b: the 3rd load evicts (terminates) the OLDEST worker — LRU order + no leak', async () => {
+    const m = makeNeural({ loadVoice: sizedLoadVoice().loadVoice as LoadVoiceFn });
+    await m.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de', 'tts-en']);
+    const before = workerEvictionCounter.total;
+
+    await speakLine(m, 's1', 'Chao', 'vi'); // worker 0 (vi, oldest)
+    await speakLine(m, 's2', 'Hallo', 'de'); // worker 1
+    await speakLine(m, 's3', 'Hello', 'en'); // cap 2 hit -> vi evicted
+
+    expect(m.workers[0].terminated).toBe(true); // TERMINATED, not just forgotten
+    expect(m.workers[1].terminated).toBe(false); // de kept
+    expect(m.workers[2].terminated).toBe(false); // en (just loaded) kept
+    expect(workerEvictionCounter.total).toBe(before + 1);
+  });
+
+  it('AC-2/AC-4c: a pair-switch reset evicts non-target-language workers and keeps the new target warm', async () => {
+    const lv = sizedLoadVoice();
+    const m = makeNeural({ loadVoice: lv.loadVoice as LoadVoiceFn });
+    await m.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de', 'tts-en']);
+    await speakLine(m, 's1', 'Chao', 'vi'); // previous target's worker
+    await speakLine(m, 's2', 'Hallo', 'de'); // NEW target's worker
+    const before = workerEvictionCounter.total;
+
+    // Pair switch (e.g. vi->de -> de->en): only 'de' is still spoken — the
+    // App wiring forwards parsePair(nextPair).to into the facade reset.
+    const facade = createAdaptiveSpeaker({ web: fakeWebSpeaker().speaker, neural: m.speaker });
+    facade.reset('de');
+
+    expect(m.workers[0].terminated).toBe(true); // vi: previous target — evicted
+    expect(m.workers[1].terminated).toBe(false); // de: new target — kept warm
+    expect(workerEvictionCounter.total).toBe(before + 1);
+
+    // Kept-warm payoff: the next de line REUSES the cached worker (no reload).
+    const loadsBefore = lv.loads.length;
+    m.speaker.speakFinalized('s3', 'Hallo nochmal', 'de');
+    await flushAsync();
+    expect(lv.loads).toHaveLength(loadsBefore); // zero ModelStore re-read
+    expect(m.played).toEqual(['wav:Chao', 'wav:Hallo', 'wav:Hallo nochmal']);
+  });
+
+  it('AC-3/AC-4d: the eviction log carries (lang, variant) + running loadedWorkers/modelBytes totals', async () => {
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const m = makeNeural({ loadVoice: sizedLoadVoice().loadVoice as LoadVoiceFn });
+    await m.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de', 'tts-en']);
+    const before = workerEvictionCounter.total;
+
+    await speakLine(m, 's1', 'Chao', 'vi'); // vi = 3000 bytes
+    await speakLine(m, 's2', 'Hallo', 'de'); // de = 1000 bytes
+    await speakLine(m, 's3', 'Hello', 'en'); // en = 2000 bytes -> evicts vi
+
+    expect(workerEvictionCounter.total).toBe(before + 1);
+    const line = debugSpy.mock.calls
+      .map((c) => String(c[0]))
+      .find((s) => s.includes('worker eviction'));
+    expect(line).toBeDefined();
+    expect(line).toContain('worker=vi:0'); // evicted (lang, variant)
+    expect(line).toContain('loadedWorkers=2'); // running total: de + en remain
+    expect(line).toContain('modelBytes=3000'); // 1000 (de) + 2000 (en) resident; vi's 3000 freed
+    debugSpy.mockRestore();
+  });
+
+  it('regression: reset() WITHOUT a target language still tears down every worker (pre-#26 semantics)', async () => {
+    const m = makeNeural({ loadVoice: sizedLoadVoice().loadVoice as LoadVoiceFn });
+    await m.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de']);
+    await speakLine(m, 's1', 'Chao', 'vi');
+    await speakLine(m, 's2', 'Hallo', 'de');
+
+    m.speaker.reset();
+
+    expect(m.workers.length).toBeGreaterThan(0);
+    expect(alive(m.workers)).toBe(0); // full teardown unchanged
   });
 });

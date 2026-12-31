@@ -236,17 +236,18 @@ describe('issue #13: per-variant worker cache (AC-5/AC-6/AC-7)', () => {
   it('AC-5: LRU eviction terminates the least recently used variant worker (bounded cache)', async () => {
     const t = makeSpeaker();
     await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2', 'tts-vi-3', 'tts-vi-4', 'tts-vi-5']);
-    // Five distinct speakers -> five variants (0..4); the cache holds 3, so
-    // the LRU variant worker is terminated each time the bound is exceeded.
+    // Five distinct speakers -> five variants (0..4); the cache holds 2
+    // (issue #26 AC-1: reduced 3 -> 2 to bound peak model memory), so the
+    // LRU variant workers are terminated each time the bound is exceeded.
     for (let i = 1; i <= 5; i++) {
       t.speaker.speakFinalized(`s${i}`, `line-${i}`, 'vi', i);
       await settle();
       t.ended.shift()?.();
     }
-    // v0 and v1 were evicted (LRU) and TERMINATED; the hot tail survives.
+    // v0, v1 and v2 were evicted (LRU) and TERMINATED; the hot tail survives.
     expect(t.workers[0].terminated).toBe(true);
     expect(t.workers[1].terminated).toBe(true);
-    expect(t.workers[2].terminated).toBe(false);
+    expect(t.workers[2].terminated).toBe(true);
     expect(t.workers[3].terminated).toBe(false);
     expect(t.workers[4].terminated).toBe(false);
   });

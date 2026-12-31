@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #42 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/42)
 - **Branch:** `feat/issue-42-context-aware-translation`
-- **Current Stage:** BA
+- **Current Stage:** READY_FOR_MERGE
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -68,7 +68,24 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/43 (draft)
 
 ## QA Verification
-- **Verdict:** PENDING
-- **AC Verification Notes:**
+- **Verdict:** PASS
+- **AC Verification Notes:** (all verified against `gh pr diff 43` = `git diff origin/main...HEAD`; diff scope confirmed: only `src/mt/context.ts` (new), `src/asr/pipeline.ts`, `src/asr/tinyasr.ts`, `tests/context-aware-translation.test.ts` (new, 21 tests), `tests/real-asr.test.ts` (1 expectation), handoff doc)
+  - **AC-CX-1 PASS** — `handleFinal` snapshots bounded context, prepends it to the MT input (`src/asr/pipeline.ts`); proven by `tests/context-aware-translation.test.ts` "AC-CX-6 + AC-CX-1" (scripted `ScriptedMt` records `mt.calls[1].text === 'Ich habe einen Hund.\nEr ist groß.'`, oldest-first, `\n`-delimited).
+  - **AC-CX-2 PASS** — `stripContextTranslation(result.text, context.length)` before dispatch (`src/asr/pipeline.ts`, `src/mt/context.ts`); tests "AC-CX-2: only segment N's translation…" (caption `translatedText`, `sourceText`, `onTranslated` carry segment N only) and "malformed (merged) pivot output → banner, caption `translatedText` null".
+  - **AC-CX-3 PASS** — `pushContextSentence` evicts past `CONTEXT_WINDOW_MAX = 2`; `selectContextWithinBudget` (512-char budget, oldest dropped whole, head-truncate at word boundary) in `src/mt/context.ts`; tests "AC-CX-3: window eviction" (4th final sees only sentences 2–3; 50-finals buffer stays at 2) + 2 helper tests.
+  - **AC-CX-4 PASS** — pass count comes from unchanged `pivotPath`/`translateWithTimings` (`src/mt/translator.ts` untouched); tests assert exactly 2 `mt.calls` per final for de->vi with de context in pass 1 and en context (pass-1 output) in pass 2, and 1 call for de->en.
+  - **AC-CX-5 PASS** — `finalizeText()` in `src/asr/tinyasr.ts` applied to `commit` (FINAL) events only, inside `mapTinyAsrEvents`; partial events untouched. Tests cover capitalize/terminal-punct/whitespace collapse, already-terminated unchanged, `'…'` terminal, no word insertion/removal, partials unchanged. One pre-existing expectation updated in `tests/real-asr.test.ts` (`'hallo welt'` → `'Hallo welt.'`) — intended behavior change, not a regression.
+  - **AC-CX-6 PASS** — `buildContextAwareMtInput([], …)` returns the segment text byte-identical, `stripContextTranslation(…, 0)` is identity; test "AC-CX-6 + AC-CX-1" asserts `mt.calls[0]` is exactly the normalized segment text.
+  - **AC-CX-7 PASS** — context buffer cleared in `resetEphemeralState()` (called from `switchPair`/`stop`/`dispose`); tests "switchPair clears the context buffer…" (first post-switch FINAL gets no context) and "in-flight context-aware result from the old generation is dropped" (stale-guard, no re-run).
+  - **AC-CX-8 PASS** — still a single `withTimeout` around one `translateWithTimings` (`src/asr/pipeline.ts`); test "hung context-aware MT still rejects within mtTimeoutMs" asserts exactly one banner message, transcript keeps source text, exactly one MT call.
+  - **AC-CX-9 PASS** — test "onTranslated fires exactly once per finalized segment…" over `CAPTION_WINDOW_CAP + 5` finals: one `onTranslated`/`markSegmentFinalized`/`markTranslationRendered` per final, caption window still capped, same argument order.
+  - **AC-CX-10 PASS** — `resetEphemeralState` not called on pause/resume (retention tested), cleared on stop/dispose (tested), no reseed from `initialCaptions` (tested with boot-restored captions).
+  - **AC-CX-11 PASS** — source sentence pushed to the buffer before translation starts; test "failed/timed-out FINAL still entered the context buffer" (MT `fail` → banner, then next FINAL receives it as context).
+  - **AC-CX-12 PASS** — all six named suites pass unchanged: `pipeline` (5), `pivot`, `pivot-regression`, `provisional-translation` (16), `pair-switch` (6), `session` (17) — 6 files / 57 tests green.
 - **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+  - `npx vitest run tests/context-aware-translation.test.ts` — 21/21 passed.
+  - `npm test` — **387 passed / 36 files** (366 pre-existing + 21 new); all suites green.
+  - `npm run lint` — clean. `npm run typecheck` — clean.
+  - Watchpoints spot-checked: context leak into captions/TTS/transcript/latency — none (strip before every dispatch; latency marks carry only segment id + pass count); pivot pass count exactly 2 (de<->vi) / 1 (direct); `onTranslated` exactly-once; single-banner 30s timeout; first-final behavior identical (empty context = byte-identical input); hot-switch clears context. No stale `resetProvisionalState` references remain.
+- **PR Metadata:** draft ✓, title `[#42] Context-aware live translation: cross-sentence coherence + FINAL punctuation pass` ✓, body contains `Closes #42` ✓, `origin/main` contains no #42 commits (top is the #41 merge) ✓, PR diff matches the local branch ✓.
+- **Failure Details (if FAIL):** none.

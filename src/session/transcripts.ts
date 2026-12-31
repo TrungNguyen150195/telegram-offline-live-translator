@@ -37,12 +37,16 @@ export const TRANSCRIPTS_KEY = 'transcripts.v1';
 /** Entries per chunk key: each save serializes at most one chunk. */
 export const TRANSCRIPT_CHUNK_SIZE = 50;
 
-/** Issue #24 (AC-2): boot restore loads at most this many recent entries. */
+/** Default cap for `listRecent` (was the #24 boot-restore window; now test-only). */
 export const TRANSCRIPT_RESTORE_LIMIT = 200;
 
 const chunkKey = (index: number): string => `${TRANSCRIPTS_KEY}.chunk.${index}`;
 
-/** Issue #24 (AC-2): map a stored transcript back to a render caption. */
+/**
+ * Test-only since #32 (clean refresh): no production consumer — boot/pipeline
+ * restore was removed. Kept for the storage-only transcripts design and a
+ * future history UI; do not delete in this issue.
+ */
 export function transcriptToCaption(entry: StoredTranscript): Caption {
   return {
     id: entry.id,
@@ -140,9 +144,13 @@ export class TranscriptsStore {
   }
 
   /**
-   * AC-2: boot restore — at most the most recent `limit` entries are parsed
-   * into memory. For chunked storage only the trailing chunks are read; the
-   * full history stays untouched in storage.
+   * Test-only since #32 (clean refresh): no production consumer — boot/pipeline
+   * restore was removed. Kept for the storage-only transcripts design and a
+   * future history UI; do not delete in this issue.
+   *
+   * Still: at most the most recent `limit` entries are parsed into memory.
+   * For chunked storage only the trailing chunks are read; the full history
+   * stays untouched in storage.
    */
   listRecent(limit: number = TRANSCRIPT_RESTORE_LIMIT): StoredTranscript[] {
     this.discover();

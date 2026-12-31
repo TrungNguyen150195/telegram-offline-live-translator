@@ -39,10 +39,14 @@ npm run fetch:models # approx. 260 MB, needs network once
      The piper-tts-web JS engine bundle is NOT copied — it is imported and
      bundled at build time (its dist file is a bundler-targeted build that a
      browser cannot load standalone).
-   - voice packs (HuggingFace `rhasspy/piper-voices`): `tts-vi`
-     (vi_VN-vais1000-medium), `tts-de` (de_DE-thorsten-medium), `tts-en`
-     (en_US-amy-medium) — each `.onnx` (~63 MB) + `.onnx.json` config in one
-     BTPK container.
+   - voice packs (HuggingFace `rhasspy/piper-voices`, official repo only —
+     issue #20 max-quality lineup, exactly one female + one male per
+     language): `tts-vi` (vi_VN-vais1000-medium, F), `tts-de`
+     (de_DE-thorsten-high, M), `tts-en` (en_US-lessac-high, F), `tts-vi-2`
+     (vi_VN-25hours_single-low, M), `tts-de-2` (de_DE-eva_k-x_low, F —
+     eva_k ships only x_low in the official repo), `tts-en-2`
+     (en_US-ryan-high, M) — each `.onnx` (~63 MB low/medium, ~114–121 MB
+     high) + `.onnx.json` config in one BTPK container.
 
 Every pack is written as **one `.pack` container** (custom `BTPK` format —
 see `src/models/packArchive.ts`) so the existing `ModelStore` pipeline keeps

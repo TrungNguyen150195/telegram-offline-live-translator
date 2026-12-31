@@ -119,3 +119,26 @@ The neural worker loaded piper-tts-web at RUNTIME via `import('/wasm/piper/piper
 - **Build-time bundling fix verified:** piper-tts-web (bundler-targeted build: bare `@huggingface/transformers` import + package-relative chunks — could never load from `/wasm/piper/`) now bundled into the worker by Vite; runtime dynamic import removed; zero-cloud audit of the BUILT chunk passes (single jsdelivr string is the inert library default; three `wasmPaths` writes all same-origin; final re-assert immediately after engine construction; no HF voice provider — test-pinned).
 - **AC-NTTS-1..8:** all PASS except NTTS-7 (device latency) DEFERRED per spec — E2E confirms functional synthesis (coordinator: 0 Web Speech calls post-install, 2 WebAudio playbacks of synthesized buffers, no errors).
 - **Non-blocking follow-ups:** declare `onnxruntime-web` explicitly in package.json; long-text synthesis chunking/cap; AC-NTTS-7 device numbers; handoff bundle-size wording; duplicate ort wasm in dist/assets (harmless).
+
+## Garbled-Vietnamese defect — diagnostic protocol + findings + fix
+
+### Diagnostic results (steps 1-4, real Chrome via Playwright + reference piper-tts)
+1. **CONTROL (EN)**: the engine synthesized "Hello, how are you today?" -> 2.02 s @22050 Hz WAV (`/tmp/probe-en.wav`) — healthy. NOT systemic.
+2. **PHONEME INSPECTION (vi)**: phonemizer output for "Xin chào, thế giới" = `^ s ˈ i n _ t ʃ ˈ a ː 2 w , _ t ˈ e ɜ _ z ˈ ə ː ɜ j $` (53 ids) and "Chào buổi sáng, hôm nay anh thế nào?" (103 ids) — **zero invalid ids** against the config map (max 165), sensible pad-interleaved distribution (not silence/pad garbage).
+3. **DECISIVE REFERENCE COMPARISON**: installed the real `piper-tts` (piper1-gpl, current espeak-ng) locally and phonemized the SAME sentences with the SAME vi model config — the reference output is **byte-identical** to what our wasm phonemizer produces (including the `ɜ`/`-` symbols initially suspected as tone corruption — they are genuine piper-1.5-era espeak-ng vi encodings). Phonemization is CORRECT. (The old rhasspy piper could NOT be the reference: its espeak data predates this model — see its issue #60 KeyError '1'.)
+   - Model bytes verified upstream-intact: sha256 of our `voice.onnx` = `0567643f67b8329a46b3f0b549befc58e1e7e21ef558677768068d23a41d8471` == HuggingFace LFS oid for `vi_VN-vais1000-medium.onnx` — no corruption anywhere in the chain.
+   - Duration cross-check: "Xin chào, thế giới" -> 0.99 s @22050 (syllable-plausible; no 2x/0.5x rate distortion). (macOS `say -v Linh` reference unavailable on this machine — no such voice installed.)
+4. **ROUND-TRIP intelligibility proof**: fed the synthesized WAV through OUR OWN TinyASR vi ASR (independent model, no shared knowledge with the TTS): it transcribes **"Xin chào thế giới"** — exact input text, correct diacritics. EN control round-trips as "Hello, who are you today?". The synthesis is genuinely intelligible Vietnamese — verified for BOTH the engine classes (dev) AND the exact built worker chunk.
+
+### REAL defect found and fixed (production build, not synthesis)
+Driving the BUILT worker chunk (`dist/assets/neural.worker-*.js`, vite `base: './'`) reproduced a hard failure: **"Could not fetch: ./wasm/piper/piper_phonemize.wasm"** — vite's relative base makes `assetUrl()` return `./wasm/piper/…`, and inside a WORKER relative URLs resolve against the worker script location (`/assets/`), not the page -> 404 -> the neural engine cannot start in production builds (masked by the Web Speech fallback; the "garbled Piper sample" is therefore unattributable to our synthesis path — with this bug the built app could not synthesize at all; most plausible origin of the sample: the Web Speech fallback voice being captured/attributed to Piper, or a capture-side artifact — the coordinator's ear check should be redone on this head).
+- **Fix**: the main thread now resolves the piper/onnx asset dirs to ABSOLUTE same-origin URLs (page-location-resolved; works at server root AND GitHub Pages subpaths) and sends `piperBase`/`onnxBase` in the load message; the worker validates their presence and uses them for `OnnxWebRuntime.basePath`/`PhonemizeWebRuntime.basePath` and the zero-cloud `wasmPaths` re-assert. Injectable `resolveAssetBase` for tests.
+- Verified: the built worker chunk now loads + synthesizes end-to-end, and its output round-trips through TinyASR as "Xin chào thế giới" (`/tmp/appworker-vi.wav`, 0.94 s @22050; also `/tmp/probe-vi.wav`, `/tmp/devworker-vi.wav`, `/tmp/probe-en.wav` saved for the coordinator's ear check).
+
+### Tests (204 -> 206; +2)
+- worker source now pins `wasmPaths` to the main-thread-provided same-origin dir + requires the absolute base URLs in the load message (source-level zero-cloud assertions updated).
+- behavioral: the load message carries the resolved absolute `piperBase`/`onnxBase` (injectable resolver asserted).
+
+### Verification
+- Gates local: lint ✅, typecheck ✅, test 206/206 ✅ (25 files), build ✅ (12.7 s; neural worker chunk 46,154 kB lazy). CI intentionally not watched.
+- Temporary probe files (probe pages, drivers, vitest probe) were removed before commit; nothing diagnostic was committed except this handoff section.

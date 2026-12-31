@@ -31,6 +31,7 @@ import { neuralTtsPackId } from '../models/packIds';
 import { requireFile, unpackPack } from '../models/packArchive';
 import type { ModelStore } from '../models/store';
 import type { Speaker } from './tts';
+import { assetUrl } from '../shared/assetUrl';
 
 /** Files inside a tts-<lang> BTPK pack (written by scripts/fetch-models.mjs). */
 export const NEURAL_TTS_MODEL_FILE = 'voice.onnx';
@@ -52,7 +53,16 @@ export interface NeuralWorkerLike {
 export type NeuralWorkerFactory = () => NeuralWorkerLike;
 
 export type NeuralWorkerInMsg =
-  | { type: 'load'; id: number; config: PiperVoiceConfig; model: ArrayBuffer }
+  | {
+      type: 'load';
+      id: number;
+      config: PiperVoiceConfig;
+      model: ArrayBuffer;
+      /** Absolute same-origin URL of the piper runtime dir (wasm + .data). */
+      piperBase: string;
+      /** Absolute same-origin URL of the onnxruntime wasm dir. */
+      onnxBase: string;
+    }
   | { type: 'synth'; id: number; text: string };
 
 export type NeuralWorkerOutMsg =
@@ -115,6 +125,13 @@ export interface NeuralTtsDeps {
   onSynthesisError?: (message: string, failed: SpeakRequest) => void;
   /** Piper lengthScale (1 = default). Default 1/SPEAK_RATE (issue-#8 rate feel, AC-NTTS-6). */
   lengthScale?: number;
+  /**
+   * Resolves a public/ asset path to an ABSOLUTE same-origin URL for the
+   * worker. Default: assetUrl() resolved against the page location — a
+   * worker cannot resolve vite's relative base ('./') itself (QA fix: the
+   * built worker 404'd on './wasm/piper/piper_phonemize.wasm').
+   */
+  resolveAssetBase?: (path: string) => string;
 }
 
 interface SpeakRequest {
@@ -274,7 +291,18 @@ export class NeuralTtsSpeaker {
       this.loadWaiter = { id: loadId, resolve, reject };
     });
     worker.onmessage = (ev: MessageEvent<NeuralWorkerOutMsg>) => this.onWorkerMessage(ev.data);
-    worker.postMessage({ type: 'load', id: loadId, config, model }, [model]);
+    const resolveBase = this.deps.resolveAssetBase ?? defaultResolveAssetBase;
+    worker.postMessage(
+      {
+        type: 'load',
+        id: loadId,
+        config,
+        model,
+        piperBase: resolveBase('wasm/piper/'),
+        onnxBase: resolveBase('wasm/piper/onnx/'),
+      },
+      [model],
+    );
     await ready;
   }
 
@@ -415,6 +443,16 @@ export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpea
       return { config, model: modelBytes.slice().buffer as ArrayBuffer };
     },
   });
+}
+
+/**
+ * Resolve a public/ asset path to an absolute URL against the page location
+ * (works at the server root AND on GitHub Pages subpaths). Falls back to the
+ * plain assetUrl value when no DOM location exists (tests).
+ */
+function defaultResolveAssetBase(path: string): string {
+  const href = (globalThis as { location?: { href: string } }).location?.href;
+  return href ? new URL(assetUrl(path), href).href : assetUrl(path);
 }
 
 /** Vite module-worker factory (same pattern as createTinyAsrWorker). */

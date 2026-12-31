@@ -27,11 +27,7 @@
  */
 import * as Ort from 'onnxruntime-web';
 import { OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine } from 'piper-tts-web';
-import { assetUrl } from '../shared/assetUrl';
 import type { PiperVoiceConfig } from './neural';
-
-const PIPER_ONNX_BASE = assetUrl('wasm/piper/onnx/');
-const PIPER_BASE = assetUrl('wasm/piper/');
 
 /** Voice data handed to the piper engine: [config, onnx model bytes]. */
 type VoiceData = [
@@ -48,15 +44,17 @@ let voice: VoiceData | null = null;
 /**
  * Build a fresh engine for the loaded voice. A fresh engine per load: the
  * lib's ort session cache keys on the model object and must not be reused
- * across voice switches.
+ * across voice switches. The asset bases arrive ABSOLUTE from the main
+ * thread (a worker cannot resolve vite's relative base './' — its relative
+ * URLs would resolve against the worker script location, not the page).
  */
-async function buildEngine(): Promise<void> {
+async function buildEngine(bases: { piperBase: string; onnxBase: string }): Promise<void> {
   if (!voice) throw new Error('no neural voice loaded');
   engine = new PiperWebEngine({
     // numThreads 1: avoids SharedArrayBuffer/cross-origin-isolation
     // requirements inside the worker (ort falls back cleanly).
-    onnxRuntime: new OnnxWebRuntime({ ort: Ort, basePath: PIPER_ONNX_BASE, numThreads: 1 }),
-    phonemizeRuntime: new PhonemizeWebRuntime({ basePath: PIPER_BASE }),
+    onnxRuntime: new OnnxWebRuntime({ ort: Ort, basePath: bases.onnxBase, numThreads: 1 }),
+    phonemizeRuntime: new PhonemizeWebRuntime({ basePath: bases.piperBase }),
     voiceProvider: {
       async fetch() {
         if (!voice) throw new Error('no neural voice loaded');
@@ -66,17 +64,26 @@ async function buildEngine(): Promise<void> {
   });
   // Zero-cloud hardening: defeat the @huggingface/transformers import-time
   // CDN default (jsdelivr wasmPaths) on the ort env we actually use.
-  (Ort.env.wasm as { wasmPaths: string }).wasmPaths = PIPER_ONNX_BASE;
+  (Ort.env.wasm as { wasmPaths: string }).wasmPaths = bases.onnxBase;
 }
 
 self.onmessage = async (ev: MessageEvent) => {
-  const msg = ev.data as { type: string; id: number; text?: string; config?: PiperVoiceConfig; model?: ArrayBuffer };
+  const msg = ev.data as {
+    type: string;
+    id: number;
+    text?: string;
+    config?: PiperVoiceConfig;
+    model?: ArrayBuffer;
+    piperBase?: string;
+    onnxBase?: string;
+  };
   try {
     if (msg.type === 'load') {
       if (!msg.config || !msg.model) throw new Error('neural TTS load message missing config/model');
+      if (!msg.piperBase || !msg.onnxBase) throw new Error('neural TTS load message missing asset base URLs');
       engine?.destroy?.();
       voice = [msg.config as VoiceData[0], new Uint8Array(msg.model)];
-      await buildEngine();
+      await buildEngine({ piperBase: msg.piperBase, onnxBase: msg.onnxBase });
       self.postMessage({ type: 'ready', id: msg.id });
       return;
     }

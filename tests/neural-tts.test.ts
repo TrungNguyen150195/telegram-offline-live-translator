@@ -484,10 +484,14 @@ describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
 describe('neural worker zero-cloud configuration', () => {
   const workerSrc = readFileSync(new URL('../src/speech/neural.worker.ts', import.meta.url), 'utf8');
 
-  it('pins ort wasmPaths to the same-origin asset dir (explicit basePath + re-assert)', () => {
-    expect(workerSrc).toMatch(/wasm\/piper\/onnx\//);
-    expect(workerSrc).toMatch(/new OnnxWebRuntime\(\{ ort: Ort, basePath: PIPER_ONNX_BASE/);
-    expect(workerSrc).toMatch(/Ort\.env\.wasm[\s\S]{0,60}wasmPaths\s*=\s*PIPER_ONNX_BASE/);
+  it('pins ort wasmPaths to the main-thread-provided same-origin asset dir (explicit basePath + re-assert)', () => {
+    expect(workerSrc).toMatch(/new OnnxWebRuntime\(\{ ort: Ort, basePath: bases\.onnxBase/);
+    expect(workerSrc).toMatch(/Ort\.env\.wasm[\s\S]{0,60}wasmPaths\s*=\s*bases\.onnxBase/);
+  });
+
+  it('main thread sends ABSOLUTE asset base urls (worker cannot resolve vite base "./")', () => {
+    expect(workerSrc).toMatch(/piperBase\?: string/);
+    expect(workerSrc).toMatch(/missing asset base URLs/);
   });
 
   it('imports the engine at build time (no runtime dynamic import of /wasm/piper/piper-tts-web.js)', () => {
@@ -497,5 +501,27 @@ describe('neural worker zero-cloud configuration', () => {
 
   it('never uses the HuggingFace voice provider (voice bytes come from ModelStore only)', () => {
     expect(workerSrc).not.toMatch(/HuggingFaceVoiceProvider/);
+  });
+});
+
+describe('NeuralTtsSpeaker asset-base resolution (worker cannot resolve vite "./" base)', () => {
+  it('the load message carries absolute piper/onnx base URLs', async () => {
+    const workers: FakeNeuralWorker[] = [];
+    const s2 = new NeuralTtsSpeaker({
+      createWorker: () => {
+        const w = new FakeNeuralWorker();
+        workers.push(w);
+        return w;
+      },
+      loadVoice: async () => ({ config: structuredClone(VOICE_CONFIG) as never, model: new ArrayBuffer(8) }),
+      audio: { play: async () => ({ stop() {} }) },
+      resolveAssetBase: (p) => `https://app.example.tg/base/${p}`,
+    });
+    await s2.refreshInstalled(async () => ['tts-vi']);
+    s2.speakFinalized('s1', 'Xin chao', 'vi');
+    await flushAsync();
+    const load = workers[0].sent.find((m) => m.type === 'load') as unknown as { piperBase: string; onnxBase: string };
+    expect(load.piperBase).toBe('https://app.example.tg/base/wasm/piper/');
+    expect(load.onnxBase).toBe('https://app.example.tg/base/wasm/piper/onnx/');
   });
 });

@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #49 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/49)
 - **Branch:** `feat/issue-49-native-llama-plugin`
-- **Current Stage:** BA
+- **Current Stage:** DEV
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -51,9 +51,10 @@
   - **Non-regression (hard gates):** all existing vitest suites green; `src/asr/pipeline.ts` byte-identical (throttle, material gate, 30 s timeout guard, latency recorder, `onTranslated`, stale-drop all apply to native-LLM translations unchanged); #46 streaming download/incremental-checksum code untouched (the persist step is an ADD-ON after verification, not a replacement); wllama WebGPU/CPU paths and their indicators unchanged; Bergamot fallback + en-pair behavior unchanged; Apple Translation bridge (#44 Option A) still functional as a fallback tier; prompt/strip/sanitize contract (AC-LLM-2/3) identical for the native runtime (it reuses `LlmMtEngine` wholesale).
   - **Edge cases to test/verify:** plugin absent (plain browser/dev server) → wllama path, native probe memoized-false, never retried per session; native file deleted/corrupted out-of-band (user clears app data partially) → sha256 check fails → re-persist or wllama fallback, never a crash; persist handoff interrupted mid-write → temp file cleaned, idempotent re-persist on next opportunity; concurrent loadPair calls during persist → single-flight (existing `LlmMtEngine.loadPromise` pattern + native-side serialization); pack re-downloaded after a model update (new sha256) → native file re-persisted under the new checksum, stale file replaced; low storage during persist → clear error surfaced via the existing AppError/banner taxonomy, session falls back to wllama; generation requested while the previous one is still running → queued or superseded per AC-NLM-7, never interleaved garbage output; native plugin returns malformed output → same sanitizer (`sanitizeLlmOutput`) applies.
   - **Explicitly out of scope:** Android (native llama.cpp plugin for Android is a follow-up), cloud/online translation (user-rejected), speech-to-speech, ASR/TTS changes, fine-tuning/LoRA, changing the GGUF pack itself (same `llm-qwen3-0.6b-q4` artifact), removing the wllama WASM runtime.
-- **Open Questions:** None blocking (safe defaults specified in the ACs; user confirmation requested before merge):
-  1. **OQ-1 (rank of the Apple Translation bridge):** `selectLlmEngine` currently probes the system `TranslationBridge` FIRST for de<->vi (`src/engines/selection.ts`), while the issue's chain lists only native-LLM → wllama → Bergamot. Proposed default (specified in AC-NLM-10): demote the Apple bridge to fallback tier #2 (native llama LLM → Apple bridge → wllama → Bergamot). Alternative: remove it from the de<->vi chain entirely (would change #44 Option A behavior). Which rank is wanted?
-  2. **OQ-2 (web cache copy after native persist):** after the one-time persist, the web OPFS/IDB copy of the ~460 MB GGUF is redundant on device (keeping it doubles storage). Proposed default (AC-NLM-4/8): delete the web GGUF bytes after verified native persist, KEEP the meta entry (sha256 needed for integrity checks), and re-download if the native file is later lost. Confirm — or keep both copies for a pure-web fallback on device too?
+- **Open Questions:** RESOLVED by the human (coordinator, post-BA):
+  1. **OQ-1 → RESOLVED: demote the Apple bridge.** Final de<->vi chain: native llama.cpp → Apple Translation bridge → wllama WASM → Bergamot (as specified in AC-NLM-10's proposed default).
+  2. **OQ-2 → RESOLVED: delete the web GGUF bytes after verified native persist**, keep only the meta entry (sha256 for integrity checks); re-download if the native file is later lost (as specified in AC-NLM-4/8).
+  3. **OQ-3:** unchanged — dev's choice, no answer needed.
   3. **OQ-3 (non-blocking, dev's choice):** transport for the one-time persist handoff (chunked base64 bridge calls vs. a single call) — the AC only constrains "handed once, atomic, verifiable, no re-transfer". Also the plugin's minimum deployment target (assumed = existing app target).
 
 ## Dev Implementation

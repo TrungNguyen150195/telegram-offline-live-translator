@@ -21,7 +21,7 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel, VariantVoiceOffer } from './components';
+import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
@@ -30,8 +30,6 @@ import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { createDiarizer, readDiarizationEnabled, writeDiarizationEnabled, type DiarizationStorage } from '../asr/diarization';
-import { VariantOfferPolicy } from '../speech/variantOffer';
-import { decideVariantOffer, installVariantPack } from './variantOfferFlow';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
@@ -133,9 +131,9 @@ export function App() {
   // under the dedicated 'speech-rate.v1' key, owned here and forwarded to
   // BOTH speakers as live getters — re-read on every speak/synthesis, so a
   // slider change applies on the NEXT speak with no cancel/restart/reload
-  // (AC-3/AC-4/AC-6). Speaker 1 = exactly R; per-speaker offsets stay
-  // relative multipliers of R (AC-5). It is user preference state: it
-  // survives pair switches and sessions (AC-9).
+  // (AC-3/AC-4/AC-6). The ONE voice for the language is spoken at exactly R
+  // for every speaker (issue #30 — no per-speaker offsets). It is user
+  // preference state: it survives pair switches and sessions (AC-9).
   const [speakRate, setSpeakRate] = useState<number>(() =>
     readSpeechRate((globalThis as { localStorage?: SpeechRateStorage }).localStorage),
   );
@@ -320,35 +318,6 @@ export function App() {
     return () => watchdog.stop();
   }, [screen.kind, neuralSpeaker]);
 
-  /**
-   * Issue #14 (AC-5): install the offered variant voice pack (tts-<lang>-2)
-   * through the same consented download pipeline, then re-scan the routing
-   * view so the new voice is used for future speaks.
-   */
-  async function installVariantVoice(): Promise<void> {
-    const lang = variantOffer;
-    if (!lang) return;
-    // Issue #17: the download pipeline lives in variantOfferFlow (never
-    // throws — failures come back as { ok: false, error }).
-    const result = await installVariantPack(lang, {
-      fetchFn: fetch,
-      store: new ModelStore(new CacheStoragePackCache(), new Downloader()),
-      onProgress: (id, fraction) => setDownload({ id, fraction }),
-      refresh: async () => {
-        await refreshNeuralPacks(neuralSpeaker);
-        await refreshStorage();
-      },
-    });
-    // Issue #17: BOTH outcomes dismiss the banner. Success (AC-1): the pack
-    // is in, so installed-state suppression takes over. Failure (AC-5): no
-    // stuck offer and no offer+error pair — the actionable error is shown
-    // and the one-time slot stays consumed (a later session may offer again
-    // since the pack is still missing).
-    setDownload(null);
-    setVariantOffer(null);
-    if (!result.ok) setDownloadError(result.error);
-  }
-
   async function ensureModels(targetPair: LangPair): Promise<{ ok: boolean; error: string | null }> {
     // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
     // src/models/planner.ts). A fully cached pair starts with ZERO network
@@ -368,31 +337,6 @@ export function App() {
     if (result.error) setDownloadError(result.error);
     await refreshStorage();
     return { ok: result.ok, error: result.error };
-  }
-
-  /**
-   * Issue #14 (AC-5): offer the variant voice pack (tts-<lang>-2) once per
-   * language when a second distinct speaker was voiced. The offeredSet
-   * guarantees the one-time semantics; Decline simply never re-offers (the
-   * pitch/length-scale fallback path is unaffected).
-   */
-  const variantOffers = useRef(new VariantOfferPolicy());
-  const [variantOffer, setVariantOffer] = useState<Lang | null>(null);
-  function offerVariantOnce(lang: Lang): void {
-    // Issue #17 (AC-3): the full gate — #15 base pack + installed variant
-    // state (cross-session suppression; declines stay per-session per the
-    // confirmed UX) + the one-time policy slot — lives in decideVariantOffer
-    // (pure, headless-tested). The slot is consumed only when a banner is
-    // actually shown.
-    if (!decideVariantOffer({
-      baseSpeakable: neuralSpeaker.canSpeak(lang),
-      installedVoices: neuralSpeaker.installedVoices(lang),
-      alreadyOffered: variantOffers.current.wasOffered(lang),
-    })) {
-      return;
-    }
-    variantOffers.current.markOffered(lang);
-    setVariantOffer(lang);
   }
 
   async function startSession() {
@@ -460,12 +404,13 @@ export function App() {
       // switched ON mid-session (QA loop 1, Defect 3).
       diarizer: diarizationOn ? createDiarizer() : null,
       createDiarizer: () => createDiarizer(),
-      // Issue #7 + #11: speak each finalized translation once, in the target
+      // Issue #7: speak each finalized translation once, in the target
       // language of the pair (never partials — this only fires on
-      // TRANSLATED), with the segment's diarized speaker identity so each
-      // speaker gets a distinct local voice (AC-7..AC-11).
-      onTranslated: (segmentId, translatedText, translatedPair, speakerId, sourceText) => {
-        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to, speakerId);
+      // TRANSLATED). Issue #30: the diarized speaker label no longer reaches
+      // TTS — the ONE voice for the target language speaks every speaker;
+      // labels stay on the captions.
+      onTranslated: (segmentId, translatedText, translatedPair, sourceText) => {
+        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to);
         // Issue #24 (AC-1/AC-5): every finalized segment is appended to the
         // persisted transcript — full history, including segments already
         // evicted from the render window. Batched + quota-safe (AC-6): a
@@ -484,15 +429,6 @@ export function App() {
               ? 'Transcript storage is full. Captions and speech keep working; free up space to keep saving transcripts.'
               : `${appErr.message} Transcripts may not be saved.`,
           );
-        }
-        // Issue #14 (AC-5): once a SECOND distinct speaker was voiced, offer
-        // the variant voice pack — exactly once per language (Decline keeps
-        // the single-voice pitch/length-scale fallback; never re-offered).
-        // Issues #15 (AC-5/AC-6) + #17 (AC-2/AC-3): the full gate (base pack
-        // installed, variant not already installed, one-time slot) lives in
-        // decideVariantOffer via offerVariantOnce.
-        if (speakerId !== undefined && speakerId > 1) {
-          offerVariantOnce(parsePair(translatedPair).to);
         }
       },
     });
@@ -720,12 +656,6 @@ export function App() {
       )}
       {effectiveSpeakOn && neuralOffer && !download && (
         <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
-      )}
-      {variantOffer && (
-        <VariantVoiceOffer
-          onDownload={() => void installVariantVoice()}
-          onDecline={() => setVariantOffer(null)}
-        />
       )}
       <div class="row">
         <LanguageSelector

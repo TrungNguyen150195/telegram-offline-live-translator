@@ -1,5 +1,5 @@
 // Issue #13 — TTS skips translated caption lines. Bounded FIFO queue,
-// oldest-eviction, per-variant worker cache. (QUEUE_CAP grew to 5 and the
+// oldest-eviction, per-language worker cache (issue #30: no variants). (QUEUE_CAP grew to 5 and the
 // pipeline got pre-roll synthesis in issue #19; these tests were updated to
 // the current cap semantics — the #13 rules themselves are unchanged.)
 // Headless: worker + audio boundaries are fakes (same pattern as the
@@ -12,6 +12,7 @@ import {
   type NeuralWorkerOutMsg,
   type PiperVoiceConfig,
 } from '../src/speech/neural';
+import type { Lang } from '../src/shared/types';
 
 const VOICE_CONFIG: PiperVoiceConfig = {
   audio: { sample_rate: 22050 },
@@ -45,15 +46,15 @@ function makeSpeaker() {
   const played: string[] = [];
   const ended: Array<() => void> = [];
   const workers: FakeNeuralWorker[] = [];
-  const loads: string[] = []; // (lang, variant) load events, in order
+  const loads: Lang[] = []; // language load events, in order
   const speaker = new NeuralTtsSpeaker({
     createWorker: () => {
       const w = new FakeNeuralWorker(`w${workers.length + 1}`);
       workers.push(w);
       return w;
     },
-    loadVoice: async (lang, variant) => {
-      loads.push(`${lang}:${variant}`);
+    loadVoice: async (lang) => {
+      loads.push(lang);
       return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
     },
     audio: {
@@ -199,30 +200,30 @@ describe('issue #13: bounded FIFO speak queue', () => {
   });
 });
 
-describe('issue #13: per-variant worker cache (AC-5/AC-6/AC-7)', () => {
-  it('AC-5: alternating speakers reuse the cached worker — no reload per line', async () => {
+describe('issue #13: per-language worker cache (AC-5/AC-6/AC-7; #30: lang-only keys)', () => {
+  it('AC-5: returning to an already-loaded language reuses the cached worker — no reload', async () => {
     const t = makeSpeaker();
-    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
-    // Speaker 2 (variant 1) and Speaker 1 (variant 0) alternate — the old
-    // code disposed + rebuilt the engine on EVERY switch.
-    t.speaker.speakFinalized('s1', 'line-1', 'vi', 1); // variant 0
+    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de']);
+    // Alternate languages — the old code disposed + rebuilt the engine on
+    // EVERY switch.
+    t.speaker.speakFinalized('s1', 'line-1', 'vi');
     await settle();
     t.ended.shift()?.();
-    t.speaker.speakFinalized('s2', 'line-2', 'vi', 2); // variant 1
+    t.speaker.speakFinalized('s2', 'line-2', 'de');
     await settle();
     t.ended.shift()?.();
-    t.speaker.speakFinalized('s3', 'line-3', 'vi', 1); // variant 0 AGAIN (cached)
+    t.speaker.speakFinalized('s3', 'line-3', 'vi'); // vi AGAIN (cached)
     await settle();
     t.ended.shift()?.();
-    t.speaker.speakFinalized('s4', 'line-4', 'vi', 2); // variant 1 AGAIN (cached)
+    t.speaker.speakFinalized('s4', 'line-4', 'de'); // de AGAIN (cached)
     await settle();
 
-    // loadVoice ran EXACTLY twice (first use of each variant), not per line.
-    expect(t.loads).toEqual(['vi:0', 'vi:1']);
+    // loadVoice ran EXACTLY twice (first use of each language), not per line.
+    expect(t.loads).toEqual(['vi', 'de']);
     expect(t.played).toEqual(['wav:line-1', 'wav:line-2', 'wav:line-3', 'wav:line-4']);
   });
 
-  it('AC-5: only the FIRST use of a variant loads it; later speaks reuse the engine', async () => {
+  it('AC-5: only the FIRST use of a language loads it; later speaks reuse the engine', async () => {
     const t = makeSpeaker();
     await t.speaker.refreshInstalled(async () => ['tts-vi']);
     for (let i = 0; i < 4; i++) {
@@ -230,44 +231,41 @@ describe('issue #13: per-variant worker cache (AC-5/AC-6/AC-7)', () => {
       await settle();
       t.ended.shift()?.();
     }
-    expect(t.loads).toEqual(['vi:0']); // one load for the whole session
+    expect(t.loads).toEqual(['vi']); // one load for the whole session
   });
 
-  it('AC-5: LRU eviction terminates the least recently used variant worker (bounded cache)', async () => {
+  it('AC-5: LRU eviction terminates the least recently used language worker (bounded cache)', async () => {
     const t = makeSpeaker();
-    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2', 'tts-vi-3', 'tts-vi-4', 'tts-vi-5']);
-    // Five distinct speakers -> five variants (0..4); the cache holds 2
-    // (issue #26 AC-1: reduced 3 -> 2 to bound peak model memory), so the
-    // LRU variant workers are terminated each time the bound is exceeded.
-    for (let i = 1; i <= 5; i++) {
-      t.speaker.speakFinalized(`s${i}`, `line-${i}`, 'vi', i);
+    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de', 'tts-en']);
+    // Three languages; the cache holds 2 (issue #26 AC-1), so the LRU
+    // language worker is terminated each time the bound is exceeded.
+    for (const lang of ['vi', 'de', 'en'] as const) {
+      t.speaker.speakFinalized(`s-${lang}`, `line-${lang}`, lang);
       await settle();
       t.ended.shift()?.();
     }
-    // v0, v1 and v2 were evicted (LRU) and TERMINATED; the hot tail survives.
+    // vi (oldest) was evicted (LRU) and TERMINATED; the hot tail survives.
     expect(t.workers[0].terminated).toBe(true);
-    expect(t.workers[1].terminated).toBe(true);
-    expect(t.workers[2].terminated).toBe(true);
-    expect(t.workers[3].terminated).toBe(false);
-    expect(t.workers[4].terminated).toBe(false);
+    expect(t.workers[1].terminated).toBe(false);
+    expect(t.workers[2].terminated).toBe(false);
   });
 
   it('AC-10: cancel terminates ALL cached workers; the next speak rebuilds from scratch', async () => {
     const t = makeSpeaker();
-    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
-    t.speaker.speakFinalized('s1', 'line-1', 'vi', 1); // variant 0
+    await t.speaker.refreshInstalled(async () => ['tts-vi', 'tts-de']);
+    t.speaker.speakFinalized('s1', 'line-1', 'vi');
     await settle();
     t.ended.shift()?.();
-    t.speaker.speakFinalized('s2', 'line-2', 'vi', 2); // variant 1
+    t.speaker.speakFinalized('s2', 'line-2', 'de');
     await settle();
     t.ended.shift()?.();
 
     t.speaker.cancel();
     // Next speak rebuilds the engine lazily (fresh load), still works.
-    t.speaker.speakFinalized('s3', 'line-3', 'vi', 1);
+    t.speaker.speakFinalized('s3', 'line-3', 'vi');
     await settle();
     expect(t.played).toEqual(['wav:line-1', 'wav:line-2', 'wav:line-3']);
-    expect(t.loads.filter((l) => l === 'vi:0')).toHaveLength(2); // reloaded after cancel
+    expect(t.loads.filter((l) => l === 'vi')).toHaveLength(2); // reloaded after cancel
   });
 
   it('AC-12: the failed ACTIVE line falls back; queued lines continue normally', async () => {

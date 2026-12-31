@@ -50,7 +50,7 @@ async function waitUntil(pred: () => boolean, what: string): Promise<void> {
 /** Worker fake: replies synchronously unless a synth is held for the test. */
 class FakeNeuralWorker implements NeuralWorkerLike {
   assigned = false;
-  sent: Array<{ type: string; id: number; text?: string; config?: unknown; speakerId?: number }> = [];
+  sent: Array<{ type: string; id: number; text?: string; config?: unknown }> = [];
   transfers: number[] = [];
   terminated = false;
   onmessage: ((ev: MessageEvent<NeuralWorkerOutMsg>) => void) | null = null;
@@ -58,7 +58,7 @@ class FakeNeuralWorker implements NeuralWorkerLike {
   failSynth = false;
 
   postMessage(msg: unknown, transfer?: Transferable[]): void {
-    const m = msg as { type: string; id: number; text?: string; config?: unknown; speakerId?: number };
+    const m = msg as { type: string; id: number; text?: string; config?: unknown };
     this.sent.push(m);
     this.transfers.push(transfer?.length ?? 0);
     if (m.type === 'load') {
@@ -415,7 +415,7 @@ describe('NeuralTtsSpeaker (worker + queue + cancel)', () => {
 });
 
 describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
-  function ttsPackBytes(speakerId?: number): Uint8Array {
+  function ttsPackBytes(): Uint8Array {
     const files = [
       { name: NEURAL_TTS_MODEL_FILE, bytes: new TextEncoder().encode('onnx-bytes') },
       {
@@ -423,28 +423,13 @@ describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
         bytes: new TextEncoder().encode(
           JSON.stringify({
             ...VOICE_CONFIG,
-            // Issue #22 shape: the real v4 config carries these fields.
-            num_speakers: 5,
-            speaker_id_map: { 0: 0, 1: 1, 2: 2, 3: 3, 4: 4 },
+            // Issue #30 shape: single-speaker voice config (vais1000).
+            num_speakers: 1,
           }),
         ),
       },
     ];
-    return speakerId === undefined ? packFiles(files) : packFiles(files, { speakerId });
-  }
-
-  function seedStoreWith(packBytes: Uint8Array, packId = neuralTtsPackId('vi')): Promise<ModelStore> {
-    const cache = new FakePackCache();
-    const pack: ModelPackDescriptor = {
-      id: packId,
-      kind: 'tts',
-      langs: ['vi'],
-      url: 'https://releases.test/pack',
-      sha256: sha256Hex(packBytes),
-      bytes: packBytes.byteLength,
-    };
-    const downloader = { download: async () => packBytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
-    return new ModelStore(cache, downloader).install(pack).then(() => new ModelStore(cache));
+    return packFiles(files);
   }
 
   async function seededStore(): Promise<ModelStore> {
@@ -478,25 +463,6 @@ describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
     expect(played).toEqual(['wav:Xin chao']);
     const load = workers[0].sent.find((m) => m.type === 'load')!;
     expect((load.config as { inference: { length_scale: number } }).inference.length_scale).toBeCloseTo(1 / SPEAK_RATE, 5);
-    // Single-speaker pack (no speakerId metadata): NO pin is sent — the
-    // worker keeps the exact pre-#22 behavior (AC-22.7.2).
-    expect(load.speakerId).toBeUndefined();
-  });
-
-  it('issue #22 (AC-22.7.1/7.2): a multi-speaker pack speaker pin reaches the worker load message', async () => {
-    const store = await seedStoreWith(ttsPackBytes(2)); // tts-vi-2 shape: pin = Quang Huy
-    const { backend, played } = fakeAudio();
-    const workers = [new FakeNeuralWorker()];
-    const speaker = createNeuralTtsSpeaker({
-      store,
-      audio: backend,
-      createWorker: () => workers[0],
-    });
-    await speaker.refreshInstalled(async () => [neuralTtsPackId('vi')]);
-    speaker.speakFinalized('s1', 'Xin chao', 'vi');
-    await waitUntil(() => played.length > 0, 'pinned-speaker synthesis');
-    const load = workers[0].sent.find((m) => m.type === 'load')!;
-    expect(load.speakerId).toBe(2); // resolved from the BTPK header (packSpeakerId)
   });
 
   it('AC-NTTS-5 regression: session-start gating never requires tts packs', () => {
@@ -652,9 +618,10 @@ describe('NeuralTtsSpeaker bounded spoken set (issue #24, AC-3)', () => {
  * (AC-1) MAX_LOADED_WORKERS 3 -> 2 bounds the concurrent model residency,
  * (AC-2) a pair switch evicts (terminates) workers of non-target languages
  * (target-language-only residency), (AC-3) every worker eviction logs the
- * evicted (lang, variant) + running totals, (AC-4) the observability
+ * evicted language + running totals, (AC-4) the observability
  * counters update. #13/#19 queue semantics, #11 per-speaker voices and
- * #24 caps are covered by the existing suites (no regression).
+ * #24 caps are covered by the existing suites (no regression). #30: the
+ * cache is keyed by language only (one voice per language).
  */
 describe('issue #26 — worker cache memory ceiling (AC-1..AC-4)', () => {
   /** Distinct model sizes per lang so the resident-bytes math is observable. */
@@ -759,7 +726,7 @@ describe('issue #26 — worker cache memory ceiling (AC-1..AC-4)', () => {
       .map((c) => String(c[0]))
       .find((s) => s.includes('worker eviction'));
     expect(line).toBeDefined();
-    expect(line).toContain('worker=vi:0'); // evicted (lang, variant)
+    expect(line).toContain('worker=vi'); // evicted language key
     expect(line).toContain('loadedWorkers=2'); // running total: de + en remain
     expect(line).toContain('modelBytes=3000'); // 1000 (de) + 2000 (en) resident; vi's 3000 freed
     debugSpy.mockRestore();

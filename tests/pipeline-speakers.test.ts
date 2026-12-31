@@ -72,7 +72,9 @@ function setup(opts: {
   useFactory?: boolean;
 } = {}) {
   const engines: ScriptedAsrEngine[] = [];
-  const translated: Array<{ id: string; text: string; pair: LangPair; speakerId?: number }> = [];
+  // Issue #30: the onTranslated TTS hook no longer carries the diarized
+  // speaker label (captions keep it; TTS speaks the ONE voice per language).
+  const translated: Array<{ id: string; text: string; pair: LangPair }> = [];
   const fake = fakeDiarizer(opts.labels ?? []);
   const pipeline = new AsrPipeline({
     initialPair: opts.initialPair ?? 'de->en',
@@ -85,7 +87,7 @@ function setup(opts: {
     getMtEngine: async () => FakeMt(),
     latency: new LatencyRecorder(() => 0),
     onState: () => {},
-    onTranslated: (id, text, pair, speakerId) => translated.push({ id, text, pair, speakerId }),
+    onTranslated: (id, text, pair) => translated.push({ id, text, pair }),
     diarizer: opts.labels ? fake.diarizer : null,
     createDiarizer: opts.useFactory ? () => createDiarizer() : undefined,
   });
@@ -162,7 +164,7 @@ describe('AsrPipeline diarization OFF (AC-4: byte-identical behavior)', () => {
     const captions = t.pipeline.getState().captions;
     expect(captions[0].speakerId).toBeNull();
     expect(captions[0].translatedText).toBe('de>en:guten tag'); // MT path unchanged
-    expect(t.translated[0].speakerId).toBeUndefined(); // TTS single voice
+    expect(t.translated[0]).toEqual({ id: 's1', text: 'de>en:guten tag', pair: 'de->en' }); // label not forwarded to TTS (#30)
   });
 
   it('toggle OFF suppresses even engine-provided speaker hints (master gate)', async () => {
@@ -336,7 +338,6 @@ describe('End-to-end: REAL diarizer + pipeline (AC-1, AC-3, AC-17)', () => {
 
   it('two alternating synthetic speakers get stable distinct labels; single-speaker is Speaker 1', async () => {
     const engines: ScriptedAsrEngine[] = [];
-    const translated: Array<{ id: string; speakerId?: number }> = [];
     const pipeline = new AsrPipeline({
       getAsrEngine: (pair, _g, cb) => {
         const engine = new ScriptedAsrEngine(pair.split('->')[0] as Lang);
@@ -347,7 +348,6 @@ describe('End-to-end: REAL diarizer + pipeline (AC-1, AC-3, AC-17)', () => {
       getMtEngine: async () => FakeMt(),
       latency: new LatencyRecorder(() => 0),
       onState: () => {},
-      onTranslated: (id, _t, _p, speakerId) => translated.push({ id, speakerId }),
       diarizer: createDiarizer(), // the production heuristics, no mocks
     });
     await pipeline.start();
@@ -371,9 +371,6 @@ describe('End-to-end: REAL diarizer + pipeline (AC-1, AC-3, AC-17)', () => {
 
     const captions = pipeline.getState().captions;
     expect(captions.map((c) => c.speakerId)).toEqual([1, 2, 1]);
-    // TTS hook carries the same identity per segment (single voice for
-    // Speaker 1's segments — AC-17).
-    expect(translated.map((t) => t.speakerId)).toEqual([1, 2, 1]);
   });
 });
 

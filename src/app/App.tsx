@@ -24,6 +24,7 @@ import {
 } from '../engines/selection';
 import { ModelStore } from '../models/store';
 import { IndexedDbPackCache } from '../models/idbPackCache';
+import { clearAllWithNative, persistLlmPackToNative } from '../models/nativePersist';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
@@ -416,6 +417,12 @@ export function App() {
         store,
         onProgress: (id, p) => setDownload({ id, fraction: p.fraction }),
         packIds: packIdsForPair, // #44: LLM-aware required set for de<->vi
+        // #49 (AC-NLM-4/OQ-2): after the verified LLM-pack install the bytes
+        // are handed to the native llama.cpp plugin exactly once and the web
+        // GGUF copy is deleted (meta kept) — add-on, never blocks the gate.
+        afterPackInstall: async (packId) => {
+          await persistLlmPackToNative(store, packId);
+        },
       },
       targetPair,
     );
@@ -675,7 +682,9 @@ export function App() {
 
   async function clearModels() {
     const store = new ModelStore(new IndexedDbPackCache());
-    await store.clearAll(); // never touches transcripts (separate namespace)
+    // #49 (AC-NLM-8): clears the web model cache AND the native llama.cpp
+    // sandbox files (no orphaned ~460 MB file); transcripts are untouched.
+    await clearAllWithNative(store);
     await refreshStorage();
   }
 

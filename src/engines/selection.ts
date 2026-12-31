@@ -10,18 +10,21 @@
  */
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
-import { isLlmPair, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
+import { isLlmPair, LLM_MT_PACK_ID, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
 import { assetUrl } from '../shared/assetUrl';
 import { nativeBridgeSupported } from '../mt/native/nativeEngine';
+import { nativeLlmPackAvailable } from '../models/nativePersist';
+import { nativeLlamaSupported } from '../mt/llm/nativeLlama';
 
 export type EngineMode = 'real' | 'mock';
 
 /**
  * Which real MT engine a selection picked. 'bergamot' is the default (and is
  * NOT set on SelectionResult — existing selections are unchanged); the LLM
- * kinds are only ever selected for de<->vi pairs (#44).
+ * kinds are only ever selected for de<->vi pairs (#44). Issue #49 adds
+ * 'llm-native': the embedded llama.cpp Capacitor plugin ("LLM · Native").
  */
-export type LlmEngineKind = 'llm-webgpu' | 'llm-cpu' | 'native';
+export type LlmEngineKind = 'llm-native' | 'llm-webgpu' | 'llm-cpu' | 'native';
 
 /** Same-origin LLM runtime assets (public/llm/wasm, fetched by fetch:models). */
 export function defaultLlmRuntimeAssetUrls(): string[] {
@@ -128,6 +131,37 @@ export interface SelectEngineOptions {
   probeLlmRuntime?: RuntimeProbe;
   /** Native (system Translation framework) bridge probe; defaults to the real bridge. */
   probeNative?: RuntimeProbe;
+  /**
+   * Issue #49: native llama.cpp plugin probe; defaults to the memoized real
+   * Capacitor probe (memoized-false on plain web — never retried per session).
+   */
+  probeLlamaNative?: RuntimeProbe;
+}
+
+/**
+ * Issue #49 (AC-NLM-9/10, OQ-1): the native llama.cpp tier is checked FIRST.
+ * Its dependency is the probed plugin AND model availability — the GGUF
+ * either already persisted as the native sandbox file (offline cold start,
+ * AC-NLM-6) or is still in the verified web cache (the first engine load
+ * performs the one-time persist handoff, AC-NLM-4). The source-language ASR
+ * pack is still required; when it is missing we return null so the caller
+ * falls into the unchanged LLM-aware consent/download flow.
+ */
+async function selectNativeLlamaEngine(
+  store: ModelStore,
+  pair: LangPair,
+  opts: SelectEngineOptions,
+): Promise<SelectionResult | null> {
+  const probeLlamaNative = opts.probeLlamaNative ?? nativeLlamaSupported;
+  if (!(await probeLlamaNative())) return null;
+  if (!(await nativeLlmPackAvailable(store, LLM_MT_PACK_ID))) return null;
+  const asrId = requiredPackIdsForLlm(pair).find((id) => id !== LLM_MT_PACK_ID);
+  try {
+    if (!asrId || !(await store.load(asrId))) return null; // ASR gap -> consent flow
+  } catch {
+    return null; // corrupt ASR pack -> legacy selection handles it
+  }
+  return { mode: 'real', missingPacks: [], mtEngine: 'llm-native' };
 }
 
 /**
@@ -144,8 +178,13 @@ async function selectLlmEngine(
   opts: SelectEngineOptions,
 ): Promise<SelectionResult | null> {
   if (!opts.preferLlm || !isLlmPair(pair)) return null;
+  // Issue #49 (AC-NLM-9/10, OQ-1): the embedded native llama.cpp plugin is
+  // the FIRST tier — it outranks the Apple system bridge (which stays a
+  // working fallback tier below it) and the wllama WASM runtimes.
+  const nativeLlama = await selectNativeLlamaEngine(store, pair, opts);
+  if (nativeLlama) return nativeLlama;
   // Issue #44 device QA (Option A): the system Translation framework (native
-  // bridge) serves the pair with ZERO packs — check it first.
+  // bridge) serves the pair with ZERO packs — the demoted second tier.
   const probeNative = opts.probeNative ?? nativeBridgeSupported;
   if (await probeNative()) return { mode: 'real', missingPacks: [], mtEngine: 'native' };
   const missingPacks: string[] = [];

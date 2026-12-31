@@ -21,7 +21,7 @@ import type { Lang, LangPair } from '../../shared/types';
 import { isLlmPair, LLM_MT_PACK_ID } from '../../models/packIds';
 import type { MtEngine, TranslationResult } from '../translator';
 import { buildLlmPrompt, LLM_MAX_TOKENS, LLM_TEMPERATURE, parseContextInput, sanitizeLlmOutput } from './prompt';
-import type { LlmRuntime, LlmRuntimeFactory } from './runtime';
+import type { LlmRuntime, LlmRuntimeFactory, LlmModelHandle } from './runtime';
 import { diagLog } from '../../shared/diag';
 
 export interface LlmMtEngineDeps {
@@ -36,6 +36,14 @@ export interface LlmMtEngineDeps {
    * bytes path stays as the fallback (and for tests).
    */
   loadPackFile?: (packId: string) => Promise<File | undefined>;
+  /**
+   * Issue #49 (AC-NLM-2): path reference to the NATIVELY persisted GGUF —
+   * tried FIRST when present (zero GGUF bytes over the bridge, mmap from
+   * disk). The native runtime then loads by reference; when the native file
+   * is missing the engine falls to the file/bytes paths (one-time persist
+   * recovery, AC-NLM-4). Web-only sessions never inject it.
+   */
+  loadPackHandle?: (packId: string) => Promise<LlmModelHandle | undefined>;
   /** Injectable clock for the per-pass timing (tests). */
   now?: () => number;
 }
@@ -53,6 +61,17 @@ export class LlmMtEngine implements MtEngine {
     if (this.loadPromise) return this.loadPromise;
     this.loadPromise = (async () => {
       diagLog('llm: reading model pack from store…');
+      // Issue #49 (AC-NLM-2/6): natively persisted GGUF first — load by
+      // reference (packId + sha256), the weights are mmap'd from disk.
+      const handle = await this.deps.loadPackHandle?.(LLM_MT_PACK_ID);
+      if (handle) {
+        diagLog(`llm: native persisted model (${handle.packId}), creating runtime…`);
+        const runtime = await this.deps.createRuntime();
+        await runtime.load(handle);
+        this.runtime = runtime;
+        diagLog('llm: engine READY (native disk load)');
+        return;
+      }
       const file = await this.deps.loadPackFile?.(LLM_MT_PACK_ID);
       if (file) {
         diagLog(`llm: file-backed pack (${(file.size / 1048576).toFixed(0)} MB), creating runtime…`);

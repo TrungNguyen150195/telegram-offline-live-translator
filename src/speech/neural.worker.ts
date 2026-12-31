@@ -40,6 +40,13 @@ let engine: {
   destroy?: () => void;
 } | null = null;
 let voice: VoiceData | null = null;
+/**
+ * length_scale of the LOADED config (issue #11 QA loop 1, Defect 2): the
+ * per-synth override mutates `voice[0].inference`, so synths WITHOUT an
+ * explicit override must restore this base value — a per-speaker offset
+ * must never stick to the loaded voice.
+ */
+let baseLengthScale: number | null = null;
 
 /**
  * Build a fresh engine for the loaded voice. A fresh engine per load: the
@@ -84,6 +91,7 @@ self.onmessage = async (ev: MessageEvent) => {
       if (!msg.piperBase || !msg.onnxBase) throw new Error('neural TTS load message missing asset base URLs');
       engine?.destroy?.();
       voice = [msg.config as VoiceData[0], new Uint8Array(msg.model)];
+      baseLengthScale = voice[0].inference?.length_scale ?? null;
       await buildEngine({ piperBase: msg.piperBase, onnxBase: msg.onnxBase });
       self.postMessage({ type: 'ready', id: msg.id });
       return;
@@ -91,10 +99,15 @@ self.onmessage = async (ev: MessageEvent) => {
     if (msg.type === 'synth') {
       if (!engine) throw new Error('neural TTS engine not loaded — send load first');
       if (!voice) throw new Error('no neural voice loaded');
-      // Per-speaker length_scale override (issue #11, AC-9): applied for THIS
-      // synthesis only; absent -> the config's base value (issue-#8 rate).
-      if (typeof msg.lengthScale === 'number' && Number.isFinite(msg.lengthScale)) {
-        voice[0].inference = { ...voice[0].inference, length_scale: msg.lengthScale };
+      // Per-speaker length_scale (issue #11, AC-9/AC-14): applied for THIS
+      // synthesis only — an explicit value replaces the config's, an absent
+      // one RESTORES the loaded base (no override ever sticks, Defect 2).
+      const target =
+        typeof msg.lengthScale === 'number' && Number.isFinite(msg.lengthScale)
+          ? msg.lengthScale
+          : baseLengthScale;
+      if (target !== null) {
+        voice[0].inference = { ...voice[0].inference, length_scale: target };
       }
       const res = await engine.generate(String(msg.text), 'voice', 0);
       const wav = await res.file.arrayBuffer();

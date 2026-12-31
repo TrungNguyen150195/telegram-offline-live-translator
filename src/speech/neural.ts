@@ -280,13 +280,16 @@ export class NeuralTtsSpeaker {
   /**
    * Per-speaker neural voice plan (issue #11, AC-8/AC-9/AC-14): pick the
    * voice-model variant and the per-synth length_scale for this request.
-   * Speaker 1 (or no label) = baseline: variant 0, the config's base
-   * length_scale (1/SPEAK_RATE) — the issue-#8 rate feel is unchanged.
+   * The lengthScale is ALWAYS an absolute value (QA loop 1, Defect 2: the
+   * worker's per-synth override replaces the config value, so omitting it
+   * for Speaker 1 would let a previous speaker's offset stick). Speaker 1
+   * (or no label) = baseline: variant 0 and exactly the base length_scale
+   * (1/SPEAK_RATE) — the issue-#8 rate feel is unchanged.
    */
-  private voicePlan(req: SpeakRequest): { variant: number; lengthScale?: number } {
-    const sid = req.speakerId;
-    if (sid === undefined || sid <= 1) return { variant: 0 };
+  private voicePlan(req: SpeakRequest): { variant: number; lengthScale: number } {
     const base = this.deps.lengthScale ?? 1 / SPEAK_RATE;
+    const sid = req.speakerId;
+    if (sid === undefined || sid <= 1) return { variant: 0, lengthScale: base };
     const voices = this.variantCounts.get(req.lang) ?? 0;
     if (voices < 2) {
       // Single model: distinguish speakers by bounded length_scale offsets.
@@ -313,12 +316,10 @@ export class NeuralTtsSpeaker {
       const out = new Promise<ArrayBuffer>((resolve, reject) => {
         this.synthWaiters.set(synthId, { epoch: myEpoch, resolve, reject });
       });
-      worker.postMessage({
-        type: 'synth',
-        id: synthId,
-        text: req.text,
-        ...(lengthScale !== undefined ? { lengthScale } : {}),
-      });
+      // Always send the ABSOLUTE per-synth length_scale (Defect 2): the
+      // worker's override replaces the config value, so Speaker 1 must
+      // re-assert the baseline or inherit the previous speaker's offset.
+      worker.postMessage({ type: 'synth', id: synthId, text: req.text, lengthScale });
       const wav = await out;
       if (myEpoch !== this.epoch) return; // cancelled while synthesizing: drop
       await this.playAndFinish(req, wav, myEpoch);

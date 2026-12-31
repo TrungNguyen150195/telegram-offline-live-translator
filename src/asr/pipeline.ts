@@ -62,6 +62,14 @@ export interface PipelineDeps {
    * finalized/partial segment from that stream's signal features.
    */
   diarizer?: Diarizer | null;
+  /**
+   * Factory for lazily attaching a diarizer when diarization is ENABLED
+   * mid-session while the pipeline was created without one (issue #11 QA
+   * loop 1, Defect 3: the app injects `diarizer: null` when the session
+   * started with the toggle OFF). Without it, `setDiarizationEnabled(true)`
+   * could not activate labeling.
+   */
+  createDiarizer?: () => Diarizer;
 }
 
 /** Generous MT timeout: a hung promise cannot be caught, only raced. */
@@ -129,10 +137,18 @@ export class AsrPipeline {
    * segment. Keyed by segment id, cleared on stop/switch/dispose.
    */
   private readonly speakerLabels = new Map<string, number>();
+  /**
+   * Master gate for the diarization path (issue #11 QA loop 1, Defect 1):
+   * when OFF, the diarizer is NEVER consulted (no observe, no assign) and
+   * no caption gets a label — byte-identical to pre-#11 (AC-4), including
+   * mid-session toggles. Initialized from the injected diarizer.
+   */
+  private diarizationEnabled: boolean;
 
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
     // default for compatibility with existing constructions/tests.
+    this.diarizationEnabled = deps.diarizer != null;
     this.state = {
       pair: deps.initialPair ?? 'de->en',
       phase: 'idle',
@@ -185,7 +201,8 @@ export class AsrPipeline {
     // Issue #11: the diarizer observes the SAME single captured stream —
     // no second getUserMedia, no extra audio graph (AC-1). Pure on-device
     // signal processing; failures degrade to no label, never a crash (AC-6).
-    if (this.deps.diarizer) {
+    // Gated by the toggle: OFF => the diarizer is not consulted at all.
+    if (this.diarizationEnabled && this.deps.diarizer) {
       try {
         this.deps.diarizer.observe(chunk.samples, chunk.timestampMs);
       } catch {
@@ -207,7 +224,9 @@ export class AsrPipeline {
     startMs: number,
     endMs: number,
   ): number | null {
-    if (!this.deps.diarizer && engineSpeakerId === undefined) return null;
+    // Master gate (Defect 1): toggle OFF => no labels at all, not even
+    // engine-provided hints — AC-4 semantics for the whole feature.
+    if (!this.diarizationEnabled) return null;
     const cached = this.speakerLabels.get(segmentId);
     if (cached !== undefined) return cached;
     let label: number | null = null;
@@ -396,14 +415,19 @@ export class AsrPipeline {
   }
 
   /**
-   * Toggle diarization mid-session (issue #11): with it OFF, captions stop
-   * carrying speaker labels and TTS speaks with a single voice (AC-4). The
-   * diarizer's evidence/labels reset so a later re-enable starts clean.
+   * Toggle diarization mid-session (issue #11): OFF stops labels AND stops
+   * consulting the diarizer immediately (AC-4, Defect 1); ON (re-)activates
+   * labeling, lazily creating the diarizer via the injected factory when the
+   * pipeline was created without one (Defect 3 — session started OFF).
+   * Evidence/labels reset in both directions so toggling starts clean.
    */
   setDiarizationEnabled(on: boolean): void {
-    if (on) return; // enabling keeps the current evidence; nothing to do
+    this.diarizationEnabled = on;
     this.speakerLabels.clear();
-    this.resetDiarizer();
+    if (on && !this.deps.diarizer && this.deps.createDiarizer) {
+      this.deps.diarizer = this.deps.createDiarizer();
+    }
+    this.resetDiarizer(); // fresh evidence from now on
   }
 
   /** Diarizer reset that can never take the session down (AC-6). */

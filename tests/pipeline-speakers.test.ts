@@ -15,6 +15,14 @@ import { requiredPackIds } from '../src/models/packIds';
 
 const flush = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
+/** Pure sine tone at the 16 kHz capture rate (strongly voiced). */
+function tone16k(freqHz: number, seconds: number): Float32Array {
+  const SR = 16_000;
+  const out = new Float32Array(Math.round(seconds * SR));
+  for (let i = 0; i < out.length; i++) out[i] = 0.3 * Math.sin((2 * Math.PI * freqHz * i) / SR);
+  return out;
+}
+
 /** Scriptable engine: captures callbacks, lets tests drive events. */
 class ScriptedAsrEngine implements AsrEngine {
   cb!: AsrCallbacks;
@@ -60,6 +68,8 @@ function fakeDiarizer(labels: Array<number | null>) {
 function setup(opts: {
   labels?: Array<number | null>;
   initialPair?: LangPair;
+  /** Attach the lazy diarizer factory (Defect 3: enable mid-session). */
+  useFactory?: boolean;
 } = {}) {
   const engines: ScriptedAsrEngine[] = [];
   const translated: Array<{ id: string; text: string; pair: LangPair; speakerId?: number }> = [];
@@ -77,6 +87,7 @@ function setup(opts: {
     onState: () => {},
     onTranslated: (id, text, pair, speakerId) => translated.push({ id, text, pair, speakerId }),
     diarizer: opts.labels ? fake.diarizer : null,
+    createDiarizer: opts.useFactory ? () => createDiarizer() : undefined,
   });
   return { pipeline, engines, translated, fake };
 }
@@ -142,8 +153,8 @@ describe('AsrPipeline diarization (AC-1, AC-2, AC-3)', () => {
 });
 
 describe('AsrPipeline diarization OFF (AC-4: byte-identical behavior)', () => {
-  it('no diarizer => no speaker labels, engine speakerId hints only', async () => {
-    const t = setup(); // labels undefined -> diarizer null
+  it('no diarizer + toggle never enabled => no labels at all', async () => {
+    const t = setup(); // labels undefined -> diarizer null, gate OFF
     await t.pipeline.start();
     t.engines[0].emitPartial('s1', 'guten');
     t.engines[0].emitFinal('s1', 'guten tag');
@@ -154,17 +165,86 @@ describe('AsrPipeline diarization OFF (AC-4: byte-identical behavior)', () => {
     expect(t.translated[0].speakerId).toBeUndefined(); // TTS single voice
   });
 
-  it('setDiarizationEnabled(false) mid-session stops labels for future segments', async () => {
-    const t = setup({ labels: [1] });
+  it('toggle OFF suppresses even engine-provided speaker hints (master gate)', async () => {
+    const t = setup(); // gate OFF (no diarizer injected)
+    await t.pipeline.start();
+    t.engines[0].emitFinal('s1', 'eins', 0, 10, 3); // engine KNOWS the speaker
+    await flush();
+    expect(t.pipeline.getState().captions[0].speakerId).toBeNull(); // still no label
+  });
+
+  it('engine speakerId hints pass through when diarization is ON but has no evidence', async () => {
+    const t = setup({ labels: [null] }); // gate ON, diarizer yields nothing
+    await t.pipeline.start();
+    t.engines[0].emitFinal('s1', 'eins', 0, 10, 3);
+    await flush();
+    expect(t.pipeline.getState().captions[0].speakerId).toBe(3);
+  });
+
+  it('setDiarizationEnabled(false) mid-session: REAL diarizer stops labeling (QA Defect 1)', async () => {
+    const SR = 16_000;
+    const tone = (f: number, sec: number) => {
+      const o = new Float32Array(Math.round(sec * SR));
+      for (let i = 0; i < o.length; i++) o[i] = 0.3 * Math.sin((2 * Math.PI * f * i) / SR);
+      return o;
+    };
+    const engines: ScriptedAsrEngine[] = [];
+    const pipeline = new AsrPipeline({
+      getAsrEngine: (pair, _g, cb) => {
+        const engine = new ScriptedAsrEngine(pair.split('->')[0] as Lang);
+        engine.cb = cb;
+        engines.push(engine);
+        return engine;
+      },
+      getMtEngine: async () => FakeMt(),
+      latency: new LatencyRecorder(() => 0),
+      onState: () => {},
+      diarizer: createDiarizer(), // the REAL heuristics, like production
+    });
+    await pipeline.start();
+    pipeline.handleAudioChunk({ samples: tone(120, 1), timestampMs: 0 });
+    engines[0].emitFinal('s1', 'eins', 0, 1000);
+    await flush();
+    expect(pipeline.getState().captions[0].speakerId).toBe(1);
+
+    pipeline.setDiarizationEnabled(false);
+    // Audio keeps flowing (the diarizer must NOT observe it anymore)...
+    pipeline.handleAudioChunk({ samples: tone(220, 1), timestampMs: 1000 });
+    engines[0].emitFinal('s2', 'zwei', 1000, 2000);
+    await flush();
+    expect(pipeline.getState().captions[1].speakerId).toBeNull(); // QA repro: was 1
+  });
+
+  it('setDiarizationEnabled(false): the diarizer stops being consulted at ALL (fake gate proof)', async () => {
+    const t = setup({ labels: [1, 2] });
+    await t.pipeline.start();
+    t.pipeline.handleAudioChunk({ samples: new Float32Array(64), timestampMs: 0 });
+    const observedWhileOn = t.fake.observed.length;
+    expect(observedWhileOn).toBe(1);
+
+    t.pipeline.setDiarizationEnabled(false);
+    t.pipeline.handleAudioChunk({ samples: new Float32Array(64), timestampMs: 32 });
+    t.pipeline.handleAudioChunk({ samples: new Float32Array(64), timestampMs: 64 });
+    expect(t.fake.observed).toHaveLength(observedWhileOn); // no further observe()
+    t.engines[0].emitFinal('s1', 'x'); // assign() must not be consulted either
+    await flush();
+    expect(t.fake.assigned).toHaveLength(0);
+    expect(t.pipeline.getState().captions[0].speakerId).toBeNull();
+  });
+
+  it('setDiarizationEnabled(true) mid-session: labels activate even though the session started OFF (QA Defect 3)', async () => {
+    const t = setup({ useFactory: true }); // diarizer null at creation
     await t.pipeline.start();
     t.engines[0].emitFinal('s1', 'eins');
     await flush();
-    expect(t.pipeline.getState().captions[0].speakerId).toBe(1);
+    expect(t.pipeline.getState().captions[0].speakerId).toBeNull(); // OFF at start
 
-    t.pipeline.setDiarizationEnabled(false);
-    t.engines[0].emitFinal('s2', 'zwei');
+    t.pipeline.setDiarizationEnabled(true); // factory attaches a fresh diarizer
+    // Audio must flow after enabling (a fresh diarizer has no evidence yet).
+    t.pipeline.handleAudioChunk({ samples: tone16k(120, 0.5), timestampMs: 0 });
+    t.engines[0].emitFinal('s2', 'zwei', 0, 500);
     await flush();
-    expect(t.pipeline.getState().captions[1].speakerId).toBeNull();
+    expect(t.pipeline.getState().captions[1].speakerId).toBe(1); // labels now flow
   });
 
   it('a diarizer THROW degrades gracefully: caption renders without a label (AC-6)', async () => {

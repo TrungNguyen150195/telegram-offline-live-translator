@@ -313,7 +313,9 @@ describe('Neural per-speaker voices (AC-8, AC-9, AC-14)', () => {
     speaker.speakFinalized('s3', 'ba', 'vi', 3);
     await flush();
     const synths = workers[0].sent.filter((m) => m.type === 'synth');
-    expect(synths[0].lengthScale).toBeUndefined(); // baseline config value (AC-14)
+    // Every synth now carries the ABSOLUTE length_scale (QA Defect 2 fix);
+    // Speaker 1 gets exactly the base value (AC-14).
+    expect(synths[0].lengthScale).toBeCloseTo(1 / SPEAK_RATE, 5);
     expect(synths[1].lengthScale).toBeCloseTo((1 / SPEAK_RATE) * PER_SPEAKER_LENGTH_SCALE[1], 5);
     expect(synths[2].lengthScale).toBeCloseTo((1 / SPEAK_RATE) * PER_SPEAKER_LENGTH_SCALE[2], 5);
   });
@@ -327,7 +329,7 @@ describe('Neural per-speaker voices (AC-8, AC-9, AC-14)', () => {
     }
   });
 
-  it('no speaker label => baseline variant 0, no length_scale override (byte-identical, AC-4)', async () => {
+  it('no speaker label => baseline variant 0 at the exact base length_scale (AC-4/AC-14)', async () => {
     const loadCalls: Array<[Lang, number]> = [];
     const { speaker, workers } = makeNeural(loadCalls);
     await speaker.refreshInstalled(async () => ['tts-vi']);
@@ -335,7 +337,73 @@ describe('Neural per-speaker voices (AC-8, AC-9, AC-14)', () => {
     await flush();
     expect(loadCalls).toEqual([['vi', 0]]);
     const synth = workers[0].sent.find((m) => m.type === 'synth')!;
-    expect(synth.lengthScale).toBeUndefined();
+    expect(synth.lengthScale).toBeCloseTo(1 / SPEAK_RATE, 5); // = loaded config value
+  });
+
+  // QA loop 1, Defect 2: the worker override MUTATES voice[0].inference, so
+  // Speaker 1 inherited Speaker 2's offset when its synth omitted lengthScale.
+  // The plan must now always send the ABSOLUTE value.
+  it('QA Defect 2: Speaker 1 after Speaker 2 is back at the baseline length_scale (single model)', async () => {
+    const { speaker, workers, endFirst } = makeNeural();
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('s1', 'mot', 'vi', 2); // offset (1/1.15)*1.3
+    await flush();
+    endFirst();
+    speaker.speakFinalized('s2', 'hai', 'vi', 1); // Speaker 1 = baseline
+    await flush();
+    const synths = workers[0].sent.filter((m) => m.type === 'synth');
+    expect(synths[0].lengthScale).toBeCloseTo((1 / SPEAK_RATE) * 1.3, 5);
+    expect(synths[1].lengthScale).toBeCloseTo(1 / SPEAK_RATE, 5); // QA repro: was 1.1304
+  });
+
+  it('QA Defect 2 wrap case: Speaker 1 after a wrapped offset speaker is at baseline (variant 0)', async () => {
+    const loadCalls: Array<[Lang, number]> = [];
+    const { speaker, workers, endFirst } = makeNeural(loadCalls);
+    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-vi-2']);
+    speaker.speakFinalized('s1', 'mot', 'vi', 3); // wraps to variant 0 WITH offset
+    await flush();
+    endFirst();
+    speaker.speakFinalized('s2', 'hai', 'vi', 1); // Speaker 1 on the SAME variant 0
+    await flush();
+    const synths = workers[0].sent.filter((m) => m.type === 'synth');
+    expect(synths[0].lengthScale).toBeCloseTo((1 / SPEAK_RATE) * 0.8, 5); // speaker 3 factor
+    expect(synths[1].lengthScale).toBeCloseTo(1 / SPEAK_RATE, 5); // QA repro: was 0.6957
+  });
+
+  it('worker-faithful fake (models the persistent inference mutation): no override ever sticks', async () => {
+    // Mirrors the REAL worker's semantics: each synth REPLACES the config's
+    // length_scale (the mutation persists); the main thread must therefore
+    // send an ABSOLUTE value on EVERY synth or the last offset sticks.
+    const applied: number[] = [];
+    let loaded = 0;
+    const { backend, endFirst } = fakeAudio();
+    const speaker = new NeuralTtsSpeaker({
+      createWorker: () => {
+        const w = new FakeNeuralWorker();
+        const origPost = w.postMessage.bind(w);
+        w.postMessage = (msg: unknown) => {
+          const m = msg as { type: string; text?: string; lengthScale?: number; config?: PiperVoiceConfig };
+          if (m.type === 'load') loaded = m.config!.inference.length_scale;
+          if (m.type === 'synth') applied.push(m.lengthScale ?? loaded);
+          origPost(msg);
+        };
+        return w;
+      },
+      loadVoice: async () => ({ config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) }),
+      audio: backend,
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('a', 'x', 'vi', 2); // offset
+    await flush();
+    endFirst();
+    speaker.speakFinalized('b', 'y', 'vi', 1); // baseline on the SAME worker
+    await flush();
+    endFirst();
+    speaker.speakFinalized('c', 'z', 'vi'); // no label: baseline too
+    await flush();
+    expect(applied[0]).toBeCloseTo((1 / SPEAK_RATE) * 1.3, 5);
+    expect(applied[1]).toBeCloseTo(1 / SPEAK_RATE, 5);
+    expect(applied[2]).toBeCloseTo(1 / SPEAK_RATE, 5);
   });
 
   it('dedupe ignores the speaker label; queue/cancel semantics unchanged (AC-12/AC-13)', async () => {

@@ -302,8 +302,11 @@ export function App() {
       // Issue #11: on-device diarization of the single captured stream —
       // injectable like the other seams; disabled entirely when the toggle
       // is OFF (byte-identical captions/speech, AC-4). No model pack, no
-      // consent flow, nothing added to requiredPackIds (AC-5).
+      // consent flow, nothing added to requiredPackIds (AC-5). The factory
+      // lets the pipeline attach a diarizer lazily when the toggle is
+      // switched ON mid-session (QA loop 1, Defect 3).
       diarizer: diarizationOn ? createDiarizer() : null,
+      createDiarizer: () => createDiarizer(),
       // Issue #7 + #11: speak each finalized translation once, in the target
       // language of the pair (never partials — this only fires on
       // TRANSLATED), with the segment's diarized speaker identity so each
@@ -519,8 +522,10 @@ export function App() {
           onToggle={(next) => {
             setDiarizationOn(next);
             writeDiarizationEnabled(next, (globalThis as { localStorage?: DiarizationStorage }).localStorage);
-            // Mid-session: future captions lose/gain labels immediately;
-            // captions already rendered keep their state (AC-4 semantics).
+            // Mid-session (QA loop 1, Defects 1+3): OFF stops labels AND
+            // diarizer consultation immediately; ON attaches a fresh
+            // diarizer via the pipeline factory (works even when the
+            // session started OFF) — future captions gain labels at once.
             pipelineRef.current?.setDiarizationEnabled(next);
           }}
         />

@@ -43,6 +43,27 @@ export function wordsToText(words: TinyAsrWord[] | undefined | null): string {
   return out.trim();
 }
 
+/** Characters that already terminate a sentence (issue #42, AC-CX-5). */
+const TERMINAL_PUNCTUATION = new Set(['.', '!', '?', '…']);
+
+/**
+ * Issue #42 (AC-CX-5): minimal deterministic punctuation/casing pass on FINAL
+ * text — capitalize the first word, append terminal punctuation when missing,
+ * collapse whitespace runs (incl. newlines). NEVER inserts, removes or
+ * reorders words, and no broader normalization. Required so "sentence" is
+ * defined for the context-aware MT input: wordsToText delivers a run-on,
+ * lowercase, unterminated string, which gives the MT model (and the issue #42
+ * context window) no sentence-boundary signal. Applied to commit (= FINAL)
+ * events only — partial (streaming) text is mapped unchanged.
+ */
+export function finalizeText(text: string): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  const capitalized = collapsed.charAt(0).toUpperCase() + collapsed.slice(1);
+  const last = capitalized.charAt(capitalized.length - 1);
+  return TERMINAL_PUNCTUATION.has(last) ? capitalized : `${capitalized}.`;
+}
+
 export interface MappedPartial {
   text: string;
 }
@@ -82,7 +103,9 @@ export function mapTinyAsrEvents(events: readonly unknown[]): MappedEvents {
       const starts = words.map((w) => w.start).filter((s): s is number => typeof s === 'number');
       const ends = words.map((w) => w.end).filter((s): s is number => typeof s === 'number');
       out.finals.push({
-        text: wordsToText(words),
+        // Issue #42 (AC-CX-5): finalized sentences are punctuated/cased so the
+        // MT model (and the context window) sees proper sentence boundaries.
+        text: finalizeText(wordsToText(words)),
         startMs: starts.length ? Math.round(Math.min(...starts) * 1000) : null,
         endMs: ends.length ? Math.round(Math.max(...ends) * 1000) : null,
       });

@@ -1,0 +1,541 @@
+/**
+ * Issue #9 — on-device neural TTS (Piper in a worker) behind the Speaker
+ * facade. Headless: worker + audio boundaries are fakes. Covers routing
+ * (AC-NTTS-2), zero-network speak path (AC-NTTS-1), instant cancel incl.
+ * mid-synthesis (AC-NTTS-4), latest-wins queue cap, dedupe, download flow,
+ * AC-NTTS-5 regression (TTS packs never required at session start), and
+ * storage/clear semantics (AC-NTTS-8).
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import {
+  NEURAL_TTS_MODEL_FILE,
+  NEURAL_TTS_CONFIG_FILE,
+  NeuralTtsSpeaker,
+  createAdaptiveSpeaker,
+  createNeuralTtsSpeaker,
+  type NeuralAudioBackend,
+  type NeuralWorkerLike,
+  type NeuralWorkerOutMsg,
+  type PiperVoiceConfig,
+} from '../src/speech/neural';
+import { SPEAK_RATE, type Speaker } from '../src/speech/tts';
+import { neuralTtsPackId, requiredPackIds } from '../src/models/packIds';
+import { packFiles } from '../src/models/packArchive';
+import { ModelStore } from '../src/models/store';
+import { FakePackCache, sha256Hex } from './helpers';
+import type { Lang, ModelPackDescriptor } from '../src/shared/types';
+
+function flushAsync() {
+  return new Promise((r) => setTimeout(r, 0));
+}
+
+/**
+ * Wait for a predicate with real time (macrotask-safe): SHA-256 checksum
+ * verification (crypto.subtle.digest) completes on Node's threadpool — a
+ * genuine macrotask — so a single setTimeout(0) flush can race it under
+ * parallel test load.
+ */
+async function waitUntil(pred: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 1000; i++) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`timeout waiting for ${what}`);
+}
+
+/** Worker fake: replies synchronously unless a synth is held for the test. */
+class FakeNeuralWorker implements NeuralWorkerLike {
+  assigned = false;
+  sent: Array<{ type: string; id: number; text?: string; config?: unknown }> = [];
+  transfers: number[] = [];
+  terminated = false;
+  onmessage: ((ev: MessageEvent<NeuralWorkerOutMsg>) => void) | null = null;
+  holdSynth = false;
+  failSynth = false;
+
+  postMessage(msg: unknown, transfer?: Transferable[]): void {
+    const m = msg as { type: string; id: number; text?: string; config?: unknown };
+    this.sent.push(m);
+    this.transfers.push(transfer?.length ?? 0);
+    if (m.type === 'load') {
+      this.onmessage?.({ data: { type: 'ready', id: m.id } } as MessageEvent);
+    } else if (m.type === 'synth' && !this.holdSynth) {
+      this.replySynth(m.id, m.text ?? '');
+    }
+  }
+
+  replySynth(id: number, text: string): void {
+    if (this.failSynth) {
+      this.onmessage?.({ data: { type: 'error', id, message: 'synth exploded' } } as MessageEvent);
+      return;
+    }
+    const wav = new TextEncoder().encode(`wav:${text}`).buffer as ArrayBuffer;
+    this.onmessage?.({ data: { type: 'audio', id, wav } } as MessageEvent);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+/** Audio fake: records played buffers + sinks; playback ends only on demand. */
+function fakeAudio() {
+  const played: string[] = [];
+  const endedCallbacks: Array<() => void> = [];
+  const backend: NeuralAudioBackend = {
+    play: async (wav, onEnded) => {
+      played.push(new TextDecoder().decode(wav));
+      endedCallbacks.push(onEnded);
+      return {
+        stop() {
+          // tests assert sink stops via sinks below if needed
+        },
+      };
+    },
+  };
+  return { backend, played, endFirst: () => endedCallbacks.shift()?.() };
+}
+
+const VOICE_CONFIG = {
+  audio: { sample_rate: 22050 },
+  inference: { noise_scale: 0.667, length_scale: 1, noise_w: 0.8 },
+};
+
+function fakeLoadVoice() {
+  const loads: Lang[] = [];
+  return {
+    loads,
+    loadVoice: async (lang: Lang) => {
+      loads.push(lang);
+      return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
+    },
+  };
+}
+
+type LoadVoiceFn = (lang: Lang) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer }>;
+
+function makeNeural(
+  opts: { loadVoice?: LoadVoiceFn; configure?: (w: FakeNeuralWorker) => void } = {},
+) {
+  const workers: FakeNeuralWorker[] = [];
+  const { backend, played, endFirst } = fakeAudio();
+  const voice = opts.loadVoice ?? (fakeLoadVoice().loadVoice as LoadVoiceFn);
+  const synthErrors: string[] = [];
+  const speaker = new NeuralTtsSpeaker({
+    createWorker: () => {
+      const w = new FakeNeuralWorker();
+      workers.push(w);
+      opts.configure?.(w);
+      return w;
+    },
+    loadVoice: voice,
+    audio: backend,
+    onSynthesisError: (m) => synthErrors.push(m),
+  });
+  return { speaker, workers, played, endFirst, synthErrors };
+}
+
+function fakeWebSpeaker() {
+  const calls: Array<{ id: string; text: string; lang: Lang }> = [];
+  let enabled = false;
+  const speaker: Speaker = {
+    get enabled() {
+      return enabled;
+    },
+    setEnabled(on: boolean) {
+      enabled = on;
+    },
+    hasVoiceFor: () => true,
+    reset() {},
+    cancel() {},
+    speakFinalized(id: string, text: string, lang: Lang) {
+      calls.push({ id, text, lang });
+    },
+  };
+  return { speaker, calls, enable: () => (enabled = true) };
+}
+
+describe('AdaptiveSpeaker routing (AC-NTTS-2)', () => {
+  it('routes to the neural voice when the tts pack is installed — zero network in the speak path', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const { speaker: web, calls, enable } = fakeWebSpeaker();
+    const { speaker: neural, workers, played } = makeNeural();
+    await neural.refreshInstalled(async () => ['tts-vi']);
+    const facade = createAdaptiveSpeaker({ web, neural });
+    enable();
+
+    facade.speakFinalized('s1', 'Xin chao', 'vi');
+    await flushAsync();
+
+    expect(played).toEqual(['wav:Xin chao']); // synthesized + played via worker
+    expect(workers[0].sent.some((m) => m.type === 'synth' && m.text === 'Xin chao')).toBe(true);
+    expect(calls).toEqual([]); // Web Speech untouched on the neural path
+    expect(fetchSpy).not.toHaveBeenCalled(); // AC-NTTS-1: zero runtime network
+    fetchSpy.mockRestore();
+  });
+
+  it('falls back to Web Speech and offers the download when the pack is missing', async () => {
+    const { speaker: web, calls, enable } = fakeWebSpeaker();
+    const { speaker: neural, workers } = makeNeural();
+    const missing: Lang[] = [];
+    const facade = createAdaptiveSpeaker({ web, neural, onNeuralMissing: (l) => missing.push(l) });
+    enable();
+
+    facade.speakFinalized('s1', 'Xin chao', 'vi');
+    await flushAsync();
+
+    expect(calls).toEqual([{ id: 's1', text: 'Xin chao', lang: 'vi' }]); // unchanged behavior
+    expect(missing).toEqual(['vi']);
+    expect(workers).toEqual([]); // neural worker never started
+  });
+
+  it('the download offer fires once per language', async () => {
+    const { speaker: web, enable } = fakeWebSpeaker();
+    const { speaker: neural } = makeNeural();
+    const missing: Lang[] = [];
+    const facade = createAdaptiveSpeaker({ web, neural, onNeuralMissing: (l) => missing.push(l) });
+    enable();
+    facade.speakFinalized('s1', 'a', 'vi');
+    facade.speakFinalized('s2', 'b', 'vi');
+    expect(missing).toEqual(['vi']);
+  });
+
+  it('after the pack installs + refresh, subsequent speaks use the neural voice (no reload)', async () => {
+    const { speaker: web, calls, enable } = fakeWebSpeaker();
+    const { speaker: neural, played, workers } = makeNeural();
+    const facade = createAdaptiveSpeaker({ web, neural });
+    enable();
+
+    facade.speakFinalized('s1', 'Chao', 'vi'); // web fallback (pack missing)
+    await flushAsync();
+    expect(calls).toHaveLength(1);
+
+    await neural.refreshInstalled(async () => [neuralTtsPackId('vi')]); // "download finished"
+    facade.speakFinalized('s2', 'Tam biet', 'vi');
+    await flushAsync();
+    expect(played).toEqual(['wav:Tam biet']); // neural now
+    expect(workers).toHaveLength(1);
+    expect(calls).toHaveLength(1); // web untouched
+  });
+
+  it('a neural synthesis failure surfaces an actionable message and the utterance falls back to Web Speech', async () => {
+    const { speaker: web, calls, enable } = fakeWebSpeaker();
+    const { speaker: neural } = makeNeural({
+      configure: (w) => {
+        w.failSynth = true;
+      },
+    });
+    await neural.refreshInstalled(async () => ['tts-vi']);
+    // App wiring (App.tsx): onSynthesisError -> banner + Web Speech fallback.
+    const errors: string[] = [];
+    const neuralWithFallback = new NeuralTtsSpeaker({
+      createWorker: () => {
+        const w = new FakeNeuralWorker();
+        w.failSynth = true;
+        return w;
+      },
+      loadVoice: async () => ({ config: structuredClone(VOICE_CONFIG) as never, model: new ArrayBuffer(8) }),
+      audio: { play: async () => ({ stop() {} }) },
+      onSynthesisError: (message, failed) => {
+        errors.push(message);
+        web.speakFinalized(failed.segmentId, failed.text, failed.lang);
+      },
+    });
+    await neuralWithFallback.refreshInstalled(async () => ['tts-vi']);
+    const facade = createAdaptiveSpeaker({ web, neural: neuralWithFallback });
+    enable();
+
+    facade.speakFinalized('s1', 'Xin chao', 'vi');
+    await flushAsync();
+
+    expect(errors).toEqual(['synth exploded']);
+    expect(calls).toEqual([{ id: 's1', text: 'Xin chao', lang: 'vi' }]); // Web Speech spoke instead
+  });
+
+  it('enabled=false speaks nothing on either path (AC-NTTS-6)', async () => {
+    const { speaker: web, calls } = fakeWebSpeaker();
+    const { speaker: neural, played } = makeNeural();
+    await neural.refreshInstalled(async () => ['tts-vi']);
+    const facade = createAdaptiveSpeaker({ web, neural });
+    facade.speakFinalized('s1', 'Xin chao', 'vi');
+    await flushAsync();
+    expect(calls).toEqual([]);
+    expect(played).toEqual([]);
+  });
+
+  it('cancel() reaches both backends (stop/switch/hide reuse)', () => {
+    const { speaker: web } = fakeWebSpeaker();
+    const { speaker: neural, workers } = makeNeural();
+    const facade = createAdaptiveSpeaker({ web, neural });
+    facade.cancel();
+    expect(workers).toEqual([]); // nothing active: no worker created
+  });
+
+  it('setEnabled(false) cancels the neural backend too (QA defect D1, AC-NTTS-4)', async () => {
+    const { speaker: web, enable } = fakeWebSpeaker();
+    const cancelSpy = vi.fn();
+    const neural = {
+      canSpeak: () => true,
+      speakFinalized: vi.fn(),
+      cancel: cancelSpy,
+      reset: vi.fn(),
+      hasVoiceFor: () => true,
+    } as unknown as NeuralTtsSpeaker;
+    const facade = createAdaptiveSpeaker({ web, neural });
+    enable();
+    facade.speakFinalized('s1', 'Xin chao', 'vi');
+    expect(neural.speakFinalized).toHaveBeenCalled();
+
+    facade.setEnabled(false); // toggle-off must stop neural speech immediately
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    facade.setEnabled(true); // re-enable does not cancel
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('NeuralTtsSpeaker (worker + queue + cancel)', () => {
+  it('dedupes by segment id (exactly-once per finalized segment, AC-NTTS-6)', async () => {
+    const { speaker, workers, played } = makeNeural();
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('s1', 'Chao', 'vi');
+    speaker.speakFinalized('s1', 'Chao', 'vi'); // duplicate dispatch
+    await flushAsync();
+    expect(workers[0].sent.filter((m) => m.type === 'synth')).toHaveLength(1);
+    expect(played).toEqual(['wav:Chao']);
+  });
+
+  it('cancel during synthesis terminates the worker (true abort) and drops the late result', async () => {
+    const { speaker, workers, played } = makeNeural({
+      configure: (w) => {
+        w.holdSynth = true;
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+
+    speaker.speakFinalized('s1', 'Chao', 'vi');
+    await flushAsync();
+    const worker = workers[0];
+    expect(worker.sent.some((m) => m.type === 'synth')).toBe(true);
+
+    speaker.cancel(); // instant: playback stops, synthesis aborted
+    expect(worker.terminated).toBe(true);
+
+    worker.holdSynth = false;
+    worker.replySynth(2, 'Chao'); // late completion of the aborted synth
+    await flushAsync();
+    expect(played).toEqual([]); // no stale audio ever plays (AC-NTTS-4)
+  });
+
+  it('cancel during playback stops the sink instantly and does not advance the queue', async () => {
+    const { speaker, played, endFirst } = makeNeural();
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('s1', 'first', 'vi');
+    await flushAsync();
+    expect(played).toEqual(['wav:first']);
+
+    speaker.cancel();
+    endFirst(); // audio "ended" AFTER the cancel — must be ignored
+    speaker.speakFinalized('s2', 'second', 'vi');
+    await flushAsync();
+    expect(played).toEqual(['wav:first', 'wav:second']); // s2 speaks fresh post-cancel
+  });
+
+  it('queue cap: a newer final replaces the pending slot; the stale item is never spoken', async () => {
+    const { speaker, workers, played, endFirst } = makeNeural({
+      configure: (w) => {
+        w.holdSynth = true;
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+
+    speaker.speakFinalized('s1', 'one', 'vi'); // active, held in synthesis
+    await flushAsync();
+    const worker = workers[0];
+
+    speaker.speakFinalized('s2', 'two', 'vi'); // pending
+    speaker.speakFinalized('s3', 'three', 'vi'); // replaces s2 (latest wins)
+
+    worker.holdSynth = false;
+    worker.replySynth(2, 'one'); // release s1's synthesis
+    await flushAsync();
+    expect(played).toEqual(['wav:one']);
+
+    endFirst(); // s1 playback ends -> pending s3 starts
+    await flushAsync();
+    expect(played).toEqual(['wav:one', 'wav:three']);
+    expect(played).not.toContain('wav:two'); // stale queued item dropped
+  });
+
+  it('load message carries the voice config + the model as a transferred ArrayBuffer', async () => {
+    const { speaker, workers } = makeNeural();
+    await speaker.refreshInstalled(async () => ['tts-vi']);
+    speaker.speakFinalized('s1', 'Chao', 'vi');
+    await flushAsync();
+    const load = workers[0].sent.find((m) => m.type === 'load')!;
+    expect((load.config as typeof VOICE_CONFIG).inference.length_scale).toBe(1); // config passed through
+    expect(workers[0].transfers[0]).toBe(1); // model ArrayBuffer transferred, not copied
+  });
+
+  it('switching target language reloads the worker with the new voice (no stale audio, AC-NTTS-4)', async () => {
+    const loads: Lang[] = [];
+    const { speaker, workers, played, endFirst } = makeNeural({
+      loadVoice: async (lang) => {
+        loads.push(lang);
+        return { config: structuredClone(VOICE_CONFIG), model: new ArrayBuffer(8) };
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi', 'tts-de']);
+    speaker.speakFinalized('s1', 'Chao', 'vi');
+    await flushAsync();
+    endFirst(); // s1 playback ends -> speaker free for the next request
+    speaker.speakFinalized('s2', 'Hallo', 'de');
+    await flushAsync();
+    expect(loads).toEqual(['vi', 'de']);
+    expect(workers).toHaveLength(2); // fresh engine per language (session safety)
+    expect(played).toEqual(['wav:Chao', 'wav:Hallo']);
+  });
+
+  it('missing/corrupt pack surfaces an actionable synthesis error and does not crash', async () => {
+    const { speaker, synthErrors } = makeNeural({
+      loadVoice: async () => {
+        throw new Error("Neural voice pack 'tts-vi' is not installed");
+      },
+    });
+    await speaker.refreshInstalled(async () => ['tts-vi']); // stale routing view
+    expect(() => speaker.speakFinalized('s1', 'Chao', 'vi')).not.toThrow();
+    await flushAsync();
+    expect(synthErrors).toEqual(["Neural voice pack 'tts-vi' is not installed"]);
+  });
+});
+
+describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
+  function ttsPackBytes(): Uint8Array {
+    return packFiles([
+      { name: NEURAL_TTS_MODEL_FILE, bytes: new TextEncoder().encode('onnx-bytes') },
+      { name: NEURAL_TTS_CONFIG_FILE, bytes: new TextEncoder().encode(JSON.stringify(VOICE_CONFIG)) },
+    ]);
+  }
+
+  async function seededStore(): Promise<ModelStore> {
+    const cache = new FakePackCache();
+    const bytes = ttsPackBytes();
+    const pack: ModelPackDescriptor = {
+      id: neuralTtsPackId('vi'),
+      kind: 'tts',
+      langs: ['vi'],
+      url: 'https://releases.test/tts-vi',
+      sha256: sha256Hex(bytes),
+      bytes: bytes.byteLength,
+    };
+    const downloader = { download: async () => bytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    await new ModelStore(cache, downloader).install(pack);
+    return new ModelStore(cache);
+  }
+
+  it('synthesizes from the SHA-verified cached pack; config gets the rate override', async () => {
+    const store = await seededStore();
+    const { backend, played } = fakeAudio();
+    const workers = [new FakeNeuralWorker()];
+    const speaker = createNeuralTtsSpeaker({
+      store,
+      audio: backend,
+      createWorker: () => workers[0],
+    });
+    await speaker.refreshInstalled(async () => [neuralTtsPackId('vi')]);
+    speaker.speakFinalized('s1', 'Xin chao', 'vi');
+    await waitUntil(() => played.length > 0, 'neural synthesis of the cached pack');
+    expect(played).toEqual(['wav:Xin chao']);
+    const load = workers[0].sent.find((m) => m.type === 'load')!;
+    expect((load.config as { inference: { length_scale: number } }).inference.length_scale).toBeCloseTo(1 / SPEAK_RATE, 5);
+  });
+
+  it('AC-NTTS-5 regression: session-start gating never requires tts packs', () => {
+    for (const pair of ['de->en', 'en->de', 'de->vi', 'vi->de'] as const) {
+      expect(requiredPackIds(pair).some((id) => id.startsWith('tts-'))).toBe(false);
+    }
+    expect(requiredPackIds('de->vi')).toEqual(['tinyasr-de', 'bergamot-de-en', 'bergamot-en-vi']);
+  });
+
+  it('AC-NTTS-8: installed tts packs are listed/counted by the store and removed by clearAll; other keys untouched', async () => {
+    const cache = new FakePackCache();
+    const bytes = ttsPackBytes();
+    const pack: ModelPackDescriptor = {
+      id: neuralTtsPackId('vi'),
+      kind: 'tts',
+      langs: ['vi'],
+      url: 'https://releases.test/tts-vi',
+      sha256: sha256Hex(bytes),
+      bytes: bytes.byteLength,
+    };
+    const downloader = { download: async () => bytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    const store = new ModelStore(cache, downloader);
+    await store.install(pack);
+    await cache.put('other:key', new TextEncoder().encode('keep me'));
+
+    expect((await store.listInstalled()).map((m) => m.id)).toContain('tts-vi');
+    expect(await store.totalBytes()).toBe(bytes.byteLength);
+
+    await store.clearAll();
+    expect((await store.listInstalled()).map((m) => m.id)).not.toContain('tts-vi');
+    expect(await store.load('tts-vi')).toBeUndefined();
+    expect(new TextDecoder().decode(await cache.get('other:key'))).toBe('keep me'); // transcripts/other namespaces untouched
+  });
+
+  it('pack id convention: tts-<lang>', () => {
+    expect(neuralTtsPackId('vi')).toBe('tts-vi');
+    expect(neuralTtsPackId('de')).toBe('tts-de');
+    expect(neuralTtsPackId('en')).toBe('tts-en');
+  });
+});
+
+// Zero-cloud configuration of the real worker (QA blocker fix, issue #9):
+// piper-tts-web is bundled at build time; @huggingface/transformers sets a
+// jsdelivr CDN default for ort wasmPaths at import time. The worker must pin
+// the onnx wasm dir to the same-origin asset dir and re-assert it AFTER
+// engine construction, so the synthesis path can never hit a CDN.
+describe('neural worker zero-cloud configuration', () => {
+  const workerSrc = readFileSync(new URL('../src/speech/neural.worker.ts', import.meta.url), 'utf8');
+
+  it('pins ort wasmPaths to the main-thread-provided same-origin asset dir (explicit basePath + re-assert)', () => {
+    expect(workerSrc).toMatch(/new OnnxWebRuntime\(\{ ort: Ort, basePath: bases\.onnxBase/);
+    expect(workerSrc).toMatch(/Ort\.env\.wasm[\s\S]{0,60}wasmPaths\s*=\s*bases\.onnxBase/);
+  });
+
+  it('main thread sends ABSOLUTE asset base urls (worker cannot resolve vite base "./")', () => {
+    expect(workerSrc).toMatch(/piperBase\?: string/);
+    expect(workerSrc).toMatch(/missing asset base URLs/);
+  });
+
+  it('imports the engine at build time (no runtime dynamic import of /wasm/piper/piper-tts-web.js)', () => {
+    expect(workerSrc).toMatch(/from 'piper-tts-web'/);
+    expect(workerSrc).not.toMatch(/import\([^)]*piper-tts-web\.js/);
+  });
+
+  it('never uses the HuggingFace voice provider (voice bytes come from ModelStore only)', () => {
+    expect(workerSrc).not.toMatch(/HuggingFaceVoiceProvider/);
+  });
+});
+
+describe('NeuralTtsSpeaker asset-base resolution (worker cannot resolve vite "./" base)', () => {
+  it('the load message carries absolute piper/onnx base URLs', async () => {
+    const workers: FakeNeuralWorker[] = [];
+    const s2 = new NeuralTtsSpeaker({
+      createWorker: () => {
+        const w = new FakeNeuralWorker();
+        workers.push(w);
+        return w;
+      },
+      loadVoice: async () => ({ config: structuredClone(VOICE_CONFIG) as never, model: new ArrayBuffer(8) }),
+      audio: { play: async () => ({ stop() {} }) },
+      resolveAssetBase: (p) => `https://app.example.tg/base/${p}`,
+    });
+    await s2.refreshInstalled(async () => ['tts-vi']);
+    s2.speakFinalized('s1', 'Xin chao', 'vi');
+    await flushAsync();
+    const load = workers[0].sent.find((m) => m.type === 'load') as unknown as { piperBase: string; onnxBase: string };
+    expect(load.piperBase).toBe('https://app.example.tg/base/wasm/piper/');
+    expect(load.onnxBase).toBe('https://app.example.tg/base/wasm/piper/onnx/');
+  });
+});

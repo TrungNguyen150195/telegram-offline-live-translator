@@ -13,17 +13,24 @@ import { authenticateSession } from '../telegram/session';
 import { detectFeatures, probeEnvironment } from '../features/detect';
 import { MicCapture } from '../audio/capture';
 import { AsrPipeline } from '../asr/pipeline';
-import { MockAsrEngine } from '../asr/engine';
-import { PivotTranslator, type MtEngine } from '../mt/translator';
+import { createEngineContext, type EngineContext } from '../engines/context';
+import { httpRuntimeProbe, selectEngineMode, type EngineMode } from '../engines/selection';
 import { ModelStore } from '../models/store';
 import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
-import type { Caption, Lang, LangPair } from '../shared/types';
-import { CaptionsView, LanguageSelector, OfflineBanner, StoragePanel } from './components';
-import { ensureModelsForPair } from './modelGate';
+import type { Caption, LangPair } from '../shared/types';
+import { CaptionsView, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechToggle, StoragePanel } from './components';
+import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
+import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
+import { parsePair } from '../shared/languages';
+import { createSpeaker } from '../speech/tts';
+import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
+import { fetchManifestWithLocalOverride } from '../models/planner';
+import { neuralTtsPackId } from '../models/packIds';
+import type { Lang } from '../shared/types';
 
 type Screen =
   | { kind: 'loading' }
@@ -43,6 +50,60 @@ export function App() {
   const [storageBytes, setStorageBytes] = useState(0);
   const [resumedBanner, setResumedBanner] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [engineMode, setEngineMode] = useState<EngineMode>('mock');
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [switchingPair, setSwitchingPair] = useState(false);
+
+  // Issues #7 + #9: speak finalized translations aloud. The facade routes
+  // per-speak: neural Piper voice when the tts-<lang> pack is installed,
+  // Web Speech API otherwise. Enabled state + persistence (speech.v1) stay
+  // in the Web Speech speaker (AC-TTS-1/AC-NTTS-6 semantics unchanged).
+  const [speakOn, setSpeakOn] = useState<boolean | null>(null);
+  const [speechHint, setSpeechHint] = useState<string | null>(null);
+  const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
+  // button continues the interrupted start/switch; Cancel just clears the
+  // state (no download, current session/pair untouched, retry = try again).
+  const [pendingConsent, setPendingConsent] = useState<{
+    kind: 'start' | 'switch';
+    pair: LangPair;
+    packs: PlannedPack[];
+    totalBytes: number;
+  } | null>(null);
+  // QA defect D2 (issue #9): the memoized adaptive speaker captures the FIRST
+  // render's offerNeuralVoice/installNeuralVoice closures, whose guards would
+  // read stale null offer/download state. These refs always hold the current
+  // values so the guards behave correctly from any render's closure.
+  const neuralOfferRef = useRef<{ lang: Lang; bytes: number } | null>(null);
+  const downloadRef = useRef<{ id: string; fraction: number } | null>(null);
+  neuralOfferRef.current = neuralOffer;
+  downloadRef.current = download;
+  const webSpeaker = useMemo(() => createSpeaker({ onHint: setSpeechHint }), []);
+  const neuralSpeaker = useMemo(
+    () =>
+      createNeuralTtsSpeaker({
+        store: new ModelStore(new CacheStoragePackCache()),
+        // Neural synthesis failure -> actionable info banner + the failed
+        // utterance falls back to Web Speech (never silently lost).
+        onSynthesisError: (message, failed) => {
+          setSpeechHint(`Neural voice problem: ${message} — using the system voice instead.`);
+          webSpeaker.speakFinalized(failed.segmentId, failed.text, failed.lang);
+        },
+      }),
+    [],
+  );
+  const speaker = useMemo(
+    () =>
+      createAdaptiveSpeaker({
+        web: webSpeaker,
+        neural: neuralSpeaker,
+        onNeuralMissing: (lang) => void offerNeuralVoice(lang),
+      }),
+    [webSpeaker, neuralSpeaker],
+  );
+  const effectiveSpeakOn = speakOn ?? speaker.enabled;
+  const [mtError, setMtError] = useState<string | null>(null);
+  const engineRef = useRef<EngineContext | null>(null);
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
   const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
 
@@ -86,6 +147,7 @@ export function App() {
     if (screen.kind !== 'ready') return;
     return registerBackgroundingHooks(webAppRef.current, {
       onBackground: () => {
+        speaker.cancel(); // AC-TTS-4/AC-16: no stale speech when hidden
         if (phase === 'recording') {
           void captureRef.current?.stop();
           captureRef.current = null;
@@ -109,11 +171,54 @@ export function App() {
     setStorageBytes(await store.totalBytes());
   }
 
+  // AC-NTTS-2: one-click neural-voice download offer. Fired (once per
+  // language) when TTS speaks but the tts-<lang> pack is missing; offline
+  // manifest failures keep the Web Speech fallback with no offer.
+  async function offerNeuralVoice(lang: Lang): Promise<void> {
+    if (neuralOfferRef.current || downloadRef.current) return;
+    try {
+      const manifest = await fetchManifestWithLocalOverride(fetch);
+      const pack = manifest.find((p) => p.id === neuralTtsPackId(lang));
+      if (pack) setNeuralOffer({ lang, bytes: pack.bytes });
+    } catch {
+      /* offline: Web Speech fallback stays, offer simply not shown */
+    }
+  }
+
+  /** Install the offered neural voice pack via the existing download pipeline. */
+  async function installNeuralVoice(): Promise<void> {
+    const offer = neuralOfferRef.current;
+    if (!offer) return;
+    const { lang } = offer;
+    const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
+    try {
+      const manifest = await fetchManifestWithLocalOverride(fetch);
+      const pack = manifest.find((p) => p.id === neuralTtsPackId(lang));
+      if (!pack) throw new Error(`Neural voice pack '${neuralTtsPackId(lang)}' is not in the manifest`);
+      await store.install(pack, (p) => setDownload({ id: pack.id, fraction: p.fraction }));
+      setDownload(null);
+      setNeuralOffer(null);
+      await refreshNeuralPacks(neuralSpeaker);
+      await refreshStorage(); // AC-NTTS-8: the storage panel now includes it
+    } catch (err) {
+      setDownload(null);
+      // Existing error taxonomy (AC-15): actionable, dismissible banner.
+      setDownloadError(gateErrorMessage(toAppError(err)));
+    }
+  }
+
+  /** Scan installed tts-<lang> packs into the neural speaker's routing view. */
+  async function refreshNeuralPacks(neural: NeuralTtsSpeaker): Promise<void> {
+    const store = new ModelStore(new CacheStoragePackCache());
+    await neural.refreshInstalled(async () => (await store.listInstalled()).map((m) => m.id));
+  }
+
   useEffect(() => {
     if (screen.kind === 'ready') void refreshStorage();
-  }, [screen.kind]);
+    if (screen.kind === 'ready') void refreshNeuralPacks(neuralSpeaker);
+  }, [screen.kind, neuralSpeaker]);
 
-  async function ensureModels(targetPair: LangPair): Promise<boolean> {
+  async function ensureModels(targetPair: LangPair): Promise<{ ok: boolean; error: string | null }> {
     // AC-14/AC-15: cache-first gate (logic in src/app/modelGate.ts, backed by
     // src/models/planner.ts). A fully cached pair starts with ZERO network
     // calls; only genuinely missing packs hit the manifest/download path, and
@@ -131,25 +236,66 @@ export function App() {
     setOffline(result.offline);
     if (result.error) setDownloadError(result.error);
     await refreshStorage();
-    return result.ok;
+    return { ok: result.ok, error: result.error };
   }
 
   async function startSession() {
     setMicError(null);
     setDownloadError(null);
-    if (!(await ensureModels(pair))) return;
-    // Real TinyASR/Bergamot WASM engines are constructed from the cached
-    // packs here once artifacts ship; the mock pipeline keeps the shell
-    // fully exercisable meanwhile (AC-9/AC-10).
+    // Issue #10 (AC-DL-1/5/6): plan first — cached pairs start with zero
+    // prompts and zero downloads; missing+online packs require consent;
+    // offline+missing keeps the non-blocking banner path (no prompt).
+    const plan = await planModelsForPair(
+      { store: new ModelStore(new CacheStoragePackCache()) },
+      pair,
+    );
+    if (plan.error) {
+      setDownloadError(plan.error);
+      return;
+    }
+    if (plan.offline) setOffline(true);
+    if (!plan.complete && !plan.offline) {
+      setPendingConsent({ kind: 'start', pair, packs: plan.missing, totalBytes: plan.totalBytes });
+      return; // AC-DL-1: nothing downloads until the user confirms
+    }
+    await beginSession();
+  }
+
+  /** Consent granted (or nothing to download): ensure packs, then start. */
+  async function beginSession(): Promise<void> {
+    if (!(await ensureModels(pair)).ok) return;
+    // Engine selection (issue #2): real TinyASR/Bergamot WASM engines whenever
+    // the packs are cached and the WASM runtimes are present — including demo
+    // mode (a plain browser is exactly how real engines get verified). Mocks
+    // are the fallback when packs/runtimes are missing. The active mode shows
+    // in the badge.
+    const engineStore = new ModelStore(new CacheStoragePackCache());
+    const selection = await selectEngineMode(engineStore, pair, { probeRuntime: httpRuntimeProbe() });
+    const mode: EngineMode = selection.mode;
+    setEngineMode(mode);
+    setEngineError(null);
+    setMtError(null);
+    engineRef.current?.dispose();
+    const engineCtx = createEngineContext({
+      mode,
+      store: engineStore,
+      onEngineError: (message) => setEngineError(message),
+    });
+    engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
-      getAsrEngine: (p, _generation, cb) =>
-        new MockAsrEngine(p.split('->')[0] as 'de' | 'en' | 'vi', cb),
-      getMtEngine: async () => new PivotTranslator(new FakeMt()),
+      initialPair: pair, // honor a pre-Start pair selection (AC-8 start state)
+      getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
+      getMtEngine: (p) => engineCtx.getMt(p),
       latency,
       onState: (s) => {
         setCaptions(s.captions);
         setPhase(s.phase);
       },
+      onTranslationError: setMtError,
+      // Issue #7: speak each finalized translation once, in the target
+      // language of the pair (never partials — this only fires on TRANSLATED).
+      onTranslated: (segmentId, translatedText, translatedPair) =>
+        speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to),
     });
     pipelineRef.current = pipeline;
     const capture = new MicCapture({
@@ -176,16 +322,92 @@ export function App() {
   }
 
   async function stopSession() {
+    speaker.cancel(); // AC-TTS-4: no stale speech after stop
     await captureRef.current?.stop(); // AC-4: OS mic released, worklet disconnected
     captureRef.current = null;
     await pipelineRef.current?.stop();
+    engineRef.current?.dispose();
+    engineRef.current = null;
     setPhase('stopped');
   }
 
-  async function switchPair(next: LangPair) {
-    if (next === pair) return;
-    setPair(next);
-    await pipelineRef.current?.switchPair(next); // AC-8 hot switch, no reload
+  const switchingRef = useRef(false);
+
+  async function switchPair(next: LangPair, opts: { skipConsent?: boolean } = {}): Promise<void> {
+    if (next === pair || switchingRef.current) return;
+    switchingRef.current = true;
+    setSwitchingPair(true);
+    try {
+      if (!opts.skipConsent) {
+        // Issue #10 (AC-DL-4): ask before downloading the new pair's packs.
+        const plan = await planModelsForPair(
+          { store: new ModelStore(new CacheStoragePackCache()) },
+          next,
+        );
+        if (plan.error) {
+          setDownloadError(plan.error);
+          return;
+        }
+        if (!plan.complete && !plan.offline) {
+          // Prompt INSTEAD of downloading; the finally below releases the
+          // switch lock while consent is pending (no dead-lock), and the
+          // current session stays untouched on the current pair.
+          setPendingConsent({ kind: 'switch', pair: next, packs: plan.missing, totalBytes: plan.totalBytes });
+          return;
+        }
+        if (plan.offline) setOffline(true); // AC-DL-6: no prompt; hotSwitchPair still refuses below
+      }
+      // Self-sufficient hot switch (issue-2 follow-up): packs first, then
+      // engine re-selection/rebuild, then the AC-8 pipeline switch. On
+      // failure the session stays on the current pair (no broken mixed
+      // state) with an actionable error; recovery = tap the pair again.
+      await hotSwitchPair(
+        {
+          ensureModels,
+          selectMode: (p) =>
+            selectEngineMode(new ModelStore(new CacheStoragePackCache()), p, {
+              probeRuntime: httpRuntimeProbe(),
+            }),
+          currentMode: engineRef.current?.mode ?? engineMode,
+          rebuildContext: (mode) => {
+            setEngineMode(mode);
+            engineRef.current?.dispose();
+            engineRef.current = createEngineContext({
+              mode,
+              store: new ModelStore(new CacheStoragePackCache()),
+              onEngineError: setEngineError,
+            });
+          },
+          applySwitch: async (nextPair) => {
+            speaker.reset(); // AC-TTS-4: cancel speech + fresh dedupe for the new pair
+            setPair(nextPair);
+            await pipelineRef.current?.switchPair(nextPair); // AC-8, no reload
+          },
+          reportError: setDownloadError,
+        },
+        next,
+        pair,
+      );
+    } finally {
+      switchingRef.current = false;
+      setSwitchingPair(false);
+    }
+  }
+
+  // Issue #10: consent banner actions (AC-DL-2/3/4).
+  async function confirmConsent(): Promise<void> {
+    const pending = pendingConsent;
+    if (!pending) return;
+    setPendingConsent(null);
+    if (pending.kind === 'start') {
+      await beginSession(); // AC-DL-2: download with progress, then start
+    } else {
+      await switchPair(pending.pair, { skipConsent: true }); // consent already given
+    }
+  }
+
+  function cancelConsent(): void {
+    setPendingConsent(null); // AC-DL-3/4: no download, retry = try again
   }
 
   async function clearModels() {
@@ -216,10 +438,15 @@ export function App() {
   const recording = phase === 'recording';
   return (
     <div>
-      <h1>Live Translator</h1>
+      <h1>
+        Live Translator{' '}
+        <span class="engine-badge" data-engine={engineMode}>
+          engine: {engineMode}
+        </span>
+      </h1>
       {demoMode && (
         <div class="banner" style="background:#1e3a5f; color:#93c5fd; padding:8px; margin-bottom:8px; border-radius:4px;">
-          🎭 Demo mode — running outside Telegram with mock engines
+          🎭 Demo mode — running outside Telegram (engine mode shown below)
         </div>
       )}
       {offline && <OfflineBanner onDismiss={() => setOffline(false)} />}
@@ -229,17 +456,58 @@ export function App() {
           <button class="link" onClick={() => setResumedBanner(false)}>Dismiss</button>
         </div>
       )}
+      {mtError && (
+        <div class="banner warn" role="status" aria-live="polite">
+          Translation problem: {mtError}{' '}
+          <button class="link" onClick={() => setMtError(null)}>Dismiss</button>
+        </div>
+      )}
+      {engineError && <div class="banner warn">{engineError}</div>}
       {micError && <div class="banner warn">{micError}</div>}
       {downloadError && <div class="banner warn">{downloadError}</div>}
+      {pendingConsent && (
+        <DownloadConsent
+          packIds={pendingConsent.packs.map((p) => p.id)}
+          totalBytes={pendingConsent.totalBytes}
+          onDownload={() => void confirmConsent()}
+          onCancel={cancelConsent}
+        />
+      )}
       {download && (
         <div class="banner">Downloading {download.id}: {Math.round(download.fraction * 100)}%</div>
       )}
-      <LanguageSelector pair={pair} enabled onSelect={(p) => void switchPair(p)} />
+      {speechHint && (
+        <div class="banner info" role="status">
+          {speechHint}{' '}
+          <button class="link" onClick={() => setSpeechHint(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {effectiveSpeakOn && neuralOffer && !download && (
+        <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
+      )}
+      <div class="row">
+        <LanguageSelector
+          pair={pair}
+          enabled={!switchingPair && !pendingConsent}
+          onSelect={(p) => void switchPair(p)}
+        />
+        <SpeechToggle
+          on={effectiveSpeakOn}
+          onToggle={(next) => {
+            setSpeakOn(next);
+            speaker.setEnabled(next);
+          }}
+        />
+      </div>
       <CaptionsView captions={captions} />
       <div class="controls">
         {recording && <span class="record-dot" aria-label="recording" />}
         {!recording ? (
-          <button onClick={() => void startSession()}>Start</button>
+          <button disabled={!!pendingConsent} onClick={() => void startSession()}>
+            Start
+          </button>
         ) : (
           <button onClick={() => void stopSession()}>Stop</button>
         )}
@@ -250,10 +518,3 @@ export function App() {
   );
 }
 
-/** Dev/test MT stub used until the Bergamot artifacts ship (see README). */
-class FakeMt implements MtEngine {
-  async loadPair(): Promise<void> {}
-  async translate(text: string, _from: Lang, to: Lang): Promise<string> {
-    return `[${to}] ${text}`;
-  }
-}

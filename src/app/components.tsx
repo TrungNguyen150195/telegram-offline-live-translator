@@ -11,6 +11,12 @@ export function CaptionsView({ captions }: { captions: Caption[] }) {
       {captions.map((c) => (
         <li key={c.id} class={c.isPartial ? 'partial' : ''}>
           {c.sourceText}
+          {/* Provisional (streaming) translation of the still-partial text
+              (issue #8, AC-PT-1): dimmed/italic, replaced in place by the
+              final translation when the segment closes. */}
+          {c.provisionalTranslation != null && c.translatedText === null && (
+            <span class="translation provisional">{c.provisionalTranslation}</span>
+          )}
           {c.translatedText !== null && <span class="translation">{c.translatedText}</span>}
         </li>
       ))}
@@ -29,6 +35,61 @@ export function OfflineBanner({ onDismiss }: { onDismiss: () => void }) {
       <span>Offline — running with cached models. Captions keep working; no cloud calls.</span>{' '}
       <button class="link" onClick={onDismiss}>
         Dismiss
+      </button>
+    </div>
+  );
+}
+
+/**
+ * One-click neural-voice download offer (issue #9, AC-NTTS-2): shown when
+ * TTS is enabled but the tts-<lang> pack for the current target language is
+ * missing. After the download, subsequent speaks use the neural voice.
+ */
+export function NeuralVoiceOffer({
+  bytes,
+  onDownload,
+}: {
+  bytes: number;
+  onDownload: () => void;
+}) {
+  return (
+    <div class="banner info" role="status">
+      🗣️ Natural (neural) voice available for the target language —{' '}
+      <button class="link" onClick={onDownload}>
+        Download neural voice (~{(bytes / (1024 * 1024)).toFixed(0)} MB)
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Ask-before-download consent banner (issue #10, AC-DL-1..4): shown where a
+ * download WOULD begin (session start / pair switch with missing packs).
+ * Same pattern as NeuralVoiceOffer — no modal. Download confirms, Cancel
+ * skips (no download, no state change).
+ */
+export function DownloadConsent({
+  packIds,
+  totalBytes,
+  onDownload,
+  onCancel,
+}: {
+  packIds: string[];
+  totalBytes: number;
+  onDownload: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div class="banner info" role="alertdialog" aria-label="Download language packs">
+      <span>
+        This needs {packIds.length} model pack{packIds.length === 1 ? '' : 's'} (
+        {packIds.join(', ')}) — ~{(totalBytes / (1024 * 1024)).toFixed(0)} MB. Download now?
+      </span>{' '}
+      <button class="link" onClick={onDownload}>
+        Download
+      </button>{' '}
+      <button class="link" onClick={onCancel}>
+        Cancel
       </button>
     </div>
   );
@@ -75,5 +136,29 @@ export function StoragePanel({
         Clear cached models
       </button>
     </p>
+  );
+}
+
+/**
+ * "Speak translations" toggle (issue #7, AC-TTS-1). Accessible toggle button;
+ * state lives in the Speaker (persisted via localStorage, speech.v1).
+ */
+export function SpeechToggle({
+  on,
+  onToggle,
+}: {
+  on: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <button
+      class={on ? 'tts-toggle on' : 'tts-toggle'}
+      aria-pressed={on}
+      aria-label={on ? 'Speak translations: on' : 'Speak translations: off'}
+      title="Speak translations aloud (Web Speech API, offline)"
+      onClick={() => onToggle(!on)}
+    >
+      {on ? '🔊' : '🔇'} Speak translations
+    </button>
   );
 }

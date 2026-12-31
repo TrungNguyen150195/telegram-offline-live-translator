@@ -41,16 +41,7 @@ export interface ManifestFetcher {
   (fetchFn: typeof fetch): Promise<ModelPackDescriptor[]>;
 }
 
-/**
- * Fetch the release manifest, mapping transport failures to the typed
- * retryable errors (NETWORK_OFFLINE for fetch rejections, DOWNLOAD_FAILED
- * for HTTP errors) so the UI can react per AC-9/AC-14/AC-15.
- */
-export async function fetchPackManifest(
-  fetchFn: typeof fetch,
-  // Deploy-base-aware (GitHub Pages subpath); resolves to /models/manifest.json at the root.
-  url: string = assetUrl('models/manifest.json'),
-): Promise<ModelPackDescriptor[]> {
+async function fetchManifestAt(fetchFn: typeof fetch, url: string): Promise<ModelPackDescriptor[]> {
   let res: Response;
   try {
     res = await fetchFn(url);
@@ -61,6 +52,47 @@ export async function fetchPackManifest(
     throw new AppError(ErrorCode.DownloadFailed, `Manifest fetch failed: HTTP ${res.status}`, true);
   }
   return (await res.json()) as ModelPackDescriptor[];
+}
+
+/**
+ * Fetch the release manifest, mapping transport failures to the typed
+ * errors so the UI can react per AC-9/AC-14/AC-15.
+ */
+export async function fetchPackManifest(
+  fetchFn: typeof fetch,
+  // Deploy-base-aware (GitHub Pages subpath); resolves to /models/manifest.json at the root.
+  url: string = assetUrl('models/manifest.json'),
+): Promise<ModelPackDescriptor[]> {
+  return fetchManifestAt(fetchFn, url);
+}
+
+/**
+ * Manifest resolution with a dev override (issue #2): a machine that ran
+ * `npm run fetch:models` serves `models/manifest.local.json` (real artifacts
+ * + real SHA-256 checksums, gitignored); everywhere else the committed
+ * `models/manifest.json` is used.
+ *
+ * Only a 404 ("no local override here") falls through to the next url;
+ * network failures and other HTTP errors surface immediately, so the
+ * AC-14/AC-15 offline semantics are unchanged (exactly one fetch when
+ * offline).
+ */
+export async function fetchManifestWithLocalOverride(
+  fetchFn: typeof fetch,
+  urls: string[] = [assetUrl('models/manifest.local.json'), assetUrl('models/manifest.json')],
+): Promise<ModelPackDescriptor[]> {
+  let lastError: unknown;
+  for (const url of urls) {
+    try {
+      return await fetchManifestAt(fetchFn, url);
+    } catch (err) {
+      lastError = err;
+      const isMissingLocalOverride =
+        err instanceof AppError && err.code === ErrorCode.DownloadFailed && err.message.endsWith('HTTP 404');
+      if (!isMissingLocalOverride) throw err;
+    }
+  }
+  throw lastError;
 }
 
 export interface PlanResult {

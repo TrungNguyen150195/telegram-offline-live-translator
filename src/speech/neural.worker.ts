@@ -1,0 +1,105 @@
+/// <reference lib="webworker" />
+/**
+ * Neural TTS worker (issue #9): runs the REAL piper-tts-web engine
+ * (Piper WASM: piper-phonemize + onnxruntime-web) entirely off the main
+ * thread, fed by ModelStore bytes (zero runtime network, AC-NTTS-1).
+ *
+ * piper-tts-web is IMPORTED AND BUNDLED at build time (QA defect: its dist
+ * file is a bundler-targeted build — bare `@huggingface/transformers`
+ * import + package-relative dynamic imports — a browser can never load it
+ * standalone from /wasm/piper/). Vite resolves the bare specifiers and
+ * bundles the whole graph into this LAZY worker chunk (only fetched when
+ * neural TTS is first used; the main bundle stays small).
+ *
+ * Zero-cloud (AC-TTS-5 / AC-NTTS-1):
+ *  - voice bytes come ONLY from the main thread (ModelStore cache);
+ *  - the onnx wasm binaries are pinned to the same-origin
+ *    /wasm/piper/onnx/ dir; @huggingface/transformers sets a jsdelivr CDN
+ *    default for ort's wasmPaths at import time, so the worker RE-ASSERTS
+ *    the local path after engine construction — nothing on the synthesis
+ *    path can hit a CDN;
+ *  - piper_phonemize.wasm/.data load from the same-origin /wasm/piper/
+ *    (downloaded by scripts/fetch-models.mjs).
+ *
+ * Protocol (see neural.ts NeuralWorkerInMsg/OutMsg):
+ *   in : { type:'load', id, config, model } | { type:'synth', id, text }
+ *   out: { type:'ready', id } | { type:'audio', id, wav } | { type:'error', id, message }
+ */
+import * as Ort from 'onnxruntime-web';
+import { OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine } from 'piper-tts-web';
+import type { PiperVoiceConfig } from './neural';
+
+/** Voice data handed to the piper engine: [config, onnx model bytes]. */
+type VoiceData = [
+  (PiperVoiceConfig & { speaker_id_map: Record<string, number>; num_speakers: number; espeak: { voice: string } }),
+  Uint8Array,
+];
+
+let engine: {
+  generate(text: string, voice: string, speaker?: number): Promise<{ file: Blob }>;
+  destroy?: () => void;
+} | null = null;
+let voice: VoiceData | null = null;
+
+/**
+ * Build a fresh engine for the loaded voice. A fresh engine per load: the
+ * lib's ort session cache keys on the model object and must not be reused
+ * across voice switches. The asset bases arrive ABSOLUTE from the main
+ * thread (a worker cannot resolve vite's relative base './' — its relative
+ * URLs would resolve against the worker script location, not the page).
+ */
+async function buildEngine(bases: { piperBase: string; onnxBase: string }): Promise<void> {
+  if (!voice) throw new Error('no neural voice loaded');
+  engine = new PiperWebEngine({
+    // numThreads 1: avoids SharedArrayBuffer/cross-origin-isolation
+    // requirements inside the worker (ort falls back cleanly).
+    onnxRuntime: new OnnxWebRuntime({ ort: Ort, basePath: bases.onnxBase, numThreads: 1 }),
+    phonemizeRuntime: new PhonemizeWebRuntime({ basePath: bases.piperBase }),
+    voiceProvider: {
+      async fetch() {
+        if (!voice) throw new Error('no neural voice loaded');
+        return voice;
+      },
+    },
+  });
+  // Zero-cloud hardening: defeat the @huggingface/transformers import-time
+  // CDN default (jsdelivr wasmPaths) on the ort env we actually use.
+  (Ort.env.wasm as { wasmPaths: string }).wasmPaths = bases.onnxBase;
+}
+
+self.onmessage = async (ev: MessageEvent) => {
+  const msg = ev.data as {
+    type: string;
+    id: number;
+    text?: string;
+    config?: PiperVoiceConfig;
+    model?: ArrayBuffer;
+    piperBase?: string;
+    onnxBase?: string;
+  };
+  try {
+    if (msg.type === 'load') {
+      if (!msg.config || !msg.model) throw new Error('neural TTS load message missing config/model');
+      if (!msg.piperBase || !msg.onnxBase) throw new Error('neural TTS load message missing asset base URLs');
+      engine?.destroy?.();
+      voice = [msg.config as VoiceData[0], new Uint8Array(msg.model)];
+      await buildEngine({ piperBase: msg.piperBase, onnxBase: msg.onnxBase });
+      self.postMessage({ type: 'ready', id: msg.id });
+      return;
+    }
+    if (msg.type === 'synth') {
+      if (!engine) throw new Error('neural TTS engine not loaded — send load first');
+      const res = await engine.generate(String(msg.text), 'voice', 0);
+      const wav = await res.file.arrayBuffer();
+      self.postMessage({ type: 'audio', id: msg.id, wav }, [wav]);
+      return;
+    }
+    throw new Error(`Unknown neural TTS worker message type '${msg.type}'`);
+  } catch (err) {
+    self.postMessage({
+      type: 'error',
+      id: msg.id,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+};

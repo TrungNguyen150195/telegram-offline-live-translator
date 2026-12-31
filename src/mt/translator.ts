@@ -48,38 +48,6 @@ export class PivotTranslator implements MtEngine {
   }
 }
 
-/**
- * Adapter for the Bergamot WASM runtime. v1 ships the integration surface;
- * bergamot-translator JS/WASM artifacts load from the model pack cache (see
- * ModelStore) inside a Web Worker so the main thread keeps rendering
- * captions during inference.
- */
-export class BergamotMtEngine implements MtEngine {
-  constructor(
-    private readonly artifacts: {
-      wasmBytes: Uint8Array;
-      modelFromEn: Uint8Array;
-      modelEnTo: Uint8Array;
-    } | null,
-  ) {}
-
-  async loadPair(pair: LangPair): Promise<void> {
-    if (!this.artifacts) {
-      throw new Error(`Bergamot models not installed for ${pair} — install the model packs first (AC-9/AC-10).`);
-    }
-  }
-
-  async translate(_text: string, _from: Lang, _to: Lang): Promise<string> {
-    if (!this.artifacts) {
-      throw new Error('Bergamot runtime not initialized — models missing (AC-9/AC-10).');
-    }
-    // Wired to bergamot-translator BlockingService in the release build; the
-    // artifact set (wasm + lex + model per direction) comes from the Firefox
-    // Translations model registry, verified by pack checksums.
-    throw new Error('Bergamot WASM inference requires the model runtime artifacts (see README).');
-  }
-}
-
 /** Free function so any MtEngine can be orchestrated with per-pass timings;
  * PivotTranslator delegates here. */
 export async function translateWithTimings(

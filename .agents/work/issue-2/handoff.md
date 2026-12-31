@@ -167,3 +167,160 @@ Actions taken after the loop-3 PASS verdict:
 - Translation model required separately — candidates: Bergamot/Marian WASM (Firefox Translations models), Argos Translate, or pivot via English.
 - Constraints: no cloud AI APIs; models cached via Cache API/service worker; mic access inside Telegram WebView needs an early spike; end-to-end latency target to be set by BA (suggested <= 2-3 s).
 - Note: the repo currently contains only workflow scaffolding — this issue greenfields the app. Stack choice (bundler, framework) is part of Dev/BA design.
+
+---
+
+## Dev Implementation — real engine integration (branch `feat/issue-2-real-wasm-engines`, 2026-12-30)
+
+**Status:** implemented, all local gates green, draft PR opened (do-not-merge — coordinator handles review/merge).
+
+### What was implemented (the previously declared v1 boundary is closed)
+
+Real TinyASR (ASR) and Bergamot/Marian (MT) WASM engines are wired behind the existing
+`AsrEngine` / `MtEngine` interfaces. With model packs installed, the browser now produces
+real streaming partials and real translations; mocks remain the automatic fallback
+(demo mode + tests unchanged — all 72 pre-existing tests still pass).
+
+### Research (no guessed APIs)
+
+- **TinyASR**: fetched the real repo (`dkaraush/tinyasr` @ `c2e03f2642ab2e4b9e14c3919a85eede2f86d84`).
+  API taken from `include/tinyasr.h` + the official web demo (`web/index.html`):
+  single-thread WASM instance with `env.now` import; `tinyasr_load(model, vad)` (16 kHz
+  mono f32; VAD onnx required); `tinyasr_session_new(models, lang, clock, beam=1, 0, err)`;
+  `tinyasr_session_push/finish` returning JSON events (`partial{open,tail}`,
+  `commit{words}`, `replace`, `eou`); word fields `text/start/end/join`.
+  **Model mapping discovery:** TinyASR has no standalone de/en packs — German ships in
+  `fr-de.tzf.gz`, English is served by `en-ru-uk.tzf.gz` (exactly as the official demo maps
+  `en`), Vietnamese is `vi.tzf.gz`. Models are gzip-compressed on HF; inflated in-worker via
+  `DecompressionStream`. A real smoke test (node, actual WASM + real vi pack) loaded the
+  model, created a session and pushed audio successfully (version 10).
+- **MT**: `@browsermt/bergamot-translator@0.4.9` (npm) — the same WASM Firefox ships.
+  Low-level API copied faithfully from the package's own `worker/translator-worker.js`
+  (BlockingService + TranslationModel over aligned memories; default marian config).
+  Models: Mozilla translations model registry (`models.json`), Release builds:
+  de-en/en-de base-memory, en-vi base-memory, vi-en tiny (intgemm.alphas + lex s2t + spm
+  vocab; model sha256 verified against the registry's `uncompressedHash` at fetch time).
+  No vi model exists in the old bergamot registry; Mozilla's registry has en-vi/vi-en.
+
+### Design decisions
+
+1. **Pack format (one blob per pack id, invariants untouched):** new `BTPK` v1 container
+   (`src/models/packArchive.ts`): magic `BTPK` + version + u32 header-len + JSON header
+   (`files[{name,size}]`) + concatenated payload. Uncompressed (SHA-256 covers the real
+   bytes); upstream gzip is inflated by the engines. ASR pack = `model.tzf.gz` + `vad.onnx.gz`;
+   MT pack = `model.bin` + `lex.bin` + `vocab.spm`. Downloader/installer/store/planner
+   untouched — packs install/load exactly like before (checksum on install AND on load,
+   atomic install, cache-first planner).
+2. **Workers.** ASR: Vite module worker (`src/asr/tinyasr.worker.ts`) — pure WASM C-API
+   glue; main-thread engine `src/asr/real.ts` maps tinyasr events onto the existing
+   `AsrCallbacks` (partials keep one caption id, commit finalizes it and rotates the id;
+   segment ids come from the existing `nextSegmentId`). PCM is fed as transferred
+   Float32Array buffers; feeds are buffered main-side until the model is ready, so no
+   speech is lost during the ~seconds of model load. Model bytes come from
+   `ModelStore.load()` (checksum-verified) and are posted into the worker — no model URL
+   is used at runtime (AC-14). MT: classic worker (`public/bergamot/bergamot-worker.js`,
+   committed glue, same pattern as the existing public/worklets) because the emscripten
+   glue needs `importScripts`; the runtime binaries live in git-ignored `public/wasm/`.
+   `BergamotMtEngine` (`src/mt/real.ts`) does ONE pass per `translate()`; the existing
+   `PivotTranslator` handles de<->vi; `loadPair` loads every directional pack the pair needs.
+3. **Engine selection** (`src/engines/selection.ts` + `context.ts`): real engines iff not
+   demo mode AND all required packs load from cache AND the two WASM runtimes answer a
+   HEAD probe (memoized for the app session). Any doubt -> mock fallback + engine badge
+   (`engine: real|mock`, green when real) and, on runtime engine failures, a warn banner.
+   MT failures after hot pair-switch are caught in the pipeline (no unhandled rejections).
+4. **Dev-only real manifest:** `manifest.local.json` (git-ignored, written by the fetch
+   script) with real sha256 + relative URLs; `fetchManifestWithLocalOverride` prefers it,
+   falls back on 404 only (network failures still surface immediately -> AC-14 single-fetch
+   semantics preserved and regression-tested).
+5. **Committed manifest not touched:** the real packs are custom BTPK containers whose
+   canonical home would be the GitHub Release (`models-v1`); they are not published yet,
+ so per BA decision 4 the committed `manifest.json` keeps its Release URLs and placeholder
+   checksums. The real checksums to fill in at release time are printed by the script and
+   recorded in `models-local/CHECKSUMS.txt` (values below).
+
+### Files
+
+- New: `src/models/packArchive.ts`, `src/asr/tinyasr.ts`, `src/asr/tinyasr.worker.ts`,
+  `src/asr/real.ts`, `src/mt/real.ts`, `src/mt/mock.ts`, `src/engines/selection.ts`,
+  `src/engines/context.ts`, `public/bergamot/bergamot-worker.js`,
+  `scripts/fetch-models.mjs`, `docs/models.md`,
+  `tests/packArchive.test.ts`, `tests/real-asr.test.ts`, `tests/mt-real.test.ts`,
+  `tests/engine-selection.test.ts`, `tests/manifest-override.test.ts`
+- Modified: `src/app/App.tsx` (engine selection + badge + engine-error banner),
+  `src/app/modelGate.ts`, `src/models/planner.ts` (manifest override),
+  `src/asr/pipeline.ts` (MT failures no longer unhandled), `src/mt/translator.ts`
+  (stub `BergamotMtEngine` removed — real one lives in `mt/real.ts`),
+  `src/app/styles.css`, `package.json` (`fetch:models` script + `@browsermt/bergamot-translator`
+  dependency), `.gitignore` (models-local/, public/wasm/, public/models/*.pack,
+  manifest.local.json), `.eslintrc.cjs` (ignore generated asset dirs).
+
+### Real artifacts (downloaded + verified during this task)
+
+WASM runtimes: tinyasr + tinyasr-relaxed @ tinyasr commit `c2e03f2642ab2e4b9e14c3919a85eede2f86d84`
+(raw.githubusercontent), bergamot-translator-worker.{js,wasm} v0.4.9 from npm.
+
+TinyASR packs (HuggingFace `TelegramMessenger/TinyASR`, resolve URLs):
+- `https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fr-de.tzf.gz` (de)
+  (actual files used: `fr-de.tzf.gz`, `en-ru-uk.tzf.gz`, `vi.tzf.gz`, `silero_vad.onnx.gz`)
+
+Bergamot models (Mozilla registry `moz-fx-translations-data--303e-prod-translations-data`,
+Release builds): de-en/en-de/en-vi base-memory, vi-en tiny.
+
+Resulting pack containers (sha256 printed by the script; also in `models-local/CHECKSUMS.txt`):
+
+| pack | bytes | sha256 |
+|---|---|---|
+| tinyasr-de.pack | 34211552 | `522476003a7960d37e620ee74b49e40fd7fa99e19a3d88c8a8b13f9a868fae2b` |
+| tinyasr-en.pack | 35337894 | `b4b87f27f783a6d1737fa868c976f0b1f4471268ff0ed46eac793069ed5397e2` |
+| tinyasr-vi.pack | 38731027 | `3c7c6c761ca99ed3b0e9da92bef989f7e5153d4b8322b80a7d9d73f01ae54e0e` |
+| bergamot-de-en.pack | 37317782 | `750d1bfce43d0b9b3bebb4d421cc0406966896bf41c4026832ac7e3e18036892` |
+| bergamot-en-de.pack | 36719658 | `968043933b1086f59457227beb0e7c272b234115d1a36e6ae5e4dbd2064d33fe` |
+| bergamot-en-vi.pack | 36944797 | `9e5570e971f30dfa7c4fa7b65c7bf1c3e23a16aa782921cb661b57392a025253` |
+| bergamot-vi-en.pack | 21808611 | `958f19d19aee9823cd48271199acd34cc076296dd78ed0d5ddf6a9080e067c22` |
+
+(Full exact values: `models-local/CHECKSUMS.txt` / `models.local manifest` after running
+`npm run fetch:models`; the script prints them on every run.)
+
+### Gates (local, this branch)
+
+- `npm run lint` PASS · `npm run typecheck` PASS · `npm test` **110/110 PASS**
+  (72 pre-existing + 38 new) · `npm run build` PASS (tinyasr worker emitted as its own chunk).
+- Extra verification: real-WASM smoke test in node (TinyASR v10 loads the real vi pack
+  from the BTPK container and runs a session); pack containers verified to round-trip
+  through the TS unpacker with real sizes.
+
+## QA Verification — real engine integration (PR #6, head `81fcb35`)
+- **Verdict: PASS** (code-level, headless). Verified in a clean detached worktree at exactly `81fcb35` (`git rev-parse`-verified, `npm ci` first). No model downloads, no real WASM run, CI not watched (user exclusion), no state changed by QA.
+- **Gates (exact, clean worktree):** lint PASS (exit 0) · typecheck PASS (exit 0) · `npm test` PASS — **17 files / 110 tests, 0 failed** (72 pre-existing + 38 new: packArchive 6, real-asr 10, mt-real 9, engine-selection 9, manifest-override 4) · build PASS (tinyasr worker emitted as own chunk, 2.64 kB).
+- **Scope:** `git diff cf5a1bc...HEAD` = 27 files, +2290/−71 — all declared (only undeclared: `package-lock.json` +7, benign lockfile companion). `server/` + `src/server/` 0-diff (auth untouched). No model binaries committed; `.gitignore` covers all script write destinations, `git ls-files` clean.
+- **Regression invariants all hold:** demo mode reachable w/o initData (boot tests; selection hard-returns mock in demo); 401 session-invalid path intact; AC-14 cache-first start + dismissible banner intact (manifest override falls through on 404 only; network failure surfaces after exactly one fetch); cache-clear never touches transcripts; checksum verified on install AND load including the packArchive path (corrupt cached pack → mock fallback, tested); no cloud AI endpoints at runtime (external URLs exist only in `scripts/fetch-models.mjs`; runtime fetches are same-origin WASM runtimes only; model bytes always from Cache API, never URLs to workers); dispose/cleanup on stop + hot switch tested with transferred buffers; PivotTranslator 0-diff, single-pass + pivot legs regression-tested.
+- **New-feature correctness:** engine selection conservative (real iff not demo ∧ packs cached ∧ runtimes present; any doubt → mock); BTPK container strict (magic/version/truncation/duplicate-name checks, actionable errors); worker buffering until `ready` then flush-in-order; 38 new tests assert behavior, not implementation trivia.
+- **AC impact:** AC-3/4/5/6 improved (real engines wired, worker lifecycle tested); AC-7/8/9/10/13/14/15/16 unchanged-or-improved; AC-11 device numbers remain human items.
+- **Minor follow-ups (non-blocking):** (1) runtime probe not offline-tolerant on cold start → cached-packs offline start lands on mock (AC-14 strengthener: `cache: 'force-cache'`/Cache API check); (2) engine selection not re-run on hot `switchPair` — switching to a pair with un-installed packs degrades to error banners instead of mock fallback (AC-8 edge; recovery = stop→Start); (3) engine badge can show `real` when a real engine fails to load post-selection; (4) BTPK writer in `fetch-models.mjs` is a hand-mirrored duplicate of `packArchive.ts` (drift risk); (5) `docs/models.md` package-name typo. Dev's real-WASM smoke claim: dev-verified, not independently reproduced by QA.
+
+## Coordinator close-out (real engine integration)
+1. QA PASS summary posted on issue #2 (structured comment).
+2. PR #6 marked ready for review (isDraft = false).
+3. Board fallback: issue #2 keeps `ready-for-review` label.
+4. Awaiting human final merge approval. Post-merge reminders: browser verification steps (npm install → npm run fetch:models → npm run dev), device checklist (AC-3/4/6/11/12/16 + AC-14 network-log audit), manifest sha256 fill-in when Release artifacts ship, and the 5 non-blocking follow-ups above.
+
+### Bugfix follow-up (user browser verification, same branch)
+
+**Bug:** badge stayed `engine: mock` forever in a plain browser. Root cause: `selectEngineMode` hard-forced mocks in demo mode, but demo mode (no Telegram initData) is exactly the verification path. **Fix:** `selectEngineMode` is now purely capability-based (all required packs load checksum-verified from cache AND runtime probe passes => real; otherwise mock fallback) — the `demoMode` parameter was removed from the signature, the call site in `App.tsx` updated, doc comments corrected. Tests updated: demo/plain-browser session with cached packs selects REAL; first-run flow covered (mock before install -> REAL after `ensureModels` installs, matching App's per-start re-selection). Gates: lint/typecheck/build PASS, 111/111 tests.
+
+### Bugfix 2 (real-browser, coordinator-reproduced): MT hung silently
+
+**Bug:** ASR worked but translations never appeared and no error was shown. Root cause (reproduced via Playwright/Chrome): the bergamot worker replied `{type:'ready'}` without echoing the request id, while the client resolved the init promise strictly by id -> `ensureWorker()` -> `loadPair()` -> `getMtEngine()` hung forever inside the pipeline's catch-less-forever await; unit tests missed it because the fake worker echoed ids. **Fix:** (1) worker now echoes `id` on `ready` (all replies carry id); (2) belt-and-braces in `BergamotMtEngine`: init uses a dedicated waiter resolved by ANY 'ready' message (id or not) and rejected on worker-level errors/dispose — id-based resolution kept for load/translate; (3) visibility: pipeline gained `onTranslationError` + a 30 s MT timeout guard (`mtTimeoutMs` injectable), App shows a dismissible "Translation problem" banner; (4) regression tests: a worker fake replicating the real id-less-ready behavior (init/load/translate still complete), stray id-less ready, hung getMtEngine/translate surfacing via the timeout, engine errors reaching onTranslationError, and no false positives on success. Gates: lint/typecheck/build PASS, 118/118 tests.
+### Bugfix 3 (QA follow-up #2, user-facing): hot pair switch now self-sufficient
+**Bug:** engine pivot worked (coordinator-verified: de->vi/vi->de via en, ~90-155 ms/pass) but App.switchPair only did setPair + pipeline.switchPair — no ensureModels/selectMode for the new pair, so a user with only de->en packs hot-switching to de->vi hit "bergamot-en-vi not installed" (visible banner, no translation, no download path).
+**Fix:** new `src/app/pairSwitch.ts` (`hotSwitchPair`) — orchestrates (1) ensureModelsForPair for the new pair (cache-first, downloads gaps with the existing progress UI, blocking the switch), (2) engine re-selection for the new pair, (3) context rebuild ONLY when the mode changes real<->mock (within a mode the MT worker is reused across directions; loadPair no-ops for loaded directions; ASR workers are per-engine as before), (4) the AC-8 pipeline switch (generation bump, captions cleared, no reload).
+**Failure behavior (decision):** if the new pair's packs cannot be made available (download failure, or offline where ensure degrades to ok but packs are still missing), the switch is REFUSED — the session stays on the current working pair with an actionable error ("Cannot switch to X … missing: … Reconnect and tap the pair again", AC-15 taxonomy, recover = tap again). Chosen over "switch to mocks + banner" to avoid silent real->mock quality changes mid-session; the pair selector is disabled while a switch/download is in flight (no stuck spinners).
+Files: new `src/app/pairSwitch.ts` + `tests/pair-switch.test.ts` (6 tests: (a) missing-pack download then real engines with ordering, (b) offline refusal, (b2) blocking gate failure refusal, (c) all-cached zero-download switch, mode-change rebuild, same-pair no-op); modified `App.tsx` (switchPair orchestration, ensureModels returns {ok,error}, selector disabled while switching). AC-8 pipeline tests unchanged and green. Gates: lint/typecheck/build PASS, 124/124 tests.
+### Bugfix 4 (real-browser, coordinator-confirmed): degenerate en->en pivot hop broke de<->vi
+**Bug:** de->vi / vi->de crashed on every segment with "Translation model for en->en not loaded" (and confusing partial-English output). Root cause: the pipeline runs the standalone `translateWithTimings` over the engine from `getMt()`; when that was the pivot-aware `PivotTranslator`, each hop re-ran `pivotPath`, and `pivotPath('en','vi')` blindly inserted the English pivot -> `['en','en','vi']` -> nonexistent `en->en` model -> whole-segment failure. Engine-level direct tests (PivotTranslator called directly) never nested, so they missed it.
+**Fix (both layers):**
+1. `pivotPath` (src/shared/languages.ts): pairs where `from` or `to` is `'en'` are always direct `[from, to]` — they are the pivot legs themselves; only de<->vi-style pairs (neither side en) get the `['from','en','to']` pivot. Doc comment explains the regression.
+2. Hardening (nesting now impossible): `context.getMt()` returns the raw single-pass engine (BergamotMtEngine / MockMtEngine); the pipeline's `translateWithTimings` is the only pivot orchestrator. `PivotTranslator` kept for its existing users/tests; nested usage verified safe post-fix by regression tests.
+Regression tests (tests/pivot-regression.test.ts, 8): pivotPath unit pins (en->vi, vi->en, en->de, de->en direct; de<->vi single pivot), and the exact app topology — standalone `translateWithTimings` over a nested PivotTranslator for de->vi and vi->de with a hop-recording engine that throws on any degenerate x->x hop: exactly 2 real passes, correct composition, plus raw-engine topology and direct-pair single-pass pins. Gates: lint/typecheck/build PASS, 132/132 tests.
+### Bugfix 5 (full-app E2E, coordinator-confirmed): pre-Start pair selection was ignored
+**Bug:** selecting a pair before pressing Start lost the selection (every de->vi segment translated to English; vi->de would have echoed the source). Root cause: AsrPipeline hardcoded 'de->en' as its initial state and App.switchPair is a no-op before the first Start (pipelineRef null), so the user's React `pair` state never reached the pipeline. **Fix:** `PipelineDeps.initialPair?` (default 'de->en' for backwards compatibility); the pipeline's initial state uses it, and App.startSession passes the currently selected pair. Hot-switch behavior (switchPair, generation bump) unchanged. Also (same E2E observation): the demo-mode banner no longer claims "mock engines" — it defers to the engine badge. Regression tests (tests/pipeline-initial-pair.test.ts): (a) initialPair de->vi -> ASR bound to de->vi, finals translate de->en then en->vi; (b) vi->de -> ASR source vi, vi->en + en->de; (c) default stays de->en; (d) hot switchPair still overrides (AC-8, generation bump). Gates: lint/typecheck/build PASS, 136/136 tests.

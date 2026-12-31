@@ -12,9 +12,12 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "fetch:models": "node scripts/fetch-models.mjs"
   },
   "dependencies": {
+    "@browsermt/bergamot-translator": "^0.4.9",
+    "piper-tts-web": "^1.1.2",
     "preact": "^10.24.0"
   },
   "devDependencies": {

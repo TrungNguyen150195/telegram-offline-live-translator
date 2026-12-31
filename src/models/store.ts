@@ -17,6 +17,17 @@ import { AtomicInstaller, type PackCache } from './installer';
 const META_PREFIX = 'meta:';
 const PACK_PREFIX = 'pack:';
 
+/**
+ * MODULE-LEVEL single-flight registry (concurrent-install fix, issue #9 QA):
+ * every call site creates its own ModelStore instance, so a per-instance
+ * map would never dedupe. Keyed by pack id; concurrent install() calls for
+ * the same id join the in-flight download+install instead of racing a
+ * second one (two concurrent AtomicInstaller runs for one id interleave
+ * writes to the same partial:/pack:/meta: keys -> checksum mismatch).
+ * The entry is removed when the promise settles, so failures are retryable.
+ */
+const inFlightInstalls = new Map<string, Promise<PackMeta>>();
+
 export class ModelStore {
   constructor(
     private readonly cache: PackCache,
@@ -28,8 +39,27 @@ export class ModelStore {
     return this.installer ?? new AtomicInstaller(this.cache);
   }
 
-  /** Download + atomic install a pack. Progress reports 0..1 (AC-9). */
+  /**
+   * Download + atomic install a pack. Progress reports 0..1 (AC-9).
+   * Concurrent calls (across ALL ModelStore instances) for the same pack id
+   * join the in-flight install and share its result — only one download
+   * happens. Joiners do not receive progress callbacks (the download is
+   * already owned by the first caller).
+   */
   async install(
+    pack: ModelPackDescriptor,
+    onProgress?: (p: DownloadProgress) => void,
+  ): Promise<PackMeta> {
+    const existing = inFlightInstalls.get(pack.id);
+    if (existing) return existing;
+    const promise = this.doInstall(pack, onProgress).finally(() => {
+      if (inFlightInstalls.get(pack.id) === promise) inFlightInstalls.delete(pack.id);
+    });
+    inFlightInstalls.set(pack.id, promise);
+    return promise;
+  }
+
+  private async doInstall(
     pack: ModelPackDescriptor,
     onProgress?: (p: DownloadProgress) => void,
   ): Promise<PackMeta> {

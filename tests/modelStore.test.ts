@@ -76,3 +76,96 @@ describe('ModelStore', () => {
     expect(await store.isPairReady(PACK, ['tinyasr-de', 'bergamot-en-de'])).toBe(false);
   });
 });
+
+// Concurrent-install dedupe (issue #9 QA): selecting a pair pre-Start AND
+// pressing Start used to start TWO concurrent installs of the same packs
+// (every call site creates its own ModelStore), and the racing AtomicInstaller
+// runs interleaved writes to the same partial:/pack:/meta: keys -> spurious
+// CHECKSUM_MISMATCH. The single-flight registry is MODULE-LEVEL (keyed by pack
+// id) so it dedupes across ALL ModelStore instances.
+describe('ModelStore concurrent install single-flight (issue #9 QA)', () => {
+  function deferredDownload(data = DATA) {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    let calls = 0;
+    const downloader = {
+      download: async () => {
+        calls += 1;
+        await gate;
+        return data;
+      },
+    } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    return { downloader, release, calls: () => calls };
+  }
+
+  it('(a) two concurrent installs on ONE store -> exactly one download, both resolve valid meta', async () => {
+    const cache = new FakePackCache();
+    const { downloader, release, calls } = deferredDownload();
+    const store = new ModelStore(cache, downloader);
+
+    const both = Promise.all([store.install(PACK), store.install(PACK)]);
+    release(); // downloads only settle once the gate is released
+    const [m1, m2] = await both;
+
+    expect(calls()).toBe(1); // one underlying download
+    expect(m1).toEqual(m2);
+    expect(m1.id).toBe('tinyasr-de');
+    expect(await store.load('tinyasr-de')).toEqual(DATA); // cache entry valid
+  });
+
+  it('(b) concurrent installs across TWO DIFFERENT ModelStore instances sharing a cache -> still one download (the actual bug)', async () => {
+    const cache = new FakePackCache();
+    const { downloader, release, calls } = deferredDownload();
+
+    const storeA = new ModelStore(cache, downloader);
+    const storeB = new ModelStore(cache, downloader); // like App.ensureModels vs startSession
+
+    const both = Promise.all([storeA.install(PACK), storeB.install(PACK)]);
+    release();
+    const [m1, m2] = await both;
+
+    expect(calls()).toBe(1); // deduped across instances
+    expect(m1).toEqual(m2);
+    expect(await new ModelStore(cache).load('tinyasr-de')).toEqual(DATA);
+  });
+
+  it('(c) sequential installs still work (the registry entry is removed when settled)', async () => {
+    const cache = new FakePackCache();
+    let calls = 0;
+    const downloader = {
+      download: async () => {
+        calls += 1;
+        return DATA;
+      },
+    } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    const store = new ModelStore(cache, downloader);
+
+    await store.install(PACK);
+    await store.install(PACK); // re-install after settle: allowed, runs again
+    expect(calls).toBe(2);
+    expect(await store.load('tinyasr-de')).toEqual(DATA);
+  });
+
+  it('(d) a failed download clears the in-flight entry so a retry works', async () => {
+    const cache = new FakePackCache();
+    let fail = true;
+    let calls = 0;
+    const downloader = {
+      download: async () => {
+        calls += 1;
+        if (fail) throw new Error('network gone');
+        return DATA;
+      },
+    } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    const store = new ModelStore(cache, downloader);
+
+    await expect(store.install(PACK)).rejects.toThrow('network gone');
+    fail = false;
+    const meta = await store.install(PACK); // retry: not joined with the dead promise
+    expect(meta.id).toBe('tinyasr-de');
+    expect(calls).toBe(2);
+    expect(await store.load('tinyasr-de')).toEqual(DATA);
+  });
+});

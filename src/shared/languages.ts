@@ -14,12 +14,21 @@ export function parsePair(pair: LangPair): { from: Lang; to: Lang } {
 }
 
 /**
- * MT pass path for a pair. Direct pairs are one pass; de<->vi pivots via
- * English (two passes) inside the same runtime — transparent to the user (AC-7).
+ * MT pass path for a pair. Direct pairs are one pass; de<->vi (neither side
+ * English) pivots through English inside the same runtime, transparent to the
+ * user (AC-7).
+ *
+ * Pairs involving English itself are always DIRECT ([from, to]): the
+ * bergamot-en-x / bergamot-x-en models exist and are exactly the pivot legs.
+ * Blindly inserting the English pivot for them produced the degenerate
+ * ['en', 'en', 'vi'] path (nonexistent en->en model) when a pivot-aware
+ * engine was nested per-hop — the de<->vi / vi->de crash regression.
  */
 export function pivotPath(from: Lang, to: Lang): Lang[] {
   if (from === to) return [from];
-  if (DIRECT_PAIRS.has(`${from}->${to}` as LangPair)) return [from, to];
+  if (from === 'en' || to === 'en' || DIRECT_PAIRS.has(`${from}->${to}` as LangPair)) {
+    return [from, to];
+  }
   return [from, 'en', to];
 }
 

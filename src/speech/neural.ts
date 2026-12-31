@@ -1,0 +1,461 @@
+/**
+ * On-device neural TTS (issue #9): Piper TTS WASM in a dedicated worker,
+ * playing synthesized PCM via WebAudio. Fully offline (AC-NTTS-1):
+ * voice-model bytes come ONLY from the SHA-verified ModelStore cache
+ * (packs `tts-<lang>`, BTPK containers) and are handed to the worker as
+ * transferred ArrayBuffers — the speak path performs ZERO network calls.
+ * Only the WASM runtime bundle is a same-origin static asset (like ASR/MT).
+ *
+ * Routing (AC-NTTS-2): `createAdaptiveSpeaker` wraps the Web Speech speaker
+ * (issue #7) and this engine — neural voice when the tts-<targetLang> pack
+ * is installed, Web Speech otherwise; the check is a cheap per-speak sync
+ * lookup, so switching is seamless mid-session (no reload).
+ *
+ * Cancellation (AC-NTTS-4): cancel() stops the audio source instantly,
+ * invalidates in-flight synthesis results (epoch counter) and TERMINATES the
+ * worker while anything is in flight (true abort); the worker and its loaded
+ * model are lazily recreated from the cache on the next speak.
+ *
+ * Queue policy (documented choice): at most one ACTIVE request (synthesizing
+ * or playing) + one PENDING slot. A newer finalized segment REPLACES the
+ * pending slot (stale queued items are dropped, never spoken) — the user
+ * always hears the latest finalized translation, and a currently-playing
+ * segment is not interrupted mid-word by an older duplicate.
+ *
+ * The worker/audio boundaries are injectable so tests run headless with
+ * fakes (same pattern as the other browser-API seams in this codebase).
+ */
+import type { Lang } from '../shared/types';
+import { SPEAK_RATE } from './tts';
+import { neuralTtsPackId } from '../models/packIds';
+import { requireFile, unpackPack } from '../models/packArchive';
+import type { ModelStore } from '../models/store';
+import type { Speaker } from './tts';
+import { assetUrl } from '../shared/assetUrl';
+
+/** Files inside a tts-<lang> BTPK pack (written by scripts/fetch-models.mjs). */
+export const NEURAL_TTS_MODEL_FILE = 'voice.onnx';
+export const NEURAL_TTS_CONFIG_FILE = 'voice.onnx.json';
+
+/** Subset of the Piper voice config the worker/engine rely on. */
+export interface PiperVoiceConfig {
+  audio: { sample_rate: number };
+  inference: { noise_scale: number; length_scale: number; noise_w: number };
+  [key: string]: unknown;
+}
+
+/** Minimal worker surface (injectable in tests). */
+export interface NeuralWorkerLike {
+  postMessage(msg: unknown, transfer?: Transferable[]): void;
+  onmessage: ((ev: MessageEvent<NeuralWorkerOutMsg>) => void) | null;
+  terminate(): void;
+}
+export type NeuralWorkerFactory = () => NeuralWorkerLike;
+
+export type NeuralWorkerInMsg =
+  | {
+      type: 'load';
+      id: number;
+      config: PiperVoiceConfig;
+      model: ArrayBuffer;
+      /** Absolute same-origin URL of the piper runtime dir (wasm + .data). */
+      piperBase: string;
+      /** Absolute same-origin URL of the onnxruntime wasm dir. */
+      onnxBase: string;
+    }
+  | { type: 'synth'; id: number; text: string };
+
+export type NeuralWorkerOutMsg =
+  | { type: 'ready'; id: number }
+  | { type: 'audio'; id: number; wav: ArrayBuffer }
+  | { type: 'error'; id: number; message: string };
+
+/** Handle for instantly stopping one playback. */
+export interface NeuralAudioSink {
+  stop(): void;
+}
+
+/** Injectable playback boundary (real: WebAudio; tests: recorder fake). */
+export interface NeuralAudioBackend {
+  play(wav: ArrayBuffer, onEnded: () => void): Promise<NeuralAudioSink>;
+}
+
+/** Real WebAudio playback: decode WAV -> BufferSource -> destination. */
+export function createWebAudioBackend(
+  createContext: () => AudioContext = () => new AudioContext(),
+): NeuralAudioBackend {
+  let ctx: AudioContext | null = null;
+  return {
+    async play(wav: ArrayBuffer, onEnded: () => void): Promise<NeuralAudioSink> {
+      ctx ??= createContext();
+      const buffer = await ctx.decodeAudioData(wav);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      let stopped = false;
+      source.onended = () => {
+        if (!stopped) onEnded();
+      };
+      source.start();
+      return {
+        stop() {
+          stopped = true; // a cancelled playback must not trigger onEnded
+          try {
+            source.stop();
+          } catch {
+            /* already stopped */
+          }
+        },
+      };
+    },
+  };
+}
+
+export interface NeuralTtsDeps {
+  /** Worker factory (Vite module worker in the app, fake worker in tests). */
+  createWorker: NeuralWorkerFactory;
+  /** Loads + unpacks the tts-<lang> pack (SHA-verified by ModelStore.load). */
+  loadVoice: (lang: Lang) => Promise<{ config: PiperVoiceConfig; model: ArrayBuffer }>;
+  audio: NeuralAudioBackend;
+  /**
+   * Called when synthesis fails (corrupt pack, worker error). Carries the
+   * FAILED utterance so the caller can fall back to Web Speech for it —
+   * a failed neural utterance must never be silently lost.
+   */
+  onSynthesisError?: (message: string, failed: SpeakRequest) => void;
+  /** Piper lengthScale (1 = default). Default 1/SPEAK_RATE (issue-#8 rate feel, AC-NTTS-6). */
+  lengthScale?: number;
+  /**
+   * Resolves a public/ asset path to an ABSOLUTE same-origin URL for the
+   * worker. Default: assetUrl() resolved against the page location — a
+   * worker cannot resolve vite's relative base ('./') itself (QA fix: the
+   * built worker 404'd on './wasm/piper/piper_phonemize.wasm').
+   */
+  resolveAssetBase?: (path: string) => string;
+}
+
+interface SpeakRequest {
+  segmentId: string;
+  text: string;
+  lang: Lang;
+}
+
+interface LoadWaiter {
+  id: number;
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
+interface SynthWaiter {
+  epoch: number;
+  resolve: (wav: ArrayBuffer) => void;
+  reject: (err: Error) => void;
+}
+
+export class NeuralTtsSpeaker {
+  private readonly deps: NeuralTtsDeps;
+  /** Sync view of installed tts-<lang> packs (AC-NTTS-2 routing check). */
+  private readonly installed = new Set<Lang>();
+  private readonly spoken = new Set<string>();
+  private worker: NeuralWorkerLike | null = null;
+  private workerLang: Lang | null = null;
+  private loadWaiter: LoadWaiter | null = null;
+  private readonly synthWaiters = new Map<number, SynthWaiter>();
+  private active: { req: SpeakRequest; epoch: number } | null = null;
+  private pending: SpeakRequest | null = null;
+  private sink: NeuralAudioSink | null = null;
+  private epoch = 0;
+  private seq = 0;
+
+  constructor(deps: NeuralTtsDeps) {
+    this.deps = deps;
+  }
+
+  /** Re-scan which tts-<lang> packs are installed (call after boot/downloads). */
+  async refreshInstalled(listInstalledPacks: () => Promise<string[]>): Promise<void> {
+    const ids = await listInstalledPacks();
+    this.installed.clear();
+    for (const id of ids) {
+      const m = /^tts-([a-z]{2})$/.exec(id);
+      if (m) this.installed.add(m[1] as Lang);
+    }
+  }
+
+  /** Sync routing check: neural voice available for this language? (AC-NTTS-2) */
+  canSpeak(lang: Lang): boolean {
+    return this.installed.has(lang);
+  }
+
+  hasVoiceFor(lang: Lang): boolean {
+    return this.canSpeak(lang);
+  }
+
+  /**
+   * Speak one finalized translated segment (deduped by segment id).
+   * Latest-wins queue: a newer final replaces the pending slot (AC issue #9).
+   */
+  speakFinalized(segmentId: string, text: string, lang: Lang): void {
+    if (!text.trim() || this.spoken.has(segmentId)) return;
+    this.spoken.add(segmentId);
+    const req: SpeakRequest = { segmentId, text, lang };
+    if (this.active) {
+      // Queue cap = 1: the newest final wins; the stale queued item is
+      // dropped and never synthesized/played.
+      this.pending = req;
+      return;
+    }
+    void this.run(req);
+  }
+
+  /** Instantly stop playback + abort in-flight synthesis (AC-NTTS-4). */
+  cancel(): void {
+    this.epoch++;
+    this.pending = null;
+    this.sink?.stop();
+    this.sink = null;
+    if (this.active) {
+      this.disposeWorker(); // true abort; recreated lazily from cache
+      this.active = null;
+    }
+  }
+
+  /** Fresh session (pair switch): cancel + clear the dedupe set. */
+  reset(): void {
+    this.cancel();
+    this.spoken.clear();
+  }
+
+  private async run(req: SpeakRequest): Promise<void> {
+    const myEpoch = this.epoch;
+    this.active = { req, epoch: myEpoch };
+    try {
+      await this.ensureWorker(req.lang, myEpoch);
+      if (myEpoch !== this.epoch) return;
+      const synthId = ++this.seq;
+      const worker = this.worker;
+      if (!worker) return;
+      const out = new Promise<ArrayBuffer>((resolve, reject) => {
+        this.synthWaiters.set(synthId, { epoch: myEpoch, resolve, reject });
+      });
+      worker.postMessage({ type: 'synth', id: synthId, text: req.text });
+      const wav = await out;
+      if (myEpoch !== this.epoch) return; // cancelled while synthesizing: drop
+      await this.playAndFinish(req, wav, myEpoch);
+    } catch (err) {
+      if (myEpoch !== this.epoch) return; // superseded: stay silent
+      this.finishActive();
+      this.deps.onSynthesisError?.(err instanceof Error ? err.message : String(err), req);
+    }
+  }
+
+  private async playAndFinish(req: SpeakRequest, wav: ArrayBuffer, myEpoch: number): Promise<void> {
+    try {
+      const sink = await this.deps.audio.play(wav, () => this.onPlaybackEnded(myEpoch));
+      if (myEpoch !== this.epoch) {
+        sink.stop(); // cancelled between synth and play
+        return;
+      }
+      this.sink = sink;
+    } catch (err) {
+      if (myEpoch !== this.epoch) return;
+      this.deps.onSynthesisError?.(err instanceof Error ? err.message : String(err), req);
+      this.onPlaybackEnded(myEpoch);
+    }
+  }
+
+  private onPlaybackEnded(myEpoch: number): void {
+    if (myEpoch !== this.epoch) return; // cancelled: never advance the queue
+    this.sink = null;
+    this.finishActive();
+  }
+
+  /** active = null, then start the newest pending request if any. */
+  private finishActive(): void {
+    this.active = null;
+    const next = this.pending;
+    this.pending = null;
+    if (next) void this.run(next);
+  }
+
+  /** Recreate/reuse the worker for this language (model cached per worker). */
+  private async ensureWorker(lang: Lang, myEpoch: number): Promise<void> {
+    if (this.worker && this.workerLang === lang) return;
+    this.disposeWorker(); // language switch or post-cancel rebuild
+    const { config, model } = await this.deps.loadVoice(lang);
+    if (myEpoch !== this.epoch) return; // cancelled while loading
+    const worker = this.deps.createWorker();
+    this.worker = worker;
+    this.workerLang = lang;
+    const loadId = ++this.seq;
+    const ready = new Promise<void>((resolve, reject) => {
+      this.loadWaiter = { id: loadId, resolve, reject };
+    });
+    worker.onmessage = (ev: MessageEvent<NeuralWorkerOutMsg>) => this.onWorkerMessage(ev.data);
+    const resolveBase = this.deps.resolveAssetBase ?? defaultResolveAssetBase;
+    worker.postMessage(
+      {
+        type: 'load',
+        id: loadId,
+        config,
+        model,
+        piperBase: resolveBase('wasm/piper/'),
+        onnxBase: resolveBase('wasm/piper/onnx/'),
+      },
+      [model],
+    );
+    await ready;
+  }
+
+  private onWorkerMessage(msg: NeuralWorkerOutMsg): void {
+    if (msg.type === 'ready') {
+      if (this.loadWaiter && msg.id === this.loadWaiter.id) {
+        const { resolve } = this.loadWaiter;
+        this.loadWaiter = null;
+        resolve();
+      }
+      return;
+    }
+    if (msg.type === 'audio') {
+      const synth = this.synthWaiters.get(msg.id);
+      if (synth) {
+        this.synthWaiters.delete(msg.id);
+        synth.resolve(msg.wav);
+      }
+      return;
+    }
+    if (msg.type === 'error') {
+      const synth = this.synthWaiters.get(msg.id);
+      if (synth) {
+        this.synthWaiters.delete(msg.id);
+        synth.reject(new Error(msg.message));
+        return;
+      }
+      if (this.loadWaiter && msg.id === this.loadWaiter.id) {
+        const { reject } = this.loadWaiter;
+        this.loadWaiter = null;
+        reject(new Error(msg.message));
+      }
+    }
+  }
+
+  private disposeWorker(): void {
+    this.worker?.terminate();
+    this.worker = null;
+    this.workerLang = null;
+    this.loadWaiter = null;
+    this.synthWaiters.clear();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Facade: neural voice when the pack is installed, Web Speech otherwise.
+// ---------------------------------------------------------------------------
+
+export interface AdaptiveSpeakerDeps {
+  /** Existing Web Speech speaker (issue #7) — also the persistence owner. */
+  web: Speaker;
+  neural: NeuralTtsSpeaker;
+  /** Fired (once per language) when TTS is on but the neural pack is missing (AC-NTTS-2). */
+  onNeuralMissing?: (lang: Lang) => void;
+}
+
+/**
+ * Speaker facade (AC-NTTS-2): per-speak routing between the neural Piper
+ * voice and the Web Speech fallback. `enabled` + persistence live in the
+ * Web Speech speaker (single `speech.v1` key, AC-TTS-1/AC-NTTS-6 semantics
+ * unchanged); the neural path is purely a higher-quality backend.
+ */
+export function createAdaptiveSpeaker(deps: AdaptiveSpeakerDeps): Speaker {
+  const offered = new Set<Lang>();
+  return {
+    get enabled() {
+      return deps.web.enabled;
+    },
+    setEnabled(on: boolean) {
+      deps.web.setEnabled(on);
+      // QA defect D1 (issue #9): parity with the Web Speech speaker, which
+      // cancels in-flight speech on toggle-off — the neural backend must
+      // stop playing/synthesizing too (AC-NTTS-4).
+      if (!on) deps.neural.cancel();
+    },
+    hasVoiceFor(lang: Lang): boolean {
+      return deps.neural.canSpeak(lang) || deps.web.hasVoiceFor(lang);
+    },
+    reset() {
+      deps.web.reset();
+      deps.neural.reset();
+    },
+    cancel() {
+      deps.web.cancel();
+      deps.neural.cancel();
+    },
+    speakFinalized(segmentId: string, text: string, lang: Lang): void {
+      if (!deps.web.enabled) return;
+      if (deps.neural.canSpeak(lang)) {
+        deps.neural.speakFinalized(segmentId, text, lang);
+        return;
+      }
+      if (!offered.has(lang)) {
+        offered.add(lang);
+        deps.onNeuralMissing?.(lang);
+      }
+      deps.web.speakFinalized(segmentId, text, lang);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// App wiring: real boundaries + ModelStore-backed voice loading.
+// ---------------------------------------------------------------------------
+
+export interface NeuralTtsOptions {
+  store: ModelStore;
+  onSynthesisError?: (message: string, failed: { segmentId: string; text: string; lang: Lang }) => void;
+  /** Injectable for tests; defaults to the Vite module worker. */
+  createWorker?: NeuralWorkerFactory;
+  audio?: NeuralAudioBackend;
+  /** Piper lengthScale override (default 1/SPEAK_RATE, AC-NTTS-6). */
+  lengthScale?: number;
+}
+
+/**
+ * Build the production NeuralTtsSpeaker: voice bytes from ModelStore.load
+ * (SHA-verified on every read, AC-NTTS-1), BTPK-unpacked, with the rate
+ * applied via the piper config (length_scale = 1/rate) before the bytes are
+ * transferred to the worker.
+ */
+export function createNeuralTtsSpeaker(options: NeuralTtsOptions): NeuralTtsSpeaker {
+  return new NeuralTtsSpeaker({
+    createWorker: options.createWorker ?? createNeuralTtsWorker,
+    audio: options.audio ?? createWebAudioBackend(),
+    onSynthesisError: options.onSynthesisError,
+    loadVoice: async (lang) => {
+      const packId = neuralTtsPackId(lang);
+      const container = await options.store.load(packId);
+      if (!container) throw new Error(`Neural voice pack '${packId}' is not installed`);
+      const files = unpackPack(container);
+      const configBytes = requireFile(files, NEURAL_TTS_CONFIG_FILE, packId);
+      const modelBytes = requireFile(files, NEURAL_TTS_MODEL_FILE, packId);
+      const config = JSON.parse(new TextDecoder().decode(configBytes)) as PiperVoiceConfig;
+      // Piper's length_scale is the INVERSE of the speech rate — set it so
+      // the neural voice matches the Web Speech SPEAK_RATE feel (AC-NTTS-6).
+      config.inference = { ...config.inference, length_scale: options.lengthScale ?? 1 / SPEAK_RATE };
+      return { config, model: modelBytes.slice().buffer as ArrayBuffer };
+    },
+  });
+}
+
+/**
+ * Resolve a public/ asset path to an absolute URL against the page location
+ * (works at the server root AND on GitHub Pages subpaths). Falls back to the
+ * plain assetUrl value when no DOM location exists (tests).
+ */
+function defaultResolveAssetBase(path: string): string {
+  const href = (globalThis as { location?: { href: string } }).location?.href;
+  return href ? new URL(assetUrl(path), href).href : assetUrl(path);
+}
+
+/** Vite module-worker factory (same pattern as createTinyAsrWorker). */
+export function createNeuralTtsWorker(): Worker {
+  return new Worker(new URL('./neural.worker.ts', import.meta.url), { type: 'module' });
+}

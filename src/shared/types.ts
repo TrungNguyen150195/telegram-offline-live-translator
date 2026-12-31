@@ -11,6 +11,12 @@ export interface Caption {
   sourceText: string;
   /** null until the MT pass for the finalized segment completes (AC-6). */
   translatedText: string | null;
+  /**
+   * Throttled streaming translation of the still-partial text (issue #8).
+   * Rendered dimmed/italic and replaced in place by `translatedText` when
+   * the final translation lands; absent on finals.
+   */
+  provisionalTranslation?: string | null;
   /** Partial hypotheses are rendered dimmed/italic (AC-5). */
   isPartial: boolean;
   /** The language pair this caption was produced under; used to reject stale content. */
@@ -29,9 +35,9 @@ export type SessionPhase =
 
 /** A downloadable model pack advertised by a GitHub Releases manifest. */
 export interface ModelPackDescriptor {
-  /** Stable id, e.g. "tinyasr-de" or "bergamot-en-de". */
+  /** Stable id, e.g. "tinyasr-de", "bergamot-en-de" or "tts-vi" (neural voice, issue #9). */
   id: string;
-  kind: 'asr' | 'mt';
+  kind: 'asr' | 'mt' | 'tts';
   /** Languages the pack serves (ASR: source lang; MT: both directions). */
   langs: Lang[];
   /** Absolute download URL (GitHub Releases asset). */

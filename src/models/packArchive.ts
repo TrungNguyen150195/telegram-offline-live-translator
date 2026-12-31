@@ -1,0 +1,114 @@
+/**
+ * Pack container format ("BTPK", version 1).
+ *
+ * The ModelStore pipeline stores exactly one blob per pack id (atomic install,
+ * SHA-256 verified on install AND on every load). Real engines need several
+ * files per pack (TinyASR: model + VAD; Bergamot: model + lexicon + vocab),
+ * so each pack ships as this tiny uncompressed container, unpacked right
+ * after `ModelStore.load()` and before the bytes reach a WASM worker.
+ *
+ * Layout (all integers little-endian):
+ *
+ *   bytes 0..3   magic "BTPK"
+ *   byte  4      format version (1)
+ *   bytes 5..8   u32 headerLength
+ *   header       UTF-8 JSON: {"files":[{"name":string,"size":number},...]}
+ *   payload      the file bytes, concatenated in header order
+ *
+ * The container is deliberately uncompressed and dependency-free: the pack
+ * SHA-256 therefore covers the real model bytes. The only compression is the
+ * upstream artifact gzip (TinyASR .tzf.gz / .onnx.gz), which the engines
+ * inflate themselves via DecompressionStream at load time.
+ */
+
+const MAGIC = 'BTPK';
+export const PACK_ARCHIVE_VERSION = 1;
+
+export interface PackEntryInput {
+  name: string;
+  bytes: Uint8Array;
+}
+
+export interface UnpackedFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+/** Build a pack container from named files (order preserved). */
+export function packFiles(files: readonly PackEntryInput[]): Uint8Array {
+  if (files.length === 0) throw new Error('packFiles: no files given');
+  const seen = new Set<string>();
+  for (const f of files) {
+    if (!f.name) throw new Error('packFiles: file name must be non-empty');
+    if (seen.has(f.name)) throw new Error(`packFiles: duplicate file name '${f.name}'`);
+    seen.add(f.name);
+  }
+  const header = { files: files.map((f) => ({ name: f.name, size: f.bytes.byteLength })) };
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+  const total = 9 + headerBytes.byteLength + files.reduce((n, f) => n + f.bytes.byteLength, 0);
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < 4; i++) out[i] = MAGIC.charCodeAt(i);
+  out[4] = PACK_ARCHIVE_VERSION;
+  view.setUint32(5, headerBytes.byteLength, true);
+  out.set(headerBytes, 9);
+  let offset = 9 + headerBytes.byteLength;
+  for (const f of files) {
+    out.set(f.bytes, offset);
+    offset += f.bytes.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Unpack a container produced by `packFiles`. Throws a plain Error with an
+ * actionable message on any structural damage (bad magic/version, truncated
+ * header/payload) — callers map that onto AppError/tengine errors.
+ */
+export function unpackPack(data: Uint8Array): UnpackedFile[] {
+  if (data.byteLength < 9) throw new Error('Model pack is truncated (container header missing)');
+  if (data[0] !== 0x42 || data[1] !== 0x54 || data[2] !== 0x50 || data[3] !== 0x4b) {
+    throw new Error('Model pack has an invalid container signature — reinstall the model pack');
+  }
+  if (data[4] !== PACK_ARCHIVE_VERSION) {
+    throw new Error(`Unsupported model pack container version ${data[4]} (expected ${PACK_ARCHIVE_VERSION})`);
+  }
+  const headerLen = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(5, true);
+  if (9 + headerLen > data.byteLength) throw new Error('Model pack header is truncated');
+  let header: { files?: { name?: unknown; size?: unknown }[] };
+  try {
+    header = JSON.parse(new TextDecoder().decode(data.subarray(9, 9 + headerLen)));
+  } catch {
+    throw new Error('Model pack header is not valid JSON — pack is corrupt, reinstall it');
+  }
+  const entries = header.files;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error('Model pack header lists no files');
+  }
+  let offset = 9 + headerLen;
+  const files: UnpackedFile[] = [];
+  for (const entry of entries) {
+    const name = typeof entry.name === 'string' ? entry.name : '';
+    const size = typeof entry.size === 'number' ? entry.size : -1;
+    if (!name || size < 0 || offset + size > data.byteLength) {
+      throw new Error(`Model pack file entry '${name || '?'}' is truncated — reinstall the pack`);
+    }
+    files.push({ name, bytes: data.slice(offset, offset + size) });
+    offset += size;
+  }
+  return files;
+}
+
+/** Find one file by exact name; undefined when the pack lacks it. */
+export function findFile(files: readonly UnpackedFile[], name: string): Uint8Array | undefined {
+  return files.find((f) => f.name === name)?.bytes;
+}
+
+/** Require one file by name; throws an actionable Error when absent. */
+export function requireFile(files: readonly UnpackedFile[], name: string, packId: string): Uint8Array {
+  const bytes = findFile(files, name);
+  if (!bytes) {
+    throw new Error(`Model pack '${packId}' is missing the required file '${name}' — reinstall the pack`);
+  }
+  return bytes;
+}

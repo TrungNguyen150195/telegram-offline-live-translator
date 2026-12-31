@@ -15,6 +15,8 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 .captions li { margin: 6px 0; }
 .captions .partial { color: var(--hint); font-style: italic; }
 .captions .translation { color: var(--accent); display: block; }
+/* Issue #8 (AC-PT-1): provisional streaming translation is visually distinct. */
+.captions .translation.provisional { opacity: 0.55; font-style: italic; }
 .selector { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 .selector button {
   padding: 8px 12px; border-radius: 8px; border: 1px solid var(--hint);
@@ -27,3 +29,44 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 .storage { font-size: 13px; color: var(--hint); margin-top: 12px; }
 button.link { background: none; border: none; color: var(--accent); text-decoration: underline; font-size: 13px; }
 .screen { text-align: center; padding-top: 20vh; }
+
+/* Issue #2: active-engine badge (real WASM vs mock fallback). */
+.engine-badge {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #b7b7ae;
+  color: #6b6b66;
+  vertical-align: middle;
+}
+.engine-badge[data-engine='real'] {
+  border-color: #2e7d32;
+  color: #2e7d32;
+  background: #e8f5e9;
+}
+
+/* Issue #7: speak-translations toggle + one-time no-voice hint. */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.tts-toggle {
+  font: inherit;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #b7b7ae;
+  background: transparent;
+  cursor: pointer;
+}
+.tts-toggle.on {
+  border-color: #2f6fde;
+  color: #2f6fde;
+  background: #e8f0fe;
+}
+.banner.info {
+  background: #1e3a5f;
+  color: #93c5fd;
+}

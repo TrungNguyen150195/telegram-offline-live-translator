@@ -14,7 +14,7 @@
  * GitHub Release artifacts ship (declared v1 boundary); the ids, however, are
  * final and follow this convention.
  */
-import type { LangPair } from '../shared/types';
+import type { Lang, LangPair } from '../shared/types';
 import { isDirectPair, parsePair } from '../shared/languages';
 
 export function requiredPackIds(pair: LangPair): string[] {
@@ -26,4 +26,16 @@ export function requiredPackIds(pair: LangPair): string[] {
     ids.push(`bergamot-${from}-en`, `bergamot-en-${to}`);
   }
   return ids;
+}
+
+/**
+ * Neural TTS voice pack id (issue #9): `tts-<lang>` (tts-vi / tts-de / tts-en).
+ *
+ * DELIBERATELY NOT part of requiredPackIds (AC-NTTS-5): session-start gating
+ * (AC-14 cache-first semantics) must never require TTS packs — speech works
+ * without them via the Web Speech API fallback. TTS packs are downloaded
+ * on-demand from the same manifest/ModelStore pipeline when the user opts in.
+ */
+export function neuralTtsPackId(lang: Lang): string {
+  return `tts-${lang}`;
 }

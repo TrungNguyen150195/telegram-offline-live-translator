@@ -12,7 +12,7 @@ import { AppError, ErrorCode } from '../shared/errors';
 import type { ModelStore } from './store';
 import type { DownloadProgress } from './downloader';
 import { assetUrl } from '../shared/assetUrl';
-import { requiredPackIds } from './packIds';
+import { requiredPackIds, requiredPackIdsForLlm } from './packIds';
 
 // packIds.ts is the single source of truth for the id convention; re-exported
 // here so planner consumers have one import site.
@@ -29,9 +29,13 @@ export { requiredPackIds };
 export async function packsReadyOrOffline(
   store: ModelStore,
   pair: LangPair,
+  // Issue #44: `llm: true` checks the direct LLM MT path's pack set for
+  // de<->vi pairs (tinyasr-<from> + llm pack; NO Bergamot pivot legs).
+  opts: { llm?: boolean } = {},
 ): Promise<{ ready: boolean; missing: string[] }> {
+  const ids = opts.llm ? requiredPackIdsForLlm(pair) : requiredPackIds(pair);
   const missing: string[] = [];
-  for (const id of requiredPackIds(pair)) {
+  for (const id of ids) {
     if (!(await store.load(id))) missing.push(id);
   }
   return { ready: missing.length === 0, missing };
@@ -124,8 +128,10 @@ export async function ensurePairModels(
   manifestFetcher: ManifestFetcher,
   fetchFn: typeof fetch = fetch,
   onProgress?: (packId: string, p: DownloadProgress) => void,
+  // Issue #44: injectable pack-id derivation (LLM-aware set for de<->vi).
+  opts: { packIds?: (pair: LangPair) => string[] } = {},
 ): Promise<PlanResult> {
-  const ids = requiredPackIds(pair);
+  const ids = (opts.packIds ?? requiredPackIds)(pair);
   const cached: string[] = [];
   const missing: string[] = [];
   for (const id of ids) {

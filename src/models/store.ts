@@ -14,6 +14,7 @@ import { AppError, ErrorCode } from '../shared/errors';
 import { verifyChecksum } from './checksum';
 import { Downloader, type DownloadProgress } from './downloader';
 import { AtomicInstaller, type PackCache } from './installer';
+import { diagLog } from '../shared/diag';
 
 const META_PREFIX = 'meta:';
 const PACK_PREFIX = 'pack:';
@@ -65,6 +66,11 @@ export class ModelStore {
     onProgress?: (p: DownloadProgress) => void,
   ): Promise<PackMeta> {
     try {
+      // [diag] report storage pressure + install stage (issue #46)
+      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        console.error(`[diag] storage: usage=${est.usage} quota=${est.quota}`);
+      }
       // Issue #46 (AC-DL-L2/L3): prefer the STREAMING download, which verifies
       // the checksum incrementally over the chunks and returns the verified
       // digest — the installer's publish phase then needs NO second full-buffer
@@ -88,6 +94,7 @@ export class ModelStore {
           onProgress,
         });
       }
+      diagLog(`downloaded OK, publishing ${pack.id}…`);
       const { meta } = await this.installer_.install(pack.id, data, pack.sha256, { verifiedSha256 });
       await this.cache.put(
         `${META_PREFIX}${pack.id}`,
@@ -101,6 +108,23 @@ export class ModelStore {
   }
 
   /** Load an installed pack, re-verifying its checksum (corrupt -> removed). */
+  async loadFile(packId: string): Promise<File | undefined> {
+    if (!this.cache.getFile) {
+      const data = await this.load(packId);
+      return data ? new File([data.slice().buffer as ArrayBuffer], `${packId}.bin`) : undefined;
+    }
+    const file = await this.cache.getFile(`${PACK_PREFIX}${packId}`);
+    if (!file) return undefined;
+    const meta = await this.getMeta(packId);
+    const buf = new Uint8Array(await file.arrayBuffer()); // transient, freed after verify
+    if (!meta || !(await verifyChecksum(buf, meta.sha256))) {
+      await this.cache.delete(`${PACK_PREFIX}${packId}`);
+      await this.cache.delete(`${META_PREFIX}${packId}`);
+      throw new AppError(ErrorCode.ChecksumMismatch, `Cached pack ${packId} is corrupt; reinstall required`, true);
+    }
+    return file;
+  }
+
   async load(packId: string): Promise<Uint8Array | undefined> {
     const data = await this.cache.get(`${PACK_PREFIX}${packId}`);
     if (!data) return undefined;

@@ -17,6 +17,7 @@ import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { ensurePairModels, fetchManifestWithLocalOverride, requiredPackIds } from '../models/planner';
 import type { DownloadProgress } from '../models/downloader';
+import { diagLog } from '../shared/diag';
 
 export interface ModelGateResult {
   /** True when the session may start (cached packs usable). */
@@ -33,6 +34,12 @@ export interface ModelGateDeps {
   fetchFn?: typeof fetch;
   /** Download progress per pack id (AC-9 percentage banner). */
   onProgress?: (packId: string, progress: DownloadProgress) => void;
+  /**
+   * #44: injectable pack-id derivation (defaults to requiredPackIds). The App
+   * passes the LLM-aware resolver so a de<->vi pair requires tinyasr-<from> +
+   * the LLM pack instead of the two Bergamot pivot legs (AC-LLM-6/9).
+   */
+  packIds?: (pair: LangPair) => string[];
 }
 
 export async function ensureModelsForPair(
@@ -40,21 +47,27 @@ export async function ensureModelsForPair(
   pair: LangPair,
 ): Promise<ModelGateResult> {
   try {
+    diagLog('gate: start ensurePairModels');
     await ensurePairModels(
       deps.store,
       pair,
       (fetchFn) => fetchManifestWithLocalOverride(fetchFn),
       deps.fetchFn ?? fetch,
       deps.onProgress,
+      deps.packIds ? { packIds: deps.packIds } : undefined,
     );
+    diagLog('gate: ensurePairModels OK');
     return { ok: true, offline: false, error: null };
   } catch (err) {
     const appErr = toAppError(err);
     // AC-14: offline with cached packs is non-blocking — degrade to the
     // dismissible banner and start the session from cache.
+    diagLog(`gate: result=${appErr.code} ${appErr.message.slice(0, 80)}`);
     if (appErr.code === ErrorCode.NetworkOffline) {
       return { ok: true, offline: true, error: null };
     }
+    // [diag] surface gate failures in the device console (issue #46 investigation)
+    console.error('[model-gate] failed:', appErr.code, appErr.message);
     return { ok: false, offline: false, error: gateErrorMessage(appErr) };
   }
 }
@@ -108,7 +121,7 @@ export interface ModelPlan {
  *   throws, so the void App handlers always get a reportable result.
  */
 export async function planModelsForPair(
-  deps: { store: ModelStore; fetchFn?: typeof fetch },
+  deps: { store: ModelStore; fetchFn?: typeof fetch; packIds?: (pair: LangPair) => string[] },
   pair: LangPair,
 ): Promise<ModelPlan> {
   // QA D1 (issue #10): a CORRUPT cached pack makes store.load throw
@@ -117,7 +130,7 @@ export async function planModelsForPair(
   // — no banner, no consent, no session, zero feedback. Report it through
   // the existing actionable taxonomy instead (AC-15; the corrupt entry is
   // evicted by the failed load, so a retry self-heals).
-  const ids = requiredPackIds(pair);
+  const ids = (deps.packIds ?? requiredPackIds)(pair);
   const missingIds: string[] = [];
   try {
     for (const id of ids) {

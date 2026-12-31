@@ -102,5 +102,16 @@
     "url": "https://github.com/TrungNguyen150195/telegram-offline-live-translator/releases/download/models-v1/tts-en.bin",
     "sha256": "9bd370d5d6378a3a7ae40461fdef15a9f723d1708a5e786637ec8a6fa06ff492",
     "bytes": 113900182
+  },
+  {
+    "id": "llm-qwen3-0.6b-q4",
+    "kind": "llm",
+    "langs": [
+      "de",
+      "vi"
+    ],
+    "url": "https://huggingface.co/lmstudio-community/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+    "sha256": "cd47557a67d7e8f2891d98b5e1dbf2988544569fdf4f1bdb30e92b71aa61b548",
+    "bytes": 484219808
   }
 ]

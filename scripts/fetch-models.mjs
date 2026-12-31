@@ -155,6 +155,27 @@ async function main() {
     }
   }
 
+  // 1b. wllama LLM runtime (issue #44) — from the pinned npm packages, no
+  // network. public/llm/wasm/ is git-ignored like public/wasm/.
+  console.log('[1b/4] wllama LLM runtime (npm @wllama/wllama@4.1.0 + @wllama/wllama-compat@4.1.0)');
+  const LLM_WASM_DIR = join(ROOT, 'public', 'llm', 'wasm');
+  mkdirSync(LLM_WASM_DIR, { recursive: true });
+  {
+    const require = createRequire(import.meta.url);
+    const wllamaDir = dirname(require.resolve('@wllama/wllama/package.json'));
+    const compatDir = dirname(require.resolve('@wllama/wllama-compat/package.json'));
+    const assets = [
+      [join(wllamaDir, 'esm', 'wasm', 'wllama.wasm'), 'wllama.wasm'],
+      [join(compatDir, 'wasm', 'wllama.wasm'), 'wllama-compat.wasm'],
+    ];
+    for (const [src, name] of assets) {
+      const buf = readFileSync(src);
+      checkSize(buf, 1_000_000, name);
+      writeFileSync(join(LLM_WASM_DIR, name), buf);
+      console.log(`  ok llm/wasm/${name} (${(buf.length / 1e6).toFixed(1)} MB) from npm package`);
+    }
+  }
+
   // 2. TinyASR packs ---------------------------------------------------------
   console.log('[2/4] TinyASR language packs (HuggingFace: TelegramMessenger/TinyASR)');
   const vadBuf = await download(`${HF_BASE}/silero_vad.onnx.gz`);
@@ -262,6 +283,31 @@ async function main() {
   }
 
   // 4. Local manifest + checksum report -------------------------------------
+  // 3d. LLM translator pack (issue #44) — OPTIONAL ~460 MB download, opt in
+  // with LLM_PACK=1. The committed manifest.json already carries the official
+  // lmstudio-community Hugging Face URL + real sha256, so the app can fetch
+  // it directly through the normal ModelStore pipeline; this local copy just
+  // makes the dev/demo flow fully same-origin.
+  if (process.env.LLM_PACK === '1') {
+    console.log('[3d/4] Qwen3-0.6B-Q4_K_M GGUF (HuggingFace: lmstudio-community, ~460 MB)');
+    const buf = await download(
+      'https://huggingface.co/lmstudio-community/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf',
+    );
+    checkSize(buf, 400_000_000, 'llm GGUF');
+    const file = 'llm-qwen3-0.6b-q4.bin';
+    writeFileSync(join(LOCAL_DIR, file), buf);
+    copyFileSync(join(LOCAL_DIR, file), join(PUBLIC_MODELS, file));
+    packs.push({
+      id: 'llm-qwen3-0.6b-q4',
+      kind: 'llm',
+      langs: ['de', 'vi'],
+      url: `models/${file}`,
+      sha256: sha256(buf),
+      bytes: buf.length,
+    });
+    console.log(`  ok ${file}  ${(buf.length / 1e6).toFixed(1)} MB  sha256=${sha256(buf)}`);
+  }
+
   console.log('[4/4] writing manifest.local.json + checksum report');
   const manifest = packs.map((p) => ({
     id: p.id,

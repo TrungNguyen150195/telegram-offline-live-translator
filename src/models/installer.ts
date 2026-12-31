@@ -26,6 +26,13 @@ export interface PackCache {
   get(key: string): Promise<Uint8Array | undefined>;
   delete(key: string): Promise<boolean>;
   keys(): Promise<string[]>;
+  /**
+   * Issue #46 device QA: file-backed read for huge packs. A File backed by
+   * OPFS storage lets consumers (the wllama model loader) read lazily WITHOUT
+   * holding the whole 462 MB in the JS heap — the WebView jetsam-killed the
+   * memory-backed path. Optional: caches without OPFS fall back to get().
+   */
+  getFile?(key: string): Promise<File | undefined>;
 }
 
 export interface InstallResult {
@@ -84,12 +91,15 @@ export class AtomicInstaller {
     // Phase 1: write to the partial slot only (atomicity: a crash before the
     // publish phase can never leave a corrupt pack under the final key).
     try {
+      console.error(`[diag] publishing: writing ${data.byteLength} bytes to partial slot…`);
       await this.cache.put(partialKey, data);
+      console.error('[diag] publish: partial write OK');
     } catch (err) {
       if (err instanceof Error && err.name === 'QuotaExceededError') {
         throw new AppError(ErrorCode.StorageQuotaExceeded, 'Storage quota exceeded during install', true, err);
       }
-      throw new AppError(ErrorCode.DownloadFailed, 'Failed to write model to cache', true, err);
+      console.error('[diag] publish FAILED in phase 1:', err);
+      throw new AppError(ErrorCode.DownloadFailed, `Failed to write model to cache: ${err instanceof Error ? err.message : String(err)}`, true, err);
     }
 
     // Phase 2: pre-publish checksum verification (AC-DL-L3).

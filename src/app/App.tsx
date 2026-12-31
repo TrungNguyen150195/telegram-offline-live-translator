@@ -21,7 +21,7 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DiarizationToggle, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
+import { CaptionsView, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import { assetUrl } from '../shared/assetUrl';
@@ -29,7 +29,6 @@ import { parsePair } from '../shared/languages';
 import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
-import { createDiarizer, readDiarizationEnabled, writeDiarizationEnabled, type DiarizationStorage } from '../asr/diarization';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
@@ -111,12 +110,6 @@ export function App() {
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
   const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
-  // Issue #11: diarization toggle — persisted under the dedicated
-  // 'diarization.v1' key (own namespace, never transcripts/models), default
-  // ON (decision D1). OFF => no speaker labels, single TTS voice (AC-4).
-  const [diarizationOn, setDiarizationOn] = useState<boolean>(() =>
-    readDiarizationEnabled((globalThis as { localStorage?: DiarizationStorage }).localStorage),
-  );
   // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
   // button continues the interrupted start/switch; Cancel just clears the
   // state (no download, current session/pair untouched, retry = try again).
@@ -405,19 +398,10 @@ export function App() {
         setPhase(s.phase);
       },
       onTranslationError: setMtError,
-      // Issue #11: on-device diarization of the single captured stream —
-      // injectable like the other seams; disabled entirely when the toggle
-      // is OFF (byte-identical captions/speech, AC-4). No model pack, no
-      // consent flow, nothing added to requiredPackIds (AC-5). The factory
-      // lets the pipeline attach a diarizer lazily when the toggle is
-      // switched ON mid-session (QA loop 1, Defect 3).
-      diarizer: diarizationOn ? createDiarizer() : null,
-      createDiarizer: () => createDiarizer(),
       // Issue #7: speak each finalized translation once, in the target
       // language of the pair (never partials — this only fires on
-      // TRANSLATED). Issue #30: the diarized speaker label no longer reaches
-      // TTS — the ONE voice for the target language speaks every speaker;
-      // labels stay on the captions.
+      // TRANSLATED). The ONE voice for the target language speaks every
+      // segment.
       onTranslated: (segmentId, translatedText, translatedPair, sourceText) => {
         speaker.speakFinalized(segmentId, translatedText, parsePair(translatedPair).to);
         // Issue #24 (AC-1/AC-5): every finalized segment is appended to the
@@ -677,18 +661,6 @@ export function App() {
           onToggle={(next) => {
             setSpeakOn(next);
             speaker.setEnabled(next);
-          }}
-        />
-        <DiarizationToggle
-          on={diarizationOn}
-          onToggle={(next) => {
-            setDiarizationOn(next);
-            writeDiarizationEnabled(next, (globalThis as { localStorage?: DiarizationStorage }).localStorage);
-            // Mid-session (QA loop 1, Defects 1+3): OFF stops labels AND
-            // diarizer consultation immediately; ON attaches a fresh
-            // diarizer via the pipeline factory (works even when the
-            // session started OFF) — future captions gain labels at once.
-            pipelineRef.current?.setDiarizationEnabled(next);
           }}
         />
         <SpeechRateSlider

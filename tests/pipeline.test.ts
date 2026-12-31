@@ -110,7 +110,7 @@ describe('AsrPipeline (mock engines)', () => {
 // caption render window is capped while translations keep flowing.
 // ---------------------------------------------------------------------------
 describe('AsrPipeline bounded bookkeeping (issue #24)', () => {
-  it('caps provisional/finalized/speaker-label state and the caption window', async () => {
+  it('caps provisional/finalized state and the caption window', async () => {
     const { pipeline, engines } = makePipeline();
     await pipeline.start();
     const N = 600;
@@ -128,7 +128,6 @@ describe('AsrPipeline bounded bookkeeping (issue #24)', () => {
 
     const sizes = pipeline.bookkeepingSizes();
     expect(sizes.finalizedSegments).toBeLessThanOrEqual(PIPELINE_BOOKKEEPING_CAP);
-    expect(sizes.speakerLabels).toBeLessThanOrEqual(PIPELINE_BOOKKEEPING_CAP);
     expect(sizes.provisional).toBeLessThanOrEqual(PIPELINE_BOOKKEEPING_CAP);
   });
 
@@ -139,6 +138,6 @@ describe('AsrPipeline bounded bookkeeping (issue #24)', () => {
     engines[0].emitFinal('s1', 'hallo welt');
     await flushAsync();
     expect(pipeline.getState().captions).toHaveLength(1);
-    expect(pipeline.bookkeepingSizes()).toEqual({ provisional: 0, finalizedSegments: 1, speakerLabels: 0 });
+    expect(pipeline.bookkeepingSizes()).toEqual({ provisional: 0, finalizedSegments: 1 });
   });
 });

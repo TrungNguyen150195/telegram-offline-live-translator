@@ -67,7 +67,7 @@ button.link { background: none; border: none; color: var(--accent); text-decorat
   background: #e8f0fe;
 }
 
-/* Issue #18: speech-speed slider (next to the speech/diarization toggles). */
+/* Issue #18: speech-speed slider (next to the speech toggle). */
 .rate-control {
   display: inline-flex;
   align-items: center;

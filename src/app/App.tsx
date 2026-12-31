@@ -530,7 +530,12 @@ export function App() {
             });
           },
           applySwitch: async (nextPair) => {
-            speaker.reset(); // AC-TTS-4: cancel speech + fresh dedupe for the new pair
+            // AC-TTS-4: cancel speech + fresh dedupe for the new pair. Issue
+            // #26 (AC-2): the NEW target language is forwarded so the neural
+            // backend evicts (terminates) the previous target's workers
+            // (target-language-only residency) instead of letting them linger
+            // in the LRU cache toward a renderer OOM.
+            speaker.reset(parsePair(nextPair).to);
             setPair(nextPair);
             await pipelineRef.current?.switchPair(nextPair); // AC-8, no reload
           },

@@ -13,25 +13,52 @@ import { RealAsrEngine, createTinyAsrWorker, type AsrWorkerFactory } from '../as
 import { type MtEngine } from '../mt/translator';
 import { BergamotMtEngine, type MtWorkerFactory } from '../mt/real';
 import { MockMtEngine } from '../mt/mock';
+import { FallbackMtEngine } from '../mt/llm/llmFallback';
+import { LlmMtEngine } from '../mt/llm/llmEngine';
+import { createWllamaLlmRuntime } from '../mt/llm/wllamaRuntime';
+import type { LlmRuntimeFactory } from '../mt/llm/runtime';
+import { isLlmPair } from '../models/packIds';
 import type { ModelStore } from '../models/store';
 import { parsePair } from '../shared/languages';
-import { defaultRuntimeAssets, type EngineMode, type RuntimeAssets } from './selection';
+import { defaultRuntimeAssets, type EngineMode, type LlmEngineKind, type RuntimeAssets } from './selection';
 import { assetUrl } from '../shared/assetUrl';
 import type { MtWorkerLike } from '../mt/real';
+
+/** UI label per LLM engine kind (#44 AC-LLM-5/13). */
+export const LLM_ENGINE_LABELS: Record<LlmEngineKind, string> = {
+  'llm-webgpu': 'LLM · WebGPU',
+  'llm-cpu': 'LLM · CPU',
+};
 
 export interface EngineContextOptions {
   mode: EngineMode;
   store: ModelStore;
   /** Called for real-engine failures (missing runtime, corrupt pack, worker error). */
   onEngineError?: (message: string) => void;
+  /**
+   * #44: when set to an LLM kind, de<->vi pairs use the direct LLM engine
+   * (from selectEngineMode's mtEngine) with a visible Bergamot fallback;
+   * en pairs keep Bergamot. Absent = Bergamot for everything (unchanged).
+   */
+  mtEngineKind?: LlmEngineKind;
+  /** #44: fires when the ACTIVE MT engine label changes (LLM kind, fallback). */
+  onMtEngineChange?: (label: string) => void;
   /** Injectable worker factories + asset urls (tests); defaults use Vite/assetUrl. */
   createAsrWorker?: AsrWorkerFactory;
   createMtWorker?: MtWorkerFactory;
   runtime?: RuntimeAssets;
+  /** #44 test seam: injectable LLM runtime factory (scripted runtime in tests). */
+  createLlmRuntime?: LlmRuntimeFactory;
 }
 
 export interface EngineContext {
   readonly mode: EngineMode;
+  /**
+   * #44: the MT engine kind this context was built with (undefined =
+   * Bergamot-only). hotSwitchPair rebuilds when this differs from the new
+   * pair's selection (D1 fix).
+   */
+  readonly mtEngineKind?: LlmEngineKind;
   createAsr(pair: LangPair, callbacks: AsrCallbacks): AsrEngine;
   getMt(pair: LangPair): Promise<MtEngine>;
   dispose(): void;
@@ -59,17 +86,56 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   }
 
   let asrEngine: AsrEngine | null = null;
-  const mt = new BergamotMtEngine({
-    createWorker:
-      opts.createMtWorker ??
-      (() => new Worker(assetUrl('bergamot/bergamot-worker.js')) as unknown as MtWorkerLike),
-    glueUrl: assetUrl('wasm/bergamot-translator-worker.js'),
-    wasmUrl: runtime.bergamotWasm,
-    loadPackBytes: (packId) => opts.store.load(packId),
-  });
+
+  // ---------------------------------------------------------------------------
+  // Issue #44: LLM MT path (de<->vi direct single-pass) with a lazily-created
+  // Bergamot fallback; en pairs keep Bergamot exactly as before.
+  // ---------------------------------------------------------------------------
+  const mtEngineKind = opts.mtEngineKind;
+  const createBergamot = (): BergamotMtEngine =>
+    new BergamotMtEngine({
+      createWorker:
+        opts.createMtWorker ??
+        (() => new Worker(assetUrl('bergamot/bergamot-worker.js')) as unknown as MtWorkerLike),
+      glueUrl: assetUrl('wasm/bergamot-translator-worker.js'),
+      wasmUrl: runtime.bergamotWasm,
+      loadPackBytes: (packId) => opts.store.load(packId),
+    });
+
+  let llmFallbackEngine: FallbackMtEngine | null = null;
+  let bergamotEngine: BergamotMtEngine | null = null;
+  /** Which routing the last getMt() call used (drives worker disposal on switch). */
+  let lastMtRoute: 'llm' | 'bergamot' | null = null;
+
+  const createLlmEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new LlmMtEngine({
+        createRuntime:
+          opts.createLlmRuntime ??
+          (() =>
+            createWllamaLlmRuntime({ gpuLayers: mtEngineKind === 'llm-cpu' ? 0 : -1 })),
+        loadPackBytes: (packId) => opts.store.load(packId),
+      }),
+      createFallback: () => createBergamot(),
+      onFallback: (reason) => {
+        // AC-LLM-7: NEVER a silent fallback — banner + indicator switch.
+        opts.onMtEngineChange?.('Bergamot');
+        opts.onEngineError?.(
+          `LLM translation unavailable (${reason}) — switched to Bergamot.`,
+        );
+      },
+    });
+
+  if (!mtEngineKind) {
+    // Bergamot-only session (en pairs, or de<->vi with the LLM path disabled):
+    // unchanged #43 behavior — one shared worker, eager boot.
+    bergamotEngine = createBergamot();
+    lastMtRoute = 'bergamot';
+  }
 
   return {
     mode: 'real',
+    mtEngineKind,
 
     createAsr(pair, callbacks): AsrEngine {
       // Dispose the previous ASR worker (hot language switch, AC-8).
@@ -95,15 +161,42 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       // Raw engine (single-pass translate); the pipeline orchestrates the
       // pivot via translateWithTimings. Never hand out a pivot-aware wrapper
       // here: the pipeline walks pivotPath per hop and a nested pivot
-      // orchestrator produced degenerate en->en hops.
-      await mt.loadPair(pair);
-      return mt;
+      // orchestrator produced degenerate en->en hops. The LLM engine reports
+      // its own single direct pass via the translateWithTimings override.
+      if (mtEngineKind && isLlmPair(pair)) {
+        // Free the Bergamot worker when it was never needed (AC edge case:
+        // hot pair switch back to de<->vi must not leak a Bergamot worker —
+        // but keep it when it is the ACTIVE fallback engine).
+        if (bergamotEngine && llmFallbackEngine?.isFallbackActive !== true) {
+          bergamotEngine.dispose();
+          bergamotEngine = null;
+        }
+        if (!llmFallbackEngine) llmFallbackEngine = createLlmEngine();
+        lastMtRoute = 'llm';
+        await llmFallbackEngine.loadPair(pair);
+        return llmFallbackEngine;
+      }
+      // en pair (or Bergamot fallback routing): drop the LLM runtime so its
+      // weights/worker cannot leak across a hot pair switch (AC edge case).
+      if (lastMtRoute === 'llm' && llmFallbackEngine) {
+        llmFallbackEngine.dispose();
+        llmFallbackEngine = null;
+        lastMtRoute = null;
+      }
+      if (!bergamotEngine) bergamotEngine = createBergamot();
+      lastMtRoute = 'bergamot';
+      await bergamotEngine.loadPair(pair);
+      return bergamotEngine;
     },
 
     dispose() {
       asrEngine?.dispose();
       asrEngine = null;
-      mt.dispose();
+      llmFallbackEngine?.dispose();
+      llmFallbackEngine = null;
+      bergamotEngine?.dispose();
+      bergamotEngine = null;
+      lastMtRoute = null;
     },
   };
 }

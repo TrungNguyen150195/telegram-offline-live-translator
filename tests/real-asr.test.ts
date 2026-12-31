@@ -115,7 +115,9 @@ describe('RealAsrEngine (TinyASR integration, worker mocked)', () => {
       ],
     });
     expect(finals).toHaveLength(1);
-    expect(finals[0]).toMatchObject({ text: 'hallo welt', start: 100, end: 1400 });
+    // Issue #42 (AC-CX-5): finals carry the minimal punctuation/casing pass —
+    // 'hallo welt' -> 'Hallo welt.' (first word capitalized, terminal '.').
+    expect(finals[0]).toMatchObject({ text: 'Hallo welt.', start: 100, end: 1400 });
     expect(finals[0].id).toBe(partialId); // final replaces the partial caption by id
 
     worker.emit({ type: 'events', events: [{ type: 'partial', open: [{ text: 'weiter' }] }] });

@@ -8,6 +8,13 @@ import type { AsrCallbacks, AsrEngine } from './engine';
 import type { LatencyRecorder } from '../shared/latency';
 import type { LangPair } from '../shared/types';
 import { parsePair } from '../shared/languages';
+import {
+  buildContextAwareMtInput,
+  selectContextWithinBudget,
+  stripContextTranslation,
+  toSentenceLine,
+  CONTEXT_WINDOW_MAX,
+} from '../mt/context';
 import { translateWithTimings, type MtEngine } from '../mt/translator';
 import { reduceSession, capCaptionWindow, type SessionState, type SessionAction } from '../session/sessionStore';
 import type { Caption } from '../shared/types';
@@ -126,6 +133,12 @@ export class AsrPipeline {
   private readonly provisional = new Map<string, ProvisionalState>();
   /** Segments whose FINAL has dispatched: their provisional results are dead. */
   private readonly finalizedSegments = new Set<string>();
+  /**
+   * Issue #42 (AC-CX-1/3): the last finalized source-language sentences
+   * (oldest-first, capped at CONTEXT_WINDOW_MAX) fed back as MT context.
+   * Bounded by the constant cap + char budget — a multi-hour session stays O(1).
+   */
+  private readonly contextBuffer: string[] = [];
 
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
@@ -153,6 +166,20 @@ export class AsrPipeline {
       provisional: this.provisional.size,
       finalizedSegments: this.finalizedSegments.size,
     };
+  }
+
+  /**
+   * Issue #42 observability: the current context sentences (oldest-first),
+   * bounded by CONTEXT_WINDOW_MAX — used by tests and headless QA checks.
+   */
+  contextSentences(): string[] {
+    return [...this.contextBuffer];
+  }
+
+  /** Append one finalized source sentence, evicting past CONTEXT_WINDOW_MAX. */
+  private pushContextSentence(sentence: string): void {
+    this.contextBuffer.push(sentence);
+    while (this.contextBuffer.length > CONTEXT_WINDOW_MAX) this.contextBuffer.shift();
   }
 
   private dispatch(action: SessionAction): void {
@@ -303,24 +330,47 @@ export class AsrPipeline {
     pruneSetOldest(this.finalizedSegments, PIPELINE_BOOKKEEPING_CAP);
     this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
 
+    // Issue #42 (edge case): an empty/whitespace-only FINAL neither enters the
+    // context buffer nor triggers MT — it would only burn an MT pass on ''.
+    // The transcript keeps the finalized (empty) source text as today.
+    const sourceSentence = toSentenceLine(text);
+    if (!sourceSentence) {
+      this.provisional.delete(segmentId);
+      return;
+    }
+
+    // Issue #42 (AC-CX-1/3/11): snapshot the bounded context BEFORE this
+    // segment enters it (context = previous finalized source sentences,
+    // oldest-first, within the window cap + char budget), then record this
+    // segment's source sentence at FINAL dispatch time — an MT failure below
+    // never corrupts or removes it, and the next FINAL still sees it.
+    const context = selectContextWithinBudget(this.contextBuffer);
+    this.pushContextSentence(sourceSentence);
+    const mtInput = buildContextAwareMtInput(context, text);
+
     // Translation runs async; a switch mid-translation drops the result (AC-8).
     // The timeout guard turns a hung MT engine/promise into a visible error
-    // instead of silently missing translations.
+    // instead of silently missing translations. Context-awareness stays ONE
+    // translateWithTimings call per FINAL (2 passes for pivot, 1 direct) under
+    // this single guard (AC-CX-4/8) — no second timer, no extra passes.
     const timeoutMs = this.deps.mtTimeoutMs ?? MT_TIMEOUT_MS;
     try {
       await withTimeout(
         (async () => {
           const mt = await this.deps.getMtEngine(pair);
           const { from, to } = parsePair(pair);
-          const result = await translateWithTimings(mt, text, from, to);
+          const result = await translateWithTimings(mt, mtInput, from, to);
+          // AC-CX-2: the model translated context + sentence as one block;
+          // only segment N's translation is dispatched/stored/spoken.
+          const translatedText = stripContextTranslation(result.text, context.length);
           if (this.isStale(generation, pair)) return;
           this.deps.latency.markSegmentFinalized(segmentId, result.passes);
-          this.dispatch({ type: 'TRANSLATED', segmentId, translatedText: result.text, generation });
+          this.dispatch({ type: 'TRANSLATED', segmentId, translatedText, generation });
           this.deps.latency.markTranslationRendered(segmentId);
           // Issue #24: source text travels along so the app can persist the
           // full transcript history (persistence is never window-capped).
           // Issue #30: the speaker label is NOT forwarded to TTS.
-          this.deps.onTranslated?.(segmentId, result.text, pair, text);
+          this.deps.onTranslated?.(segmentId, translatedText, pair, text);
         })(),
         timeoutMs,
         `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,
@@ -341,7 +391,7 @@ export class AsrPipeline {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    this.resetProvisionalState();
+    this.resetEphemeralState();
     this.dispatch({ type: 'STOP' });
   }
 
@@ -355,7 +405,7 @@ export class AsrPipeline {
 
   /** Hot language switch (AC-8): bumps generation, swaps engine, clears captions. */
   async switchPair(pair: LangPair): Promise<void> {
-    this.resetProvisionalState(); // in-flight provisional work is stale (AC-PT-4)
+    this.resetEphemeralState(); // in-flight provisional work is stale (AC-PT-4)
     this.dispatch({ type: 'SWITCH_PAIR', pair });
     const generation = this.state.generation;
     this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
@@ -363,14 +413,21 @@ export class AsrPipeline {
   }
 
   dispose(): void {
-    this.resetProvisionalState();
+    this.resetEphemeralState();
     this.engine?.dispose();
     this.engine = null;
   }
 
-  /** Drops all provisional bookkeeping (stop/pair-switch/dispose, AC-PT-4). */
-  private resetProvisionalState(): void {
+  /**
+   * Drops all per-session ephemeral state (stop/pair-switch/dispose):
+   * provisional bookkeeping (AC-PT-4) and the issue #42 context buffer
+   * (AC-CX-7 stale context on a pair hot-switch, AC-CX-10 stop/dispose).
+   * Pause/resume deliberately keeps both (AC-CX-10 retention), and the
+   * buffer is never reseeded from persisted/boot-restored transcripts.
+   */
+  private resetEphemeralState(): void {
     this.provisional.clear();
     this.finalizedSegments.clear();
+    this.contextBuffer.length = 0;
   }
 }

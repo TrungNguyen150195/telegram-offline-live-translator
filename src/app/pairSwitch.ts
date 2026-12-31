@@ -13,7 +13,7 @@
  * this fixes; recovery = fix connectivity and tap the pair again.
  */
 import type { LangPair } from '../shared/types';
-import type { EngineMode, SelectionResult } from '../engines/selection';
+import type { EngineMode, LlmEngineKind, SelectionResult } from '../engines/selection';
 
 export interface PairSwitchDeps {
   /** Cache-first model gate for the new pair (downloads gaps, reports progress). */
@@ -21,8 +21,20 @@ export interface PairSwitchDeps {
   /** Capability-based engine selection for the new pair. */
   selectMode: (pair: LangPair) => Promise<SelectionResult>;
   currentMode: EngineMode;
-  /** Dispose + recreate the engine context (called when the mode changes). */
-  rebuildContext: (mode: EngineMode) => void;
+  /**
+   * #44 (D1 fix): the MT engine kind the CURRENT context was built with
+   * (undefined = Bergamot-only). A hot switch must also rebuild when this
+   * differs from the new selection — an en pair -> de<->vi switch would
+   * otherwise silently keep the Bergamot routing (no LLM engine, no
+   * indicator change), and de<->vi -> en pair would keep the LLM runtime.
+   */
+  currentMtEngine?: LlmEngineKind;
+  /**
+   * Dispose + recreate the engine context (called when the mode changes).
+   * #44: the full selection is forwarded so the rebuilt context gets the LLM
+   * engine kind ('llm-webgpu'/'llm-cpu') for de<->vi pairs.
+   */
+  rebuildContext: (mode: EngineMode, selection: SelectionResult) => void;
   /** setPair + pipeline.switchPair — the actual AC-8 hot switch. */
   applySwitch: (next: LangPair) => Promise<void>;
   /** Actionable error surfacing (banner taxonomy). */
@@ -60,11 +72,14 @@ export async function hotSwitchPair(
     return false;
   }
 
-  // (3) Rebuild the engine context only when the mode actually changes
-  // (real<->mock); within a mode the context reuses the MT worker and
-  // per-pair ASR engines handle the rest.
-  if (selection.mode !== deps.currentMode) {
-    deps.rebuildContext(selection.mode);
+  // (3) Rebuild the engine context when the mode changes (real<->mock) OR
+  // the selected MT engine kind differs (#44 D1 fix): within 'real' mode an
+  // en pair -> de<->vi switch must swap the Bergamot-only context for the
+  // LLM one (and back) — a stale context silently kept the English pivot.
+  const mtEngineChanged =
+    (selection.mtEngine ?? undefined) !== (deps.currentMtEngine ?? undefined);
+  if (selection.mode !== deps.currentMode || mtEngineChanged) {
+    deps.rebuildContext(selection.mode, selection);
   }
 
   // (4) AC-8 hot switch: generation bump, captions cleared, no reload.

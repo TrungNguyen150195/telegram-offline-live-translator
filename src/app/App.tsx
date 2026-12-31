@@ -15,7 +15,13 @@ import { detectFeatures, probeEnvironment } from '../features/detect';
 import { MicCapture } from '../audio/capture';
 import { AsrPipeline } from '../asr/pipeline';
 import { createEngineContext, type EngineContext } from '../engines/context';
-import { httpRuntimeProbe, selectEngineMode, type EngineMode } from '../engines/selection';
+import {
+  httpLlmRuntimeProbe,
+  httpRuntimeProbe,
+  selectEngineMode,
+  webGpuProbe as probeWebGpu,
+  type EngineMode,
+} from '../engines/selection';
 import { ModelStore } from '../models/store';
 import { CacheStoragePackCache } from '../models/cacheStorageAdapter';
 import { Downloader } from '../models/downloader';
@@ -31,7 +37,9 @@ import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { fetchManifestWithLocalOverride } from '../models/planner';
-import { neuralTtsPackId } from '../models/packIds';
+import { neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
+import { llmMtForPair } from '../mt/llm/llmFlag';
+import { LLM_ENGINE_LABELS } from '../engines/context';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
 import { TranscriptsStore, transcriptToCaption } from '../session/transcripts';
 // Issue #28: memory watchdog (sampler + auto-soft-reload + boot toast).
@@ -83,6 +91,9 @@ export function App() {
   const [resumedBanner, setResumedBanner] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>('mock');
+  // Issue #44: precise MT engine indicator — "LLM · WebGPU" / "LLM · CPU" /
+  // "Bergamot" (LLM fallback) — falls back to the coarse mode when null.
+  const [mtEngineLabel, setMtEngineLabel] = useState<string | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [switchingPair, setSwitchingPair] = useState(false);
   // Issue #24 (AC-6): transcript persistence failures surface as an
@@ -248,6 +259,23 @@ export function App() {
     setStorageBytes(await store.totalBytes());
   }
 
+  // Issue #44: the LLM path applies to de<->vi pairs when the flag allows it;
+  // the pack-id derivation follows the path (LLM pack INSTEAD of the two
+  // Bergamot pivot legs — AC-LLM-6).
+  function packIdsForPair(target: LangPair): string[] {
+    return llmMtForPair(target) ? requiredPackIdsForLlm(target) : requiredPackIds(target);
+  }
+
+  /** Capability-based engine selection incl. the #44 LLM probe chain. */
+  function selectEngines(store: ModelStore, target: LangPair) {
+    return selectEngineMode(store, target, {
+      probeRuntime: httpRuntimeProbe(),
+      preferLlm: llmMtForPair(target),
+      probeWebGpu,
+      probeLlmRuntime: httpLlmRuntimeProbe(),
+    });
+  }
+
   // AC-NTTS-2: one-click neural-voice download offer. Fired (once per
   // language) when TTS speaks but the tts-<lang> pack is missing; offline
   // manifest failures keep the Web Speech fallback with no offer.
@@ -352,6 +380,7 @@ export function App() {
       {
         store,
         onProgress: (id, p) => setDownload({ id, fraction: p.fraction }),
+        packIds: packIdsForPair, // #44: LLM-aware required set for de<->vi
       },
       targetPair,
     );
@@ -370,7 +399,7 @@ export function App() {
     // prompts and zero downloads; missing+online packs require consent;
     // offline+missing keeps the non-blocking banner path (no prompt).
     const plan = await planModelsForPair(
-      { store: new ModelStore(new CacheStoragePackCache()) },
+      { store: new ModelStore(new CacheStoragePackCache()), packIds: packIdsForPair },
       pair,
     );
     if (plan.error) {
@@ -388,15 +417,17 @@ export function App() {
   /** Consent granted (or nothing to download): ensure packs, then start. */
   async function beginSession(): Promise<void> {
     if (!(await ensureModels(pair)).ok) return;
-    // Engine selection (issue #2): real TinyASR/Bergamot WASM engines whenever
-    // the packs are cached and the WASM runtimes are present — including demo
-    // mode (a plain browser is exactly how real engines get verified). Mocks
-    // are the fallback when packs/runtimes are missing. The active mode shows
-    // in the badge.
+    // Engine selection (issue #2): real TinyASR/Bergamot/LLM WASM engines
+    // whenever the packs are cached and the runtimes are present — including
+    // demo mode (a plain browser is exactly how real engines get verified).
+    // #44: de<->vi prefers the direct LLM engine (WebGPU -> CPU probe chain)
+    // with a visible Bergamot fallback; mocks are the last-resort fallback.
+    // The active mode shows in the badge.
     const engineStore = new ModelStore(new CacheStoragePackCache());
-    const selection = await selectEngineMode(engineStore, pair, { probeRuntime: httpRuntimeProbe() });
+    const selection = await selectEngines(engineStore, pair);
     const mode: EngineMode = selection.mode;
     setEngineMode(mode);
+    setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
     setEngineError(null);
     setMtError(null);
     engineRef.current?.dispose();
@@ -404,6 +435,15 @@ export function App() {
       mode,
       store: engineStore,
       onEngineError: (message) => setEngineError(message),
+      mtEngineKind: selection.mtEngine,
+      onMtEngineChange: (label) => {
+        setMtEngineLabel(label);
+        if (label === 'Bergamot') {
+          // AC-LLM-7: fetch the pivot legs on demand if the LLM fallback
+          // needs them — non-blocking, progress + errors via the existing UI.
+          void ensureModels(pair);
+        }
+      },
     });
     engineRef.current = engineCtx;
     const pipeline = new AsrPipeline({
@@ -413,8 +453,19 @@ export function App() {
       // comes from live ASR. In-session stop/start memory semantics (#24
       // AC-16) are unchanged.
       initialCaptions: [],
-      getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
-      getMtEngine: (p) => engineCtx.getMt(p),
+      // Route through engineRef (NOT the captured context): a hot pair switch
+      // may rebuild the context (#44 D1 fix — en pair <-> de<->vi swaps the
+      // MT engine kind), and the pipeline must use the REBUILT one.
+      getAsrEngine: (p, _generation, cb) => {
+        const ctx = engineRef.current;
+        if (!ctx) throw new Error('Engine context is gone — restart the session.');
+        return ctx.createAsr(p, cb);
+      },
+      getMtEngine: (p) => {
+        const ctx = engineRef.current;
+        if (!ctx) return Promise.reject(new Error('Engine context is gone — restart the session.'));
+        return ctx.getMt(p);
+      },
       latency,
       onState: (s) => {
         setCaptions(s.captions);
@@ -491,8 +542,9 @@ export function App() {
     try {
       if (!opts.skipConsent) {
         // Issue #10 (AC-DL-4): ask before downloading the new pair's packs.
+        // #44: LLM-aware plan for de<->vi (LLM pack instead of pivot legs).
         const plan = await planModelsForPair(
-          { store: new ModelStore(new CacheStoragePackCache()) },
+          { store: new ModelStore(new CacheStoragePackCache()), packIds: packIdsForPair },
           next,
         );
         if (plan.error) {
@@ -515,18 +567,26 @@ export function App() {
       await hotSwitchPair(
         {
           ensureModels,
-          selectMode: (p) =>
-            selectEngineMode(new ModelStore(new CacheStoragePackCache()), p, {
-              probeRuntime: httpRuntimeProbe(),
-            }),
+          selectMode: (p) => selectEngines(new ModelStore(new CacheStoragePackCache()), p),
           currentMode: engineRef.current?.mode ?? engineMode,
-          rebuildContext: (mode) => {
+          // #44 D1 fix: rebuild also when the MT engine kind changes
+          // (Bergamot <-> LLM) — not only on real<->mock mode flips.
+          currentMtEngine: engineRef.current?.mtEngineKind,
+          rebuildContext: (mode, selection) => {
             setEngineMode(mode);
+            setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
             engineRef.current?.dispose();
             engineRef.current = createEngineContext({
               mode,
               store: new ModelStore(new CacheStoragePackCache()),
               onEngineError: setEngineError,
+              mtEngineKind: selection.mtEngine,
+              onMtEngineChange: (label) => {
+                setMtEngineLabel(label);
+                // `next` (not the stale `pair` state): the fallback fires
+                // during the switch to the NEW pair.
+                if (label === 'Bergamot') void ensureModels(next);
+              },
             });
           },
           applySwitch: async (nextPair) => {
@@ -609,8 +669,8 @@ export function App() {
     <div>
       <h1>
         Live Translator{' '}
-        <span class="engine-badge" data-engine={engineMode} onClick={onBadgeTap}>
-          engine: {engineMode}
+        <span class="engine-badge" data-engine={mtEngineLabel ?? engineMode} onClick={onBadgeTap}>
+          engine: {mtEngineLabel ?? engineMode}
         </span>
       </h1>
       {demoMode && (

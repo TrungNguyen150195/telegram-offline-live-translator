@@ -10,10 +10,57 @@
  */
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
-import { requiredPackIds } from '../models/packIds';
+import { isLlmPair, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
 import { assetUrl } from '../shared/assetUrl';
 
 export type EngineMode = 'real' | 'mock';
+
+/**
+ * Which real MT engine a selection picked. 'bergamot' is the default (and is
+ * NOT set on SelectionResult — existing selections are unchanged); the LLM
+ * kinds are only ever selected for de<->vi pairs (#44).
+ */
+export type LlmEngineKind = 'llm-webgpu' | 'llm-cpu';
+
+/** Same-origin LLM runtime assets (public/llm/wasm, fetched by fetch:models). */
+export function defaultLlmRuntimeAssetUrls(): string[] {
+  return [assetUrl('llm/wasm/wllama.wasm'), assetUrl('llm/wasm/wllama-compat.wasm')];
+}
+
+/**
+ * WebGPU probe (#44 AC-LLM-5): navigator.gpu present AND a real adapter can
+ * be requested (an adapter request failing/returning null = probe failed).
+ */
+export const webGpuProbe: RuntimeProbe = async () => {
+  try {
+    const gpu = (navigator as unknown as { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu;
+    if (!gpu) return false;
+    return (await gpu.requestAdapter()) !== null;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * HEADs the LLM runtime WASM assets once and memoizes successes (same
+ * semantics as httpRuntimeProbe — later offline moments keep the engine).
+ */
+export function httpLlmRuntimeProbe(fetchFn: typeof fetch = fetch): RuntimeProbe {
+  const ok = new Set<string>();
+  return async () => {
+    for (const url of defaultLlmRuntimeAssetUrls()) {
+      if (ok.has(url)) continue;
+      try {
+        const res = await fetchFn(url, { method: 'HEAD' });
+        if (!res.ok) return false;
+        ok.add(url);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+}
 
 export interface RuntimeAssets {
   /** tinyasr single-thread WASM runtime (same-origin static asset). */
@@ -59,6 +106,60 @@ export interface SelectionResult {
   mode: EngineMode;
   /** Required packs that are not installed (empty in 'real' mode). */
   missingPacks: string[];
+  /**
+   * #44: set ONLY when the direct LLM MT path is selected for a de<->vi pair
+   * ('llm-webgpu' primary / 'llm-cpu' fallback). Absent otherwise — Bergamot
+   * remains the default real engine and mock the fallback.
+   */
+  mtEngine?: LlmEngineKind;
+}
+
+export interface SelectEngineOptions {
+  probeRuntime: RuntimeProbe;
+  /**
+   * #44: prefer the direct LLM engine for de<->vi pairs (feature flag +
+   * pair check — App passes llmMtForPair(pair)). en pairs ignore this.
+   */
+  preferLlm?: boolean;
+  /** WebGPU probe (adapter request); defaults to the real navigator probe. */
+  probeWebGpu?: RuntimeProbe;
+  /** LLM runtime WASM probe; defaults to a HEAD of the same-origin assets. */
+  probeLlmRuntime?: RuntimeProbe;
+}
+
+/**
+ * LLM selection for a de<->vi pair (#44 AC-LLM-5/6): the required set is
+ * tinyasr-<from> + the ONE LLM pack — the two Bergamot pivot legs are NOT
+ * required and the Bergamot engine is not booted. When the LLM pack is
+ * missing/corrupt or BOTH runtimes fail their probe, this returns null and
+ * the caller falls through to the unchanged Bergamot/mock logic
+ * (AC-LLM-7 fallback chain: LLM(WebGPU) -> LLM(CPU) -> Bergamot -> mock).
+ */
+async function selectLlmEngine(
+  store: ModelStore,
+  pair: LangPair,
+  opts: SelectEngineOptions,
+): Promise<SelectionResult | null> {
+  if (!opts.preferLlm || !isLlmPair(pair)) return null;
+  const missingPacks: string[] = [];
+  for (const id of requiredPackIdsForLlm(pair)) {
+    try {
+      const bytes = await store.load(id);
+      if (!bytes) missingPacks.push(id);
+    } catch {
+      // Corrupt LLM pack -> AC-LLM-7 fallback to Bergamot.
+      missingPacks.push(id);
+      break;
+    }
+  }
+  if (missingPacks.length > 0) return null;
+
+  const probeWebGpu = opts.probeWebGpu ?? webGpuProbe;
+  if (await probeWebGpu()) return { mode: 'real', missingPacks: [], mtEngine: 'llm-webgpu' };
+  const probeLlmRuntime = opts.probeLlmRuntime ?? httpLlmRuntimeProbe();
+  if (await probeLlmRuntime()) return { mode: 'real', missingPacks: [], mtEngine: 'llm-cpu' };
+  // LLM unusable in this session -> Bergamot fallback (checked by the caller).
+  return null;
 }
 
 /**
@@ -69,12 +170,19 @@ export interface SelectionResult {
  * mode must NOT force mocks; mocks remain the fallback whenever packs are
  * missing/corrupt or the runtimes are absent (the session still starts and
  * the UI badge shows which mode is active).
+ *
+ * #44: for de<->vi pairs (when preferLlm is set and the LLM pack is cached),
+ * the direct LLM engine is selected first — WebGPU primary, Wllama CPU when
+ * the WebGPU probe fails — with a visible fallback to Bergamot/mock below.
  */
 export async function selectEngineMode(
   store: ModelStore,
   pair: LangPair,
-  opts: { probeRuntime: RuntimeProbe },
+  opts: SelectEngineOptions,
 ): Promise<SelectionResult> {
+  const llm = await selectLlmEngine(store, pair, opts);
+  if (llm) return llm;
+
   const missingPacks: string[] = [];
   for (const id of requiredPackIds(pair)) {
     try {

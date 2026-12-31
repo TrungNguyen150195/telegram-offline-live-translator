@@ -12,7 +12,7 @@ import { isLlmPair } from '../../models/packIds';
 
 export const LLM_MT_FLAG_KEY = 'llm-mt.v1';
 
-type FlagStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void };
+export type FlagStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
 /**
  * Build-time default: OFF until the AC-LLM-12 quality gate passes; a device

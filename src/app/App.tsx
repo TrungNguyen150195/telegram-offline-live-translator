@@ -453,8 +453,19 @@ export function App() {
       // comes from live ASR. In-session stop/start memory semantics (#24
       // AC-16) are unchanged.
       initialCaptions: [],
-      getAsrEngine: (p, _generation, cb) => engineCtx.createAsr(p, cb),
-      getMtEngine: (p) => engineCtx.getMt(p),
+      // Route through engineRef (NOT the captured context): a hot pair switch
+      // may rebuild the context (#44 D1 fix — en pair <-> de<->vi swaps the
+      // MT engine kind), and the pipeline must use the REBUILT one.
+      getAsrEngine: (p, _generation, cb) => {
+        const ctx = engineRef.current;
+        if (!ctx) throw new Error('Engine context is gone — restart the session.');
+        return ctx.createAsr(p, cb);
+      },
+      getMtEngine: (p) => {
+        const ctx = engineRef.current;
+        if (!ctx) return Promise.reject(new Error('Engine context is gone — restart the session.'));
+        return ctx.getMt(p);
+      },
       latency,
       onState: (s) => {
         setCaptions(s.captions);
@@ -558,6 +569,9 @@ export function App() {
           ensureModels,
           selectMode: (p) => selectEngines(new ModelStore(new CacheStoragePackCache()), p),
           currentMode: engineRef.current?.mode ?? engineMode,
+          // #44 D1 fix: rebuild also when the MT engine kind changes
+          // (Bergamot <-> LLM) — not only on real<->mock mode flips.
+          currentMtEngine: engineRef.current?.mtEngineKind,
           rebuildContext: (mode, selection) => {
             setEngineMode(mode);
             setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);

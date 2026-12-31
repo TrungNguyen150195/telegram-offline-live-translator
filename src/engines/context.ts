@@ -53,6 +53,12 @@ export interface EngineContextOptions {
 
 export interface EngineContext {
   readonly mode: EngineMode;
+  /**
+   * #44: the MT engine kind this context was built with (undefined =
+   * Bergamot-only). hotSwitchPair rebuilds when this differs from the new
+   * pair's selection (D1 fix).
+   */
+  readonly mtEngineKind?: LlmEngineKind;
   createAsr(pair: LangPair, callbacks: AsrCallbacks): AsrEngine;
   getMt(pair: LangPair): Promise<MtEngine>;
   dispose(): void;
@@ -129,6 +135,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
 
   return {
     mode: 'real',
+    mtEngineKind,
 
     createAsr(pair, callbacks): AsrEngine {
       // Dispose the previous ASR worker (hot language switch, AC-8).

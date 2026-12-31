@@ -5,6 +5,7 @@
 // actionable error (no silent mock-degraded or mixed state).
 import { describe, expect, it } from 'vitest';
 import { hotSwitchPair, type PairSwitchDeps } from '../src/app/pairSwitch';
+import type { SelectionResult } from '../src/engines/selection';
 import { selectEngineMode } from '../src/engines/selection';
 import { ensurePairModels, fetchPackManifest } from '../src/models/planner';
 import { ModelStore } from '../src/models/store';
@@ -211,5 +212,70 @@ describe('hotSwitchPair', () => {
       'de->en',
     );
     expect(ok).toBe(true);
+  });
+});
+
+describe('hotSwitchPair — MT engine kind rebuild (#44 D1 fix)', () => {
+  it('en pair -> de<->vi (both real) rebuilds the context with the LLM selection', async () => {
+    const h = await harness(['tinyasr-de', 'bergamot-de-en', 'tinyasr-vi']);
+    const rec: Recorder = { calls: [], errors: [] };
+    const rebuilt: unknown[] = [];
+    const ok = await hotSwitchPair(
+      recorderDeps(h, rec, {
+        currentMode: 'real',
+        currentMtEngine: undefined, // context built for the en pair (Bergamot-only)
+        selectMode: async () => {
+          rec.calls.push('select');
+          return { mode: 'real', missingPacks: [], mtEngine: 'llm-webgpu' } as SelectionResult;
+        },
+        rebuildContext: (mode, selection) => {
+          rec.calls.push(`rebuild:${mode}`);
+          rebuilt.push(selection);
+        },
+      }),
+      'de->vi',
+      'de->en',
+    );
+    expect(ok).toBe(true);
+    expect(rec.calls).toEqual(['ensure', 'select', 'rebuild:real', 'apply:de->vi']);
+    expect(rebuilt[0]).toEqual({ mode: 'real', missingPacks: [], mtEngine: 'llm-webgpu' });
+  });
+
+  it('de<->vi -> en pair (both real) rebuilds back to the Bergamot context', async () => {
+    const h = await harness(['tinyasr-de', 'bergamot-de-en', 'tinyasr-en']);
+    const rec: Recorder = { calls: [], errors: [] };
+    const ok = await hotSwitchPair(
+      recorderDeps(h, rec, {
+        currentMode: 'real',
+        currentMtEngine: 'llm-webgpu',
+        selectMode: async () => {
+          rec.calls.push('select');
+          return { mode: 'real', missingPacks: [] } as SelectionResult;
+        },
+      }),
+      'de->en',
+      'de->vi',
+    );
+    expect(ok).toBe(true);
+    expect(rec.calls).toEqual(['ensure', 'select', 'rebuild:real', 'apply:de->en']);
+  });
+
+  it('same MT engine kind does NOT rebuild (no churn within a kind)', async () => {
+    const h = await harness(['tinyasr-de', 'bergamot-de-en', 'bergamot-en-vi', 'tinyasr-vi']);
+    const rec: Recorder = { calls: [], errors: [] };
+    const ok = await hotSwitchPair(
+      recorderDeps(h, rec, {
+        currentMode: 'real',
+        currentMtEngine: 'llm-cpu',
+        selectMode: async () => {
+          rec.calls.push('select');
+          return { mode: 'real', missingPacks: [], mtEngine: 'llm-cpu' } as SelectionResult;
+        },
+      }),
+      'vi->de',
+      'de->vi',
+    );
+    expect(ok).toBe(true);
+    expect(rec.calls).toEqual(['ensure', 'select', 'apply:vi->de']);
   });
 });

@@ -33,10 +33,12 @@ npm run fetch:models # approx. 260 MB, needs network once
    model sha256 is verified against the registry).
 4. **Piper neural TTS** (issue #9) — OPTIONAL packs, never required to start
    a session:
-   - runtime → `public/wasm/piper/` (from the npm package `piper-tts-web`):
-     the engine bundle (`piper-tts-web.js`, lazily imported by the worker),
-     `piper_phonemize.{wasm,data}` (espeak-ng-data included) and the
-     onnxruntime-web wasm binaries under `piper/onnx/`.
+   - runtime assets → `public/wasm/piper/` (from the npm package
+     `piper-tts-web`): `piper_phonemize.{wasm,data}` (espeak-ng-data
+     included) and the onnxruntime-web wasm binaries under `piper/onnx/`.
+     The piper-tts-web JS engine bundle is NOT copied — it is imported and
+     bundled at build time (its dist file is a bundler-targeted build that a
+     browser cannot load standalone).
    - voice packs (HuggingFace `rhasspy/piper-voices`): `tts-vi`
      (vi_VN-vais1000-medium), `tts-de` (de_DE-thorsten-medium), `tts-en`
      (en_US-amy-medium) — each `.onnx` (~63 MB) + `.onnx.json` config in one

@@ -4,55 +4,69 @@
  * (Piper WASM: piper-phonemize + onnxruntime-web) entirely off the main
  * thread, fed by ModelStore bytes (zero runtime network, AC-NTTS-1).
  *
- * The 46 MB piper-tts-web engine bundle is NOT imported at build time — it
- * is a git-ignored same-origin static asset (public/wasm/piper/, copied by
- * scripts/fetch-models.mjs) lazily imported on the first 'load'. This keeps
- * the app bundle small and treats Piper like every other WASM runtime here.
+ * piper-tts-web is IMPORTED AND BUNDLED at build time (QA defect: its dist
+ * file is a bundler-targeted build — bare `@huggingface/transformers`
+ * import + package-relative dynamic imports — a browser can never load it
+ * standalone from /wasm/piper/). Vite resolves the bare specifiers and
+ * bundles the whole graph into this LAZY worker chunk (only fetched when
+ * neural TTS is first used; the main bundle stays small).
  *
- * API used (piper-tts-web@1.1.2, verified against the package source):
- *   new PiperWebEngine({
- *     onnxRuntime: new OnnxWebRuntime({ basePath }),        // ort wasm dir
- *     phonemizeRuntime: new PhonemizeWebRuntime({ basePath }), // piper wasm+data dir
- *     voiceProvider,           // fetch(voice) -> [config, modelBytes]
- *   });
- *   await engine.generate(text, voice, 0) -> { file: WAV Blob, duration };
- *   rate is controlled via config.inference.length_scale (set by the main
- *   thread to 1/SPEAK_RATE before the bytes are posted).
+ * Zero-cloud (AC-TTS-5 / AC-NTTS-1):
+ *  - voice bytes come ONLY from the main thread (ModelStore cache);
+ *  - the onnx wasm binaries are pinned to the same-origin
+ *    /wasm/piper/onnx/ dir; @huggingface/transformers sets a jsdelivr CDN
+ *    default for ort's wasmPaths at import time, so the worker RE-ASSERTS
+ *    the local path after engine construction — nothing on the synthesis
+ *    path can hit a CDN;
+ *  - piper_phonemize.wasm/.data load from the same-origin /wasm/piper/
+ *    (downloaded by scripts/fetch-models.mjs).
  *
  * Protocol (see neural.ts NeuralWorkerInMsg/OutMsg):
  *   in : { type:'load', id, config, model } | { type:'synth', id, text }
  *   out: { type:'ready', id } | { type:'audio', id, wav } | { type:'error', id, message }
  */
+import * as Ort from 'onnxruntime-web';
+import { OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine } from 'piper-tts-web';
 import { assetUrl } from '../shared/assetUrl';
 import type { PiperVoiceConfig } from './neural';
-
-/** Minimal structural type of the lazily imported engine bundle. */
-interface PiperEngineBundle {
-  PiperWebEngine: new (opts: {
-    onnxRuntime: unknown;
-    phonemizeRuntime: unknown;
-    voiceProvider: { fetch(voice: string): Promise<[PiperVoiceConfig, ArrayBuffer]> };
-  }) => {
-    generate(text: string, voice: string, speaker?: number): Promise<{ file: Blob; duration: number }>;
-    destroy?: () => void;
-  };
-  OnnxWebRuntime: new (opts: { basePath: string; numThreads?: number }) => unknown;
-  PhonemizeWebRuntime: new (opts: { basePath: string }) => unknown;
-}
-
-let bundle: PiperEngineBundle | null = null;
-let engine: { generate(text: string, voice: string, speaker?: number): Promise<{ file: Blob }>; destroy?: () => void } | null = null;
-let voice: [PiperVoiceConfig, ArrayBuffer] | null = null;
 
 const PIPER_ONNX_BASE = assetUrl('wasm/piper/onnx/');
 const PIPER_BASE = assetUrl('wasm/piper/');
 
-async function loadBundle(): Promise<PiperEngineBundle> {
-  if (!bundle) {
-    // Runtime-chosen specifier: Vite leaves this dynamic import as-is.
-    bundle = (await import(/* @vite-ignore */ PIPER_BASE + 'piper-tts-web.js')) as PiperEngineBundle;
-  }
-  return bundle;
+/** Voice data handed to the piper engine: [config, onnx model bytes]. */
+type VoiceData = [
+  (PiperVoiceConfig & { speaker_id_map: Record<string, number>; num_speakers: number; espeak: { voice: string } }),
+  Uint8Array,
+];
+
+let engine: {
+  generate(text: string, voice: string, speaker?: number): Promise<{ file: Blob }>;
+  destroy?: () => void;
+} | null = null;
+let voice: VoiceData | null = null;
+
+/**
+ * Build a fresh engine for the loaded voice. A fresh engine per load: the
+ * lib's ort session cache keys on the model object and must not be reused
+ * across voice switches.
+ */
+async function buildEngine(): Promise<void> {
+  if (!voice) throw new Error('no neural voice loaded');
+  engine = new PiperWebEngine({
+    // numThreads 1: avoids SharedArrayBuffer/cross-origin-isolation
+    // requirements inside the worker (ort falls back cleanly).
+    onnxRuntime: new OnnxWebRuntime({ ort: Ort, basePath: PIPER_ONNX_BASE, numThreads: 1 }),
+    phonemizeRuntime: new PhonemizeWebRuntime({ basePath: PIPER_BASE }),
+    voiceProvider: {
+      async fetch() {
+        if (!voice) throw new Error('no neural voice loaded');
+        return voice;
+      },
+    },
+  });
+  // Zero-cloud hardening: defeat the @huggingface/transformers import-time
+  // CDN default (jsdelivr wasmPaths) on the ort env we actually use.
+  (Ort.env.wasm as { wasmPaths: string }).wasmPaths = PIPER_ONNX_BASE;
 }
 
 self.onmessage = async (ev: MessageEvent) => {
@@ -61,22 +75,8 @@ self.onmessage = async (ev: MessageEvent) => {
     if (msg.type === 'load') {
       if (!msg.config || !msg.model) throw new Error('neural TTS load message missing config/model');
       engine?.destroy?.();
-      voice = [msg.config, msg.model];
-      // A fresh engine per load: the onnx session cache keys on the model
-      // object, so reusing an engine across voice switches is unsafe.
-      const mod = await loadBundle();
-      engine = new mod.PiperWebEngine({
-        // numThreads 1: avoids SharedArrayBuffer/cross-origin-isolation
-        // requirements inside the worker (ort falls back cleanly).
-        onnxRuntime: new mod.OnnxWebRuntime({ basePath: PIPER_ONNX_BASE, numThreads: 1 }),
-        phonemizeRuntime: new mod.PhonemizeWebRuntime({ basePath: PIPER_BASE }),
-        voiceProvider: {
-          async fetch() {
-            if (!voice) throw new Error('no neural voice loaded');
-            return voice;
-          },
-        },
-      });
+      voice = [msg.config as VoiceData[0], new Uint8Array(msg.model)];
+      await buildEngine();
       self.postMessage({ type: 'ready', id: msg.id });
       return;
     }

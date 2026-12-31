@@ -7,6 +7,7 @@
  * storage/clear semantics (AC-NTTS-8).
  */
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   NEURAL_TTS_MODEL_FILE,
   NEURAL_TTS_CONFIG_FILE,
@@ -472,5 +473,29 @@ describe('createNeuralTtsSpeaker (ModelStore wiring, AC-NTTS-1/6/8)', () => {
     expect(neuralTtsPackId('vi')).toBe('tts-vi');
     expect(neuralTtsPackId('de')).toBe('tts-de');
     expect(neuralTtsPackId('en')).toBe('tts-en');
+  });
+});
+
+// Zero-cloud configuration of the real worker (QA blocker fix, issue #9):
+// piper-tts-web is bundled at build time; @huggingface/transformers sets a
+// jsdelivr CDN default for ort wasmPaths at import time. The worker must pin
+// the onnx wasm dir to the same-origin asset dir and re-assert it AFTER
+// engine construction, so the synthesis path can never hit a CDN.
+describe('neural worker zero-cloud configuration', () => {
+  const workerSrc = readFileSync(new URL('../src/speech/neural.worker.ts', import.meta.url), 'utf8');
+
+  it('pins ort wasmPaths to the same-origin asset dir (explicit basePath + re-assert)', () => {
+    expect(workerSrc).toMatch(/wasm\/piper\/onnx\//);
+    expect(workerSrc).toMatch(/new OnnxWebRuntime\(\{ ort: Ort, basePath: PIPER_ONNX_BASE/);
+    expect(workerSrc).toMatch(/Ort\.env\.wasm[\s\S]{0,60}wasmPaths\s*=\s*PIPER_ONNX_BASE/);
+  });
+
+  it('imports the engine at build time (no runtime dynamic import of /wasm/piper/piper-tts-web.js)', () => {
+    expect(workerSrc).toMatch(/from 'piper-tts-web'/);
+    expect(workerSrc).not.toMatch(/import\([^)]*piper-tts-web\.js/);
+  });
+
+  it('never uses the HuggingFace voice provider (voice bytes come from ModelStore only)', () => {
+    expect(workerSrc).not.toMatch(/HuggingFaceVoiceProvider/);
   });
 });

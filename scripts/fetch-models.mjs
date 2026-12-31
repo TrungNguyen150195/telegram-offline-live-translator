@@ -16,9 +16,10 @@
  *   3. Bergamot MT models from Mozilla's model registry ("Release" intgemm
  *      builds, the same models Firefox ships): de-en, en-de, en-vi, vi-en.
  *   4. Piper neural TTS (issue #9):
- *      - runtime -> public/wasm/piper/ (from the npm package piper-tts-web):
- *        piper-tts-web.js (engine bundle, lazily imported by the worker),
- *        piper_phonemize.{wasm,data}, ort wasm binaries, sub-worker scripts
+ *      - runtime ASSETS -> public/wasm/piper/ (from the npm package
+ *        piper-tts-web): piper_phonemize.{wasm,data} + ort wasm binaries.
+ *        The JS engine bundle is NOT copied — it is imported and bundled at
+ *        build time (its dist file cannot be loaded standalone by a browser).
  *      - voice packs tts-vi / tts-de / tts-en (HuggingFace rhasspy/piper-voices):
  *        vi_VN-vais1000-medium / de_DE-thorsten-medium / en_US-amy-medium,
  *        each .onnx (~63 MB) + .onnx.json config in one BTPK container.
@@ -192,7 +193,11 @@ async function main() {
   }
 
   // 3b. Piper neural TTS runtime (npm package piper-tts-web, issue #9) ------
-  console.log('[3b/4] Piper neural TTS runtime (npm package piper-tts-web)');
+  // NOTE: only the WASM/data ASSETS are copied. The piper-tts-web JS engine
+  // bundle is IMPORTED AND BUNDLED at build time (neural.worker.ts) — its
+  // dist file is a bundler-targeted build (bare @huggingface/transformers
+  // import) that a browser can never load standalone from /wasm/piper/.
+  console.log('[3b/4] Piper neural TTS runtime assets (npm package piper-tts-web)');
   {
     const require = createRequire(import.meta.url);
     let pkgDir;
@@ -203,8 +208,6 @@ async function main() {
     }
     mkdirSync(join(WASM_DIR, 'piper', 'onnx'), { recursive: true });
     const copies = [
-      // engine bundle, lazily imported by src/speech/neural.worker.ts
-      ['dist/piper-tts-web.js', join('piper', 'piper-tts-web.js'), 1_000_000],
       // piper-phonemize WASM + espeak-ng-data payload
       ['dist/piper/piper_phonemize.wasm', join('piper', 'piper_phonemize.wasm'), 100_000],
       ['dist/piper/piper_phonemize.data', join('piper', 'piper_phonemize.data'), 1_000_000],

@@ -90,3 +90,24 @@ Whole-utterance synthesis (the package has no streaming API); first audio of a s
 
 ### Verification
 - Gates local: lint ✅, typecheck ✅, test 201/201 ✅ (25 files), build ✅. CI intentionally not watched.
+
+## Coordinator E2E blocker fix — piper-tts-web must be bundled at build time
+
+### Root cause (coordinator-verified)
+The neural worker loaded piper-tts-web at RUNTIME via `import('/wasm/piper/piper-tts-web.js')` — but that file is a BUNDLER-TARGETED build: it contains a bare-specifier import `from "@huggingface/transformers"` (unresolvable by a browser) and package-relative dynamic imports expecting the full dist layout. Only the single 46 MB file had been copied to public/wasm/piper/, so the dynamic import always failed ("Failed to fetch dynamically imported module"); the Web Speech fallback masked it. Engine start is therefore IMPOSSIBLE with a raw copy — the package is designed to be imported and bundled.
+
+### Fix
+1. `src/speech/neural.worker.ts` — statically imports `{ OnnxWebRuntime, PhonemizeWebRuntime, PiperWebEngine }` from `piper-tts-web` (+ `import * as Ort from 'onnxruntime-web'`); Vite resolves the bare specifiers and bundles the whole graph into the lazy neural worker chunk. No runtime dynamic import remains.
+2. Zero-cloud hardening (AC-TTS-5/AC-NTTS-1, audited in the BUILT chunk):
+   - `@huggingface/transformers` sets a jsdelivr CDN default for ort's `wasmPaths` at import time (1 occurrence in the built chunk, verified). The worker constructs `OnnxWebRuntime` with OUR ort instance and an explicit same-origin `basePath` (`wasm/piper/onnx/`), and RE-ASSERTS `Ort.env.wasm.wasmPaths = PIPER_ONNX_BASE` after engine construction — the synthesis path cannot hit a CDN regardless of import order.
+   - `voiceProvider` is our bytes-provider (ModelStore) — no `HuggingFaceVoiceProvider` anywhere in our path.
+   - Pinned by new source-level regression tests (3) in tests/neural-tts.test.ts: local basePath + post-construction re-assert; build-time import (no runtime dynamic import of piper-tts-web.js); no HF voice provider.
+3. `scripts/fetch-models.mjs` — no longer copies `piper-tts-web.js` into public/wasm/piper (only `piper_phonemize.{wasm,data}` + ort wasm binaries, unchanged); the stale file was deleted from the working tree. Header comment + docs/models.md updated.
+4. `src/speech/piper-tts-web.d.ts` (NEW) — ambient module declaration for the package's used surface (it ships no types).
+
+### Size trade-off (accepted per task instructions)
+- `dist/assets/neural.worker-*.js` = 46,154 kB (~46 MB) — a LAZY worker chunk fetched only when neural TTS is first used; the main bundle stays 57.69 kB (gzip 20.85 kB). Chunk-size warnings acceptable; no silencing hacks.
+- Note: first-ever neural use now pays the worker chunk download+parse instead of a runtime fetch; subsequent uses are warm. ort also emits its own same-origin wasm asset into dist (bundler resolution) — our explicit wasmPaths override keeps the runtime load at /wasm/piper/onnx/.
+
+### Verification
+- Gates local: lint ✅, typecheck ✅, test 204/204 ✅ (25 files), build ✅ (11.0 s; neural worker chunk emitted). CI intentionally not watched.

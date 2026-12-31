@@ -1,8 +1,7 @@
 /**
  * User-adjustable speech rate (issue #18): persisted under the dedicated
  * `speech-rate.v1` key — same dedicated-namespace pattern as `speech.v1`
- * (speech toggle) and `diarization.v1` (diarization toggle); never inside
- * the transcripts / model-cache namespaces.
+ * (speech toggle); never inside the transcripts / model-cache namespaces.
  *
  * Semantics (BA decisions):
  *  - Range 1.0x..2.0x, step 0.05, DEFAULT 1.15 (the pre-#18 feel — at the
@@ -10,8 +9,9 @@
  *  - Stored as a plain decimal string; a garbled/non-numeric stored value
  *    falls back to the default, an out-of-range numeric value is clamped
  *    into [1.0, 2.0] — storage problems never crash (try/catch +
- *    session-only fallback, mirroring read/writeDiarizationEnabled).
- *  - The value is the user's BASE rate R: Speaker 1 = exactly R
+ *    session-only fallback).
+ *  - The value is the user's BASE rate R: the ONE voice for the language
+ *    speaks at exactly R
  *    (Web Speech `utterance.rate = R`, neural `length_scale = 1/R`); the
  *    bounded per-speaker pitch/length-scale factors (#11) stay RELATIVE
  *    multipliers of R (issue #18, AC-5 — migration of the #11 AC-14 fixed

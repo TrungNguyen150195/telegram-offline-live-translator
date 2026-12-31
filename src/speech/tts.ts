@@ -129,9 +129,7 @@ export interface Speaker {
   setEnabled(on: boolean): void;
   /**
    * Speak one finalized translated segment; deduped by segment id.
-   * Issue #30: ALL speakers share the ONE voice for the target language —
-   * the diarized speaker label no longer reaches any TTS module (it stays
-   * on the caption surfaces only).
+   * Issue #30: ALL speakers share the ONE voice for the target language.
    */
   speakFinalized(segmentId: string, text: string, targetLang: Lang): void;
   /** Stop in-flight speech immediately (AC-TTS-4). */

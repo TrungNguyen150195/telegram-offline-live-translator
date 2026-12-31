@@ -360,8 +360,7 @@ export class NeuralTtsSpeaker {
   /**
    * Speak one finalized translated segment (deduped by segment id).
    * Latest-wins queue: a newer final replaces the pending slot (AC issue
-   * #9). Issue #30: the diarized speaker label no longer reaches TTS —
-   * the one voice for the language speaks every segment.
+   * #9). The one voice for the language speaks every segment.
    */
   speakFinalized(segmentId: string, text: string, lang: Lang): void {
     if (!text.trim() || this.spoken.has(segmentId) || this.queuedIds.has(segmentId)) return;
@@ -853,9 +852,8 @@ export function createAdaptiveSpeaker(deps: AdaptiveSpeakerDeps): Speaker {
     speakFinalized(segmentId: string, text: string, lang: Lang): void {
       if (!deps.web.enabled) return;
       if (deps.neural.canSpeak(lang)) {
-        // The neural path — zero network either way. Issue #30: the
-        // diarized speaker label stays on the caption surfaces; TTS speaks
-        // the ONE voice for the language.
+        // The neural path — zero network either way. TTS speaks the ONE
+        // voice for the language.
         deps.neural.speakFinalized(segmentId, text, lang);
         return;
       }

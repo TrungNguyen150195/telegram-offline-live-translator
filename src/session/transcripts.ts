@@ -54,7 +54,6 @@ export function transcriptToCaption(entry: StoredTranscript): Caption {
     translatedText: entry.translatedText,
     provisionalTranslation: null,
     isPartial: false,
-    speakerId: null,
     pair: entry.pair as LangPair,
     generation: 0,
   };

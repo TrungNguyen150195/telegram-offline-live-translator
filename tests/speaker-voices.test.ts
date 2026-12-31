@@ -82,7 +82,7 @@ describe('Web Speech: ONE voice for all speakers (issue #30, AC-b)', () => {
     const { synth, queued } = fakeSynth([DE_A, DE_B]);
     const speaker = createSpeaker({ synth, storage: memoryStorage() });
     speaker.setEnabled(true);
-    speaker.speakFinalized('s1', 'eins', 'de'); // diarization off / unassigned
+    speaker.speakFinalized('s1', 'eins', 'de'); // no speaker label attached
     expect(queued[0].voice?.name).toBe('Anna');
     expect(queued[0].rate).toBe(SPEAK_RATE);
     expect(queued[0].pitch).toBeUndefined();

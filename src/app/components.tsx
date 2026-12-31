@@ -11,9 +11,6 @@ export function CaptionsView({ captions }: { captions: Caption[] }) {
     <ul class="captions">
       {captions.map((c) => (
         <li key={c.id} class={c.isPartial ? 'partial' : ''}>
-          {/* Diarized speaker label (issue #11, AC-2): shown on partial AND
-              final lines; absent when diarization is off/unassigned (AC-4). */}
-          {c.speakerId != null && <span class="speaker">Speaker {c.speakerId}</span>}
           {c.sourceText}
           {/* Provisional (streaming) translation of the still-partial text
               (issue #8, AC-PT-1): dimmed/italic, replaced in place by the
@@ -168,34 +165,8 @@ export function SpeechToggle({
 }
 
 /**
- * "Identify speakers" toggle (issue #11, decision D1): persisted under the
- * dedicated diarization.v1 key, default ON. When OFF, captions render with
- * no speaker label. Issue #30: the label is caption-only — TTS speaks the
- * ONE voice for the language either way.
- */
-export function DiarizationToggle({
-  on,
-  onToggle,
-}: {
-  on: boolean;
-  onToggle: (next: boolean) => void;
-}) {
-  return (
-    <button
-      class={on ? 'diarization-toggle on' : 'diarization-toggle'}
-      aria-pressed={on}
-      aria-label={on ? 'Identify speakers: on' : 'Identify speakers: off'}
-      title="Label each speaker (Speaker 1, 2, …) in the captions — all on-device"
-      onClick={() => onToggle(!on)}
-    >
-      {on ? '👥' : '👤'} Identify speakers
-    </button>
-  );
-}
-
-/**
- * Speech-speed slider (issue #18, AC-1): sits next to the speech/diarization
- * toggles, shows the current value (e.g. "1.3x"), range 1.0x-2.0x step 0.05,
+ * Speech-speed slider (issue #18, AC-1): sits next to the speech toggle,
+ * shows the current value (e.g. "1.3x"), range 1.0x-2.0x step 0.05,
  * disabled while speech is OFF. Applies on the NEXT speak only (no cancel /
  * restart of in-flight audio — enforced by the speakers, not the UI).
  */

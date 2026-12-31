@@ -32,8 +32,8 @@ export type SessionAction =
   | { type: 'PAUSE' }
   | { type: 'RESUME' }
   | { type: 'SWITCH_PAIR'; pair: LangPair }
-  | { type: 'PARTIAL'; segmentId: string; text: string; pair: LangPair; generation: number; speakerId?: number | null }
-  | { type: 'FINAL'; segmentId: string; text: string; pair: LangPair; generation: number; speakerId?: number | null }
+  | { type: 'PARTIAL'; segmentId: string; text: string; pair: LangPair; generation: number }
+  | { type: 'FINAL'; segmentId: string; text: string; pair: LangPair; generation: number }
   | {
       type: 'TRANSLATED';
       segmentId: string;
@@ -108,10 +108,6 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
           // segment (issue #8): partial upserts must not wipe it.
           provisionalTranslation: existing?.provisionalTranslation ?? null,
           isPartial: true,
-          // Speaker label (issue #11): assigned once per segment by the
-          // pipeline's diarizer; null keeps any existing label (and stays
-          // null entirely when diarization is OFF — AC-4).
-          speakerId: action.speakerId ?? existing?.speakerId ?? null,
           pair: action.pair,
           generation: action.generation,
         }),
@@ -119,7 +115,6 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
     }
     case 'FINAL': {
       if (action.generation !== state.generation || action.pair !== state.pair) return state;
-      const existing = state.captions.find((c) => c.id === action.segmentId);
       return {
         ...state,
         captions: upsertCaption(state.captions, {
@@ -127,10 +122,6 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
           sourceText: action.text,
           translatedText: null,
           isPartial: false,
-          // FINAL carries the segment's one dominant speaker label (issue
-          // #11): reuse the label already shown on the partials so the
-          // label is stable across partial -> final for one segment.
-          speakerId: action.speakerId ?? existing?.speakerId ?? null,
           pair: action.pair,
           generation: action.generation,
         }),

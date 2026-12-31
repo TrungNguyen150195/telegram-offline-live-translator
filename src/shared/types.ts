@@ -19,14 +19,6 @@ export interface Caption {
   provisionalTranslation?: string | null;
   /** Partial hypotheses are rendered dimmed/italic (AC-5). */
   isPartial: boolean;
-  /**
-   * On-device diarized speaker identity (issue #11, AC-1): 1-based label
-   * rendered as "Speaker N". null/absent when diarization is disabled
-   * (AC-4: behavior identical to pre-#11) or no speaker could be assigned.
-   * A segment always carries exactly ONE (dominant) label — diarization
-   * never splits a segment (issue #11 edge cases).
-   */
-  speakerId?: number | null;
   /** The language pair this caption was produced under; used to reject stale content. */
   pair: LangPair;
   /** Session state generation at creation time (language switches bump it, AC-8). */
@@ -54,13 +46,6 @@ export interface ModelPackDescriptor {
   sha256: string;
   /** Total size in bytes (from the release manifest, for progress + storage math). */
   bytes: number;
-  /**
-   * Per-pack speaker pin (issue #22, AC-22.7.3, optional): for multi-speaker
-   * voice packs (one VITS model, several audible voices) — the speaker index
-   * of the model's speaker_id_map this pack is pinned to. The pack container
-   * header carries the same pin; this manifest field documents it.
-   */
-  speakerId?: number;
 }
 
 /** Metadata persisted next to an installed pack. */

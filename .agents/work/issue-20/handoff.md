@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #20 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/20)
 - **Branch:** `feat/issue-20-voice-lineup-quality`
-- **Current Stage:** QA
+- **Current Stage:** READY_FOR_MERGE (QA PASS, round 2 — commit 6708cc7)
 - **QA Retry Count:** 1 / 2
 
 ## Coordinator Notes (user decisions, already approved)
@@ -78,7 +78,7 @@ None — all business rules (lineup, sources, quality tiers, vi freeze, release-
 - Re-ran `npm run lint` and `npm run build` after the doc-only fixes — both pass. Current Stage stays **QA** for the AC-12 re-check.
 
 ## QA Verification
-- **Verdict:** FAIL (doc-only; all functional/behavioral ACs PASS — 2 one-line `docs/models.md` defects block AC-12)
+- **Verdict:** PASS (round 2, after Dev fix commit 6708cc7 — round 1 was FAIL, doc-only)
 - **AC Verification Notes:**
 
 | AC | Result | Evidence |
@@ -101,4 +101,13 @@ None — all business rules (lineup, sources, quality tiers, vi freeze, release-
   1. `docs/models.md` line 48 (AC-12): sentence truncated mid-way — restore the closing text and update the size mention to "~63 MB low/medium, ~114–121 MB high" (mirroring the corrected script header).
   2. `docs/models.md` lines 46–48 (AC-12): "the only official de female voice with a medium tier" → reword to e.g. "the official de female voice chosen for its medium tier" (mls also ships medium upstream) or verify-and-cite the voice inventory.
   - Both are doc-only, zero behavior risk. Dev: apply the 2 one-line fixes, commit to the PR branch; QA re-check of AC-12 only.
+
+### QA Round 2 — AC-12-only re-check (commit 6708cc7)
+- **Scope audit:** `git show 6708cc7 --stat` → 3 files, all doc/comment-only: `.agents/work/issue-20/handoff.md`, `docs/models.md`, `scripts/fetch-models.mjs` (both script hunks are inside comments; no executable line, no manifest, no `src/` change). Nothing else changed vs the round-1 review state.
+- **Defect 1 (truncated sentence): FIXED.** `docs/models.md` now reads: "…`tts-en-2` (en_US-ryan-high, M) — each `.onnx` (~63 MB low/medium, ~114–121 MB high) + `.onnx.json` config in one BTPK container." — sentence complete and size wording tier-correct, exactly as recommended.
+- **Defect 2 (exclusivity claim): FIXED.** "the only official de female voice with a medium tier" removed everywhere (docs, script header comment, variant comment, Dev Implementation note) and reworded to "the user-chosen official female medium voice" — accurate and decision-based, no exclusivity claim. Residual nit (non-blocking): the new aside "mls also ships a medium tier but is male" asserts mls's gender, which piper does not publish in any upstream metadata (VOICES.md, onnx.json `dataset` field, samples) — unverifiable either way; recommend neutralizing to "mls also ships a medium tier" or citing a source in a follow-up. Does not affect the AC-12 rationale (kerstin is user-chosen regardless).
+- **Defect 3 (handoff count): FIXED.** "4 changed TTS entries: tts-de, tts-de-2, tts-en, tts-en-2".
+- **Observation (pre-existing, out of PR scope, non-blocking):** the Coordinator/BA note "25hours_single-low — only official vi male" is also loose: upstream `vi/vi_VN` additionally lists `vivos` (x_low only, male per VIVOS dataset). vi is explicitly frozen by this issue and the note is the freeze rationale, so no AC impact.
+- **Re-run (QA, on 6708cc7):** `npm run lint` clean · `npm run build` succeeded (13.1 s). (`npm test` unaffected — zero code paths changed since the round-1 full-suite run: 362/362.)
+- **Round-2 verdict: PASS.** All 12 ACs verified. Stage → READY_FOR_MERGE per repo convention. Remaining release-time actions (outside this PR's merge gate): (1) coordinator/user approval, then upload the 4 rebuilt TTS `.pack` files to the `models-v1` release; (2) human A/B audition of the 4 changed voices (AC-8) before the upload.
   - Minor handoff inaccuracy (no fix required): Dev Implementation says manifest has "3 changed TTS entries" — it is 4 (tts-de, tts-en, tts-de-2, tts-en-2).

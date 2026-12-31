@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #49 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/49)
 - **Branch:** `feat/issue-49-native-llama-plugin`
-- **Current Stage:** DEV
+- **Current Stage:** QA
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -59,9 +59,20 @@
 
 ## Dev Implementation
 - **Root Cause / Design Approach:**
+  - **Runtime (AC-NLM-1..3):** `createNativeLlamaRuntime` (src/mt/llm/nativeLlama.ts) implements the EXISTING `LlmRuntime` interface behind the same injectable factory seam (`kind: 'native'`, new `LlmModelHandle { packId, sha256 }` path-reference load type) — `LlmMtEngine`/`FallbackMtEngine`/prompt-strip-sanitize unchanged. Loads carry ONLY a pack id + sha256 reference; the Swift plugin verifies then MMAPs the sandbox file (`Application Support/Models/<packId>.gguf`) and generates on a serial background queue. Dispose/supersede generation hygiene per AC-NLM-7 (abort + seq guard + disposed guard).
+  - **One-time persist (AC-NLM-4/5, OQ-2/OQ-3):** `NativeModelPersistor` (src/models/nativePersist.ts) hands the verified bytes to the plugin EXACTLY ONCE via chunked base64 (1 MiB chunks — OQ-3 choice); plugin writes `<packId>.gguf.tmp` and publishes by rename only after a native full-file SHA-256 match (CryptoKit, streaming); sidecar digest enables cheap status checks. Idempotent (status check first), single-flight per pack id, interrupted writes leave only a temp file. Hook: `afterPackInstall` add-on after the UNCHANGED #46 verified install (planner/modelGate → App), then `persistLlmPackToNative` deletes the web GGUF bytes and keeps the meta (`ModelStore.deletePackBytes`, OQ-2).
+  - **Selection/chain (AC-NLM-9..12, OQ-1):** `selectLlmEngine` now probes the native llama.cpp plugin FIRST: native LLM → Apple bridge (demoted, intact) → wllama WebGPU → wllama CPU → Bergamot; new `LlmEngineKind` `'llm-native'`, indicator `LLM · Native` in `LLM_ENGINE_LABELS`. Context builds a visible 5-tier native chain when `mtEngineKind === 'llm-native'`; 'llm-webgpu'/'llm-cpu' routing is byte-for-byte unchanged; plain-browser probe is memoized-false per session.
+  - **Flag (AC-NLM-13):** `LLM_MT_ENABLED_DEFAULT` = `VITE_LLM_MT !== 'off'` (ON); opt-out via storage `llm-mt.v1='off'`.
+  - **llama.cpp embedding (OQ-3, disclosed):** C-level call isolated in `ios/App/App/LlamaCppCore.swift` behind `canImport(llama)` — the real llama.cpp C-API implementation (mmap params, chat template, sampler chain, cancellation) compiles in once the SwiftPM product `llama` is vendored into the App target. This environment has NO full Xcode (CLT only), so a clearly-marked `LlamaCppCoreStub` (real mmap(2) of the sandbox file, deterministic echo generation, `isSupported()` reports `core: "llama.cpp-stub"`) keeps the project buildable. Everything else in the plugin surface is fully implemented. Swift files parse-checked (`swiftc -parse` OK); `project.pbxproj` updated (plutil OK). **AC-NLM-15..18 need the vendored real core — device checklist is in the PR body.**
 - **Files Changed:**
+  - New: `src/mt/llm/nativeLlama.ts`, `src/models/nativePersist.ts`, `ios/App/App/LlamaCppPlugin.swift`, `ios/App/App/LlamaCppCore.swift`, `tests/native-llm.test.ts`.
+  - Modified: `src/mt/llm/runtime.ts` (kind 'native' + LlmModelHandle), `src/mt/llm/llmEngine.ts` (additive `loadPackHandle` dep, reference-first load), `src/mt/llm/llmFlag.ts` (default ON), `src/engines/selection.ts` (probeLlamaNative tier + 'llm-native'), `src/engines/context.ts` (label + native chain + corrupt-eviction native parity), `src/models/store.ts` (additive `deletePackBytes`), `src/models/planner.ts` (native-aware readiness + afterPackInstall hook), `src/app/modelGate.ts` (afterPackInstall pass-through + native-aware planning), `src/app/App.tsx` (persist add-on wiring + clearAll native parity), `tests/llm-flag.test.ts`, `ios/App/App.xcodeproj/project.pbxproj`.
+  - Untouched (verified): `src/asr/pipeline.ts` (byte-identical), the #46 streaming download/incremental-checksum code.
 - **Tests Added & Executed:**
-- **GitHub PR:**
+  - `tests/native-llm.test.ts`: 35 headless tests over a scripted `FakeLlamaBridge` driving the REAL runtime/persistor/selection/context code — AC-NLM-1 (contract compat + sanitizer), AC-NLM-2 (no byte payload on load), AC-NLM-3/7 (async generation, dispose/supersede hygiene), AC-NLM-4/5 (chunked atomic persist, idempotency, mid-write interruption, checksum mismatch, single-flight, pack-update re-persist), AC-NLM-6 (offline cold start: zero bytes/reads/network), AC-NLM-8 (clearAll + corrupt-eviction native parity, storage indicator parity), AC-NLM-9/10/11 (selection order, truthful indicator, zero plugin involvement on plain web), AC-NLM-12 (visible cascade Apple→WebGPU→CPU→Bergamot, pivot preserved).
+  - `tests/llm-flag.test.ts` updated to the ON default (AC-NLM-13).
+  - Gates: `npm test` 42 files / **495 tests GREEN** (was 41/460); `npm run lint` ✅; `npm run typecheck` ✅; `npm run build` ✅.
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/50 (Draft; body contains "Closes #49" + device-QA checklist for AC-NLM-15..18). Head: `c2b7d2a` (before the handoff commit).
 
 ## QA Verification
 - **Verdict:** PENDING

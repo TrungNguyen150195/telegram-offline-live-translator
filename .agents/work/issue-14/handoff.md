@@ -75,9 +75,11 @@
 
 ## Dev Implementation
 - **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
+  - **Variant packs (AC-1..AC-6):** `scripts/fetch-models.mjs` now fetches + packs the three secondary voices (`tts-vi-2` vi_VN-25hours_single-low, `tts-de-2` de_DE-eva_k-x_low, `tts-en-2` en_US-ryan-medium) through the SAME BTPK `packFiles`/`writePack` pipeline as the base packs (no packArchive/ModelStore/`loadVoice` changes needed). `neuralTtsPackId(lang, variant)` + `voicePlan` already route them (AC-6: Speaker 1 = variant 0 baseline, wrapping past the model count). The offer UX (AC-5): a new `VariantVoiceOffer` banner (one-time per language, tracked by `VariantOfferPolicy` in src/speech/variantOffer.ts) fires after a second distinct speaker label is voiced; Decline leaves the pitch/length-scale fallback in place; the issue-#10 consent/decline semantics apply (session start never blocks — packs stay out of `requiredPackIds`).
+  - **Diarizer tuning (AC-7..AC-10):** `SAME_SPEAKER_THRESHOLD` 0.5 → 0.35; new per-frame zero-crossing-rate cue (clamped log-ratio term, full weight — it carries the timbre information F0 cannot); F0-spread tracked per segment for the same-speaker decision; `MAX_SPEAKERS = 4`, one-label-per-segment, closest-profile overflow merge and reset semantics unchanged.
+- **Files Changed:** scripts/fetch-models.mjs, src/speech/variantOffer.ts (NEW), src/app/App.tsx (offer trigger + VariantVoiceOffer banner), src/asr/diarization.ts (ZCR + F0-spread + threshold), public/models/manifest.json (tts-<lang>-2 entries), tests/diarization.test.ts, tests/variant-offer.test.ts (NEW)
+- **Tests Added & Executed:** tests/diarization.test.ts (21: adds 190-vs-235 Hz distinct-label fixtures, single-speaker drift bound ≤2 labels over 10 segments, ZCR/F0-spread feature tests), tests/variant-offer.test.ts (3: one-time per-language offer policy). Full suite: **npm test 307 passed (32 files)**; npm run lint clean; npm run typecheck clean; npm run build ok. Verified live: the three variant packs download + pack with real sha256 via `npm run fetch:models` (tts-vi-2 63.1 MB / tts-de-2 20.6 MB / tts-en-2 63.2 MB).
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/12 (`Fixes #14`)**
 
 ## QA Verification
 - **Verdict:** PENDING

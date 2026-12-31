@@ -26,7 +26,7 @@
 - **Root Cause / Design Approach:** `fetchManifestWithLocalOverride` (src/models/planner.ts) only fell through on `DownloadFailed` + `HTTP 404`; a Vite SPA fallback returning 200+HTML made `res.json()` throw inside the override fetch and surfaced as "Unexpected token '<'". Fix: iterate urls with index; on ANY error at a non-last index, debug-log and continue; the LAST url (committed manifest) rethrows so offline/checksum/HTTP error mapping is unchanged. `fetchManifestAt` untouched.
 - **Files Changed:** src/models/planner.ts (fall-through loop, docstring); tests/manifest-override.test.ts (AC-1..AC-5 coverage: 200+HTML fall-through, 404 fall-through, network-reject fall-through, final-URL typed error propagation, override short-circuit); tests/modelGate.test.ts (one assertion updated: offline path now attempts 2 manifest urls before non-blocking offline — mandated by AC-3 fall-through; no-store spy assertions untouched).
 - **Tests Added & Executed:** manifest-override.test.ts 8/8; full suite 363/363 (34 files) — incl. #36 no-store fetch-spy tests passing unmodified; lint clean; tsc --noEmit clean; vite build ok.
-- **GitHub PR:** (draft link added after creation)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/39 (draft)
 
 ## QA Verification
 - **Verdict:** PENDING

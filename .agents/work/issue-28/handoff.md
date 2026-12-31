@@ -99,7 +99,7 @@
   - `tests/neural-tts.test.ts` — 5 new: `isBusy()` lifecycle (synth/play/queue/pre-roll/cancel), `residentStats()` totals, WD-7 wrap (option injection, caller-options preserved, live env passthrough, worker wiring).
   - `tests/app.boot.test.tsx` — 2 new: boot toast + marker cleared; no-marker boot shows no toast.
   - Full suite: **428 tests / 39 files passed**; `npm run lint` green; `npm run typecheck` (tsc --noEmit) green; `npm run build` green (built worker chunk contains the arena option). No regressions to #24/#27/#26/#13/#19/#11/#10 suites.
-- **GitHub PR:** _pending_
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/29 (DRAFT)
 
 ## QA Verification
 - **Verdict:** PENDING

@@ -35,3 +35,13 @@ export class VariantOfferPolicy {
     return this.offered.has(lang);
   }
 }
+
+/**
+ * Offer gate (issue #17, AC-2/AC-3): the variant offer is shown only while
+ * the variant pack is NOT already installed (`variantVoices` counts the
+ * installed voice models for the language — >= 2 means the -2 pack is in).
+ * Pure decision; callers own the policy's one-time slot consumption.
+ */
+export function shouldOfferVariantPack(variantVoices: number, alreadyOffered: boolean): boolean {
+  return variantVoices < 2 && !alreadyOffered;
+}

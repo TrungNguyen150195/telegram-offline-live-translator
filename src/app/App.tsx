@@ -30,6 +30,7 @@ import { createSpeaker } from '../speech/tts';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { createDiarizer, readDiarizationEnabled, writeDiarizationEnabled, type DiarizationStorage } from '../asr/diarization';
 import { VariantOfferPolicy } from '../speech/variantOffer';
+import { decideVariantOffer, installVariantPack } from './variantOfferFlow';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { neuralTtsPackId } from '../models/packIds';
 import type { Lang } from '../shared/types';
@@ -234,19 +235,25 @@ export function App() {
   async function installVariantVoice(): Promise<void> {
     const lang = variantOffer;
     if (!lang) return;
-    const store = new ModelStore(new CacheStoragePackCache(), new Downloader());
-    try {
-      const manifest = await fetchManifestWithLocalOverride(fetch);
-      const pack = manifest.find((p) => p.id === neuralTtsPackId(lang, 1));
-      if (!pack) throw new Error(`Neural voice pack 'tts-${lang}-2' is not in the manifest`);
-      await store.install(pack, (p) => setDownload({ id: pack.id, fraction: p.fraction }));
-      setDownload(null);
-      await refreshNeuralPacks(neuralSpeaker);
-      await refreshStorage();
-    } catch (err) {
-      setDownload(null);
-      setDownloadError(gateErrorMessage(toAppError(err)));
-    }
+    // Issue #17: the download pipeline lives in variantOfferFlow (never
+    // throws — failures come back as { ok: false, error }).
+    const result = await installVariantPack(lang, {
+      fetchFn: fetch,
+      store: new ModelStore(new CacheStoragePackCache(), new Downloader()),
+      onProgress: (id, fraction) => setDownload({ id, fraction }),
+      refresh: async () => {
+        await refreshNeuralPacks(neuralSpeaker);
+        await refreshStorage();
+      },
+    });
+    // Issue #17: BOTH outcomes dismiss the banner. Success (AC-1): the pack
+    // is in, so installed-state suppression takes over. Failure (AC-5): no
+    // stuck offer and no offer+error pair — the actionable error is shown
+    // and the one-time slot stays consumed (a later session may offer again
+    // since the pack is still missing).
+    setDownload(null);
+    setVariantOffer(null);
+    if (!result.ok) setDownloadError(result.error);
   }
 
   async function ensureModels(targetPair: LangPair): Promise<{ ok: boolean; error: string | null }> {
@@ -279,10 +286,20 @@ export function App() {
   const variantOffers = useRef(new VariantOfferPolicy());
   const [variantOffer, setVariantOffer] = useState<Lang | null>(null);
   function offerVariantOnce(lang: Lang): void {
-    if (variantOffers.current.shouldOffer(lang, true)) {
-      variantOffers.current.markOffered(lang);
-      setVariantOffer(lang);
+    // Issue #17 (AC-3): the full gate — #15 base pack + installed variant
+    // state (cross-session suppression; declines stay per-session per the
+    // confirmed UX) + the one-time policy slot — lives in decideVariantOffer
+    // (pure, headless-tested). The slot is consumed only when a banner is
+    // actually shown.
+    if (!decideVariantOffer({
+      baseSpeakable: neuralSpeaker.canSpeak(lang),
+      installedVoices: neuralSpeaker.installedVoices(lang),
+      alreadyOffered: variantOffers.current.wasOffered(lang),
+    })) {
+      return;
     }
+    variantOffers.current.markOffered(lang);
+    setVariantOffer(lang);
   }
 
   async function startSession() {
@@ -355,10 +372,10 @@ export function App() {
         // Issue #14 (AC-5): once a SECOND distinct speaker was voiced, offer
         // the variant voice pack — exactly once per language (Decline keeps
         // the single-voice pitch/length-scale fallback; never re-offered).
-        // Issue #15 (AC-5/AC-6): the offer is meaningful only when the base
-        // tts-<lang> pack is INSTALLED (the neural path is live) — with the
-        // base missing, the existing base-pack offer path handles it instead.
-        if (speakerId !== undefined && speakerId > 1 && neuralSpeaker.canSpeak(parsePair(translatedPair).to)) {
+        // Issues #15 (AC-5/AC-6) + #17 (AC-2/AC-3): the full gate (base pack
+        // installed, variant not already installed, one-time slot) lives in
+        // decideVariantOffer via offerVariantOnce.
+        if (speakerId !== undefined && speakerId > 1) {
           offerVariantOnce(parsePair(translatedPair).to);
         }
       },

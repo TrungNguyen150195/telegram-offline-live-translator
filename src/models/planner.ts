@@ -75,27 +75,30 @@ export async function fetchPackManifest(
  * + real SHA-256 checksums, gitignored); everywhere else the committed
  * `models/manifest.json` is used.
  *
- * Only a 404 ("no local override here") falls through to the next url;
- * network failures and other HTTP errors surface immediately, so the
- * AC-14/AC-15 offline semantics are unchanged (exactly one fetch when
- * offline).
+ * Every URL except the LAST one (the dev override) falls through to the next
+ * url on ANY failure — 404 ("no local override here"), a 200 response with an
+ * HTML/invalid body (SPA fallback), or a network error — with a debug log and
+ * continue (issue #38). The LAST url (the committed manifest) keeps strict
+ * error propagation, so the AC-14/AC-15 offline semantics are unchanged
+ * (exactly one fetch when offline) and final-URL errors map exactly as before.
  */
 export async function fetchManifestWithLocalOverride(
   fetchFn: typeof fetch,
   urls: string[] = [assetUrl('models/manifest.local.json'), assetUrl('models/manifest.json')],
 ): Promise<ModelPackDescriptor[]> {
-  let lastError: unknown;
-  for (const url of urls) {
+  const last = urls.length - 1;
+  for (let i = 0; i < urls.length; i++) {
+    const url = urls[i];
     try {
       return await fetchManifestAt(fetchFn, url);
     } catch (err) {
-      lastError = err;
-      const isMissingLocalOverride =
-        err instanceof AppError && err.code === ErrorCode.DownloadFailed && err.message.endsWith('HTTP 404');
-      if (!isMissingLocalOverride) throw err;
+      if (i === last) throw err;
+      console.debug(
+        `[planner] local-override manifest ${url} unavailable (${err instanceof Error ? err.message : String(err)}); falling through to the committed manifest`,
+      );
     }
   }
-  throw lastError;
+  throw new AppError(ErrorCode.DownloadFailed, 'No manifest urls provided', true);
 }
 
 export interface PlanResult {

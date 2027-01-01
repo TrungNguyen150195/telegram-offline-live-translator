@@ -13,7 +13,11 @@ import {
 import { httpLlmRuntimeProbe, selectEngineMode, webGpuProbe } from '../src/engines/selection';
 import { packsReadyOrOffline } from '../src/models/planner';
 import { translateWithTimings } from '../src/mt/translator';
-import { isLlmPair, LLM_MT_PACK_ID, requiredPackIds, requiredPackIdsForLlm } from '../src/models/packIds';
+import { isLlmPair, resolveLlmMtPackId, requiredPackIds, requiredPackIdsForLlm } from '../src/models/packIds';
+// Issue #57: the runtime chain exercises the RESOLVED LLM pack (rollout
+// gate off -> llm-qwen3-1.7b-q4; the #57 RAM-threshold/override matrix
+// lives in llm-pack-selection.test.ts).
+const RESOLVED_LLM_MT_PACK_ID = resolveLlmMtPackId();
 import { ModelStore } from '../src/models/store';
 import { packFiles } from '../src/models/packArchive';
 import type { MtWorkerLike, MtWorkerOutMsg } from '../src/mt/real';
@@ -79,7 +83,7 @@ const probeFalse = async () => false;
 
 const llmPacks = (): Array<[string, Uint8Array, ModelPackDescriptor['kind'], Lang[]]> => [
   ['tinyasr-de', bytesOf('tinyasr-de'), 'asr', ['de']],
-  [LLM_MT_PACK_ID, bytesOf(LLM_MT_PACK_ID), 'llm', ['de', 'vi']],
+  [RESOLVED_LLM_MT_PACK_ID, bytesOf(RESOLVED_LLM_MT_PACK_ID), 'llm', ['de', 'vi']],
 ];
 const bergamotPivotPacks = (): Array<[string, Uint8Array, ModelPackDescriptor['kind'], Lang[]]> => [
   ['bergamot-de-en', bergamotPack('bergamot-de-en'), 'mt', ['de', 'en']],
@@ -88,8 +92,8 @@ const bergamotPivotPacks = (): Array<[string, Uint8Array, ModelPackDescriptor['k
 
 describe('pack-id derivation (AC-LLM-6)', () => {
   it('requiredPackIdsForLlm: tinyasr-<from> + ONE LLM pack — no Bergamot pivot legs', () => {
-    expect(requiredPackIdsForLlm('de->vi')).toEqual(['tinyasr-de', LLM_MT_PACK_ID]);
-    expect(requiredPackIdsForLlm('vi->de')).toEqual(['tinyasr-vi', LLM_MT_PACK_ID]);
+    expect(requiredPackIdsForLlm('de->vi')).toEqual(['tinyasr-de', RESOLVED_LLM_MT_PACK_ID]);
+    expect(requiredPackIdsForLlm('vi->de')).toEqual(['tinyasr-vi', RESOLVED_LLM_MT_PACK_ID]);
     // the LLM pack serves BOTH directions
     expect(requiredPackIdsForLlm('vi->de')).toContain(requiredPackIdsForLlm('de->vi')[1]);
   });
@@ -122,7 +126,7 @@ describe('selectEngineMode — LLM chain (AC-LLM-5/6/7)', () => {
   it('vi->de picks the LLM path too (same pack, AC-LLM-5)', async () => {
     const store = await storeWith([
       ['tinyasr-vi', bytesOf('tinyasr-vi'), 'asr', ['vi']],
-      [LLM_MT_PACK_ID, bytesOf(LLM_MT_PACK_ID), 'llm', ['de', 'vi']],
+      [RESOLVED_LLM_MT_PACK_ID, bytesOf(RESOLVED_LLM_MT_PACK_ID), 'llm', ['de', 'vi']],
     ]);
     const result = await selectEngineMode(store, 'vi->de', {
       probeRuntime: probeFalse,
@@ -150,7 +154,7 @@ describe('selectEngineMode — LLM chain (AC-LLM-5/6/7)', () => {
       const downloader = { download: async () => bytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
       await new ModelStore(cache, downloader).install(descriptor(id, bytes, kind, langs));
     }
-    await cache.put(`pack:${LLM_MT_PACK_ID}`, new TextEncoder().encode('flipped bits!!'));
+    await cache.put(`pack:${RESOLVED_LLM_MT_PACK_ID}`, new TextEncoder().encode('flipped bits!!'));
     const store = new ModelStore(cache);
     const result = await selectEngineMode(store, 'de->vi', {
       probeRuntime: probeTrue,
@@ -203,7 +207,7 @@ describe('packsReadyOrOffline — LLM set (AC-LLM-6/10)', () => {
     const store = await storeWith([['tinyasr-de', bytesOf('tinyasr-de'), 'asr', ['de']]]);
     expect(await packsReadyOrOffline(store, 'de->vi', { llm: true })).toEqual({
       ready: false,
-      missing: [LLM_MT_PACK_ID],
+      missing: [RESOLVED_LLM_MT_PACK_ID],
     });
     expect((await packsReadyOrOffline(store, 'de->vi')).missing).toEqual([
       'bergamot-de-en',
@@ -341,7 +345,7 @@ describe('manifest + ModelStore packaging (AC-LLM-9)', () => {
   ) as ModelPackDescriptor[];
 
   it('manifest contains the llm-qwen3-1.7b-q4 entry with real coordinates', () => {
-    const pack = manifest.find((p) => p.id === LLM_MT_PACK_ID);
+    const pack = manifest.find((p) => p.id === RESOLVED_LLM_MT_PACK_ID);
     expect(pack).toBeDefined();
     expect(pack!.kind).toBe('llm');
     expect(pack!.langs).toEqual(expect.arrayContaining(['de', 'vi']));
@@ -363,16 +367,16 @@ describe('manifest + ModelStore packaging (AC-LLM-9)', () => {
   });
 
   it('the LLM pack installs/loads through the UNCHANGED ModelStore pipeline', async () => {
-    const bytes = bytesOf(LLM_MT_PACK_ID);
-    const pack = { ...descriptor(LLM_MT_PACK_ID, bytes, 'llm', ['de', 'vi']) };
+    const bytes = bytesOf(RESOLVED_LLM_MT_PACK_ID);
+    const pack = { ...descriptor(RESOLVED_LLM_MT_PACK_ID, bytes, 'llm', ['de', 'vi']) };
     const cache = new FakePackCache();
     const downloader = { download: async () => bytes } as unknown as ConstructorParameters<typeof ModelStore>[1];
     const store = new ModelStore(cache, downloader);
     await store.install(pack);
-    expect(await store.load(LLM_MT_PACK_ID)).toEqual(bytes); // checksum-verified read
+    expect(await store.load(RESOLVED_LLM_MT_PACK_ID)).toEqual(bytes); // checksum-verified read
     // Corrupt entry -> load throws (evicted); selection treats it as missing.
-    await cache.put(`pack:${LLM_MT_PACK_ID}`, new TextEncoder().encode('corrupt'));
-    await expect(store.load(LLM_MT_PACK_ID)).rejects.toThrow();
+    await cache.put(`pack:${RESOLVED_LLM_MT_PACK_ID}`, new TextEncoder().encode('corrupt'));
+    await expect(store.load(RESOLVED_LLM_MT_PACK_ID)).rejects.toThrow();
   });
 });
 

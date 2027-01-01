@@ -66,6 +66,16 @@ export function finalizeText(text: string): string {
 
 export interface MappedPartial {
   text: string;
+  /**
+   * Issue #69 Part 3 (AC-ST-2, ADDITIVE): the STABLE (`open`) words only —
+   * the trailing low-confidence `tail` is withheld. Present for every
+   * partial mapped from a raw tinyasr `partial` event (which always
+   * separates open/tail); empty string when the open part is empty (the
+   * stable-tail mask then retains the previously shown stable text).
+   * The worker protocol and raw event semantics are UNTOUCHED — this field
+   * is derived on the main thread from the same event payload as before.
+   */
+  stableText: string;
 }
 
 export interface MappedFinal {
@@ -96,7 +106,12 @@ export function mapTinyAsrEvents(events: readonly unknown[]): MappedEvents {
     if (!evt || typeof evt.type !== 'string') continue;
     if (evt.type === 'partial') {
       const text = wordsToText([...(evt.open ?? []), ...(evt.tail ?? [])]);
-      if (text) out.partials.push({ text });
+      if (text) {
+        // Issue #69 Part 3 (AC-ST-2): surface the open/tail split additively
+        // (stable = the `open` words). The joined `text` is unchanged —
+        // consumers without the stable-tail feature render exactly as before.
+        out.partials.push({ text, stableText: wordsToText(evt.open) });
+      }
     } else if (evt.type === 'commit' || evt.type === 'replace') {
       const words = evt.words ?? [];
       if (words.length === 0) continue;

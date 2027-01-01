@@ -26,6 +26,8 @@ import {
   FRAGMENT_FLUSH_SILENCE_MS,
 } from './fragmentPolicy';
 import { isFragmentMergeEnabled } from './fragmentFlag';
+import { isAsrRolloverEnabled } from './rolloverFlag';
+import { isStableTailEnabled } from './stableTailFlag';
 
 export interface PipelineDeps {
   /** Factory must wire the callbacks into the engine. */
@@ -86,6 +88,33 @@ export interface PipelineDeps {
    * FRAGMENT_FLUSH_SILENCE_MS (OQ-2 confirmed 10 s).
    */
   fragmentFlushSilenceMs?: number;
+  /**
+   * Issue #69 Part 2 (AC-RO-1) explicit policy override for the silent ASR
+   * rollover: when provided it wins over the kill-switch flag (headless
+   * tests pin the policy deterministically); when absent the flag decides
+   * (isAsrRolloverEnabled — build default + localStorage override, DEFAULT
+   * OFF at merge). With the policy OFF NO rollover timer is armed and every
+   * code path is byte-identical to the pre-#69 behavior.
+   */
+  rollover?: boolean;
+  /**
+   * Issue #69 (AC-RO-2) injectable rollover period; default
+   * ROLLOVER_INTERVAL_MS (600 000 ms ≈ 10 min per the issue).
+   */
+  rolloverIntervalMs?: number;
+  /**
+   * Issue #69 (AC-RO-4) injectable bounded wait for the old engine's
+   * finish-flush during a rollover; default ROLLOVER_FLUSH_TIMEOUT_MS.
+   */
+  rolloverFlushTimeoutMs?: number;
+  /**
+   * Issue #69 Part 3 (AC-ST-1) explicit policy override for the
+   * stable-tail partial mask: when provided it wins over the kill-switch
+   * flag (headless tests pin the policy deterministically); when absent
+   * the flag decides (isStableTailEnabled — DEFAULT OFF at merge). With
+   * the policy OFF partial rendering is byte-identical to pre-#69.
+   */
+  stableTail?: boolean;
 }
 
 /** Generous MT timeout: a hung promise cannot be caught, only raced. */
@@ -96,6 +125,13 @@ export const PROVISIONAL_THROTTLE_MS = 700;
 
 /** Min char-length growth for a partial change to count as "material". */
 const PROVISIONAL_MIN_LENGTH_DELTA = 8;
+
+/**
+ * Issue #69 (AC-RO-2): silent ASR rollover period (~10 min per the issue)
+ * and bounded finish-flush wait (AC-RO-4). Both injectable via deps.
+ */
+export const ROLLOVER_INTERVAL_MS = 600_000;
+export const ROLLOVER_FLUSH_TIMEOUT_MS = 2_000;
 
 /**
  * Issue #24: per-segment bookkeeping caps. A multi-hour session must not
@@ -173,6 +209,15 @@ export class AsrPipeline {
   /** Single reset-on-event silence timer (AC-FRAG-5) — never accumulated. */
   private fragmentFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * Issue #69 Part 2 (AC-RO-2): the SINGLE rollover timer — armed while the
+   * flag is ON and the phase is `recording`, suspended by pause, re-armed on
+   * resume, cleared by stop/dispose, never accumulated. `rolloverInFlight`
+   * suppresses re-entry while a rollover is swapping engines.
+   */
+  private rolloverTimer: ReturnType<typeof setInterval> | null = null;
+  private rolloverInFlight = false;
+
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
     // default for compatibility with existing constructions/tests.
@@ -227,7 +272,10 @@ export class AsrPipeline {
   /** Callbacks capture the pair/generation of THEIR engine instance (AC-8). */
   private wireCallbacks(pair: LangPair, generation: number): AsrCallbacks {
     return {
-      onPartial: (id, text, ts) => this.handlePartial(id, text, ts, pair, generation),
+      // Issue #69 Part 3 (AC-ST-2): the optional stable/unstable split is
+      // forwarded additively — engines that do not provide it (undefined)
+      // keep today's full-text rendering everywhere downstream.
+      onPartial: (id, text, ts, stableText) => this.handlePartial(id, text, ts, pair, generation, stableText),
       onFinal: (id, text, startMs, endMs) =>
         void this.handleFinal(id, text, startMs, endMs, pair, generation),
     };
@@ -238,6 +286,7 @@ export class AsrPipeline {
     const { pair, generation } = this.state;
     this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
     this.dispatch({ type: 'START' });
+    this.armRolloverTimer();
   }
 
   /** Feed one PCM chunk from the capture layer (AC-3). */
@@ -255,10 +304,33 @@ export class AsrPipeline {
     _timestampMs: number,
     pair: LangPair,
     generation: number,
+    stableText?: string,
   ): void {
     if (this.isStale(generation, pair)) return;
     this.deps.latency.markPartialRendered(segmentId);
-    this.dispatch({ type: 'PARTIAL', segmentId, text, pair, generation });
+    if (this.stableTailEnabled() && stableText !== undefined) {
+      // Issue #69 Part 3 (AC-ST-3): the PARTIAL caption renders the STABLE
+      // (open) text only — the unstable tail is withheld until it stabilizes
+      // into a later partial or the FINAL (which always renders in full,
+      // AC-ST-4, via the existing id-keyed upsert).
+      if (stableText) {
+        this.dispatch({ type: 'PARTIAL', segmentId, text: stableText, pair, generation });
+      } else {
+        // Empty stable part: the segment's PREVIOUSLY SHOWN text is retained
+        // (a caption never flashes empty mid-utterance). Nothing shown yet
+        // for a fresh segment => withhold entirely: no caption row, and no
+        // provisional MT pass whose result would drop against a missing
+        // caption (AC-ST-5 scope note in the #69 handoff).
+        const prev = this.state.captions.find((c) => c.id === segmentId);
+        if (!prev) return;
+        this.dispatch({ type: 'PARTIAL', segmentId, text: prev.sourceText, pair, generation });
+      }
+    } else {
+      this.dispatch({ type: 'PARTIAL', segmentId, text, pair, generation });
+    }
+    // Provisional (streaming MT) translations are UNAFFECTED by the mask
+    // (AC-ST-5 recorded decision): they keep translating the FULL partial
+    // text exactly as today.
     this.maybeScheduleProvisional(segmentId, text, pair, generation, false);
   }
 
@@ -415,6 +487,108 @@ export class AsrPipeline {
     return this.deps.fragmentPolicy ?? isFragmentMergeEnabled();
   }
 
+  /** Issue #69 Part 3 (AC-ST-1): kill-switch + explicit dep override. */
+  private stableTailEnabled(): boolean {
+    return this.deps.stableTail ?? isStableTailEnabled();
+  }
+
+  /** Issue #69 Part 2 (AC-RO-1): kill-switch + explicit dep override. */
+  private rolloverEnabled(): boolean {
+    return this.deps.rollover ?? isAsrRolloverEnabled();
+  }
+
+  /**
+   * Issue #69 observability (tests + device QA, AC-RO-6): whether a rollover
+   * is currently swapping engines.
+   */
+  isRolloverInFlight(): boolean {
+    return this.rolloverInFlight;
+  }
+
+  /**
+   * Issue #69 Part 2 (AC-RO-2): arm the SINGLE rollover timer — armed when
+   * the flag is ON and the session is recording (start/resume/switchPair);
+   * the arm-time pair/generation guard in the callback makes any fire after
+   * a pair switch a NO-OP (AC-RO-7, the fragment-flush-timer pattern).
+   * With the flag OFF no timer exists at all (byte-identical, AC-RO-1).
+   */
+  private armRolloverTimer(): void {
+    this.clearRolloverTimer();
+    if (!this.rolloverEnabled()) return;
+    const { pair, generation } = this.state;
+    const intervalMs = this.deps.rolloverIntervalMs ?? ROLLOVER_INTERVAL_MS;
+    this.rolloverTimer = setInterval(() => {
+      if (this.isStale(generation, pair) || this.state.phase !== 'recording') return;
+      void this.requestRollover('timer');
+    }, intervalMs);
+  }
+
+  private clearRolloverTimer(): void {
+    if (this.rolloverTimer !== null) {
+      clearInterval(this.rolloverTimer);
+      this.rolloverTimer = null;
+    }
+  }
+
+  /**
+   * Issue #69 Part 2 (AC-RO-3/4/10): the silent rollover — the SINGLE entry
+   * point behind both the ~10-min timer and any future adaptive trigger
+   * (AC-RO-10 seam: a follow-up can call `requestRollover('adaptive')` with
+   * NO contract change).
+   *
+   * Swaps the ASR engine for the SAME pair WITHOUT switch-pair semantics:
+   * NO `SWITCH_PAIR` dispatch, NO generation bump (a bump would (a)
+   * stale-drop in-flight MT results and (b) make `takeFragmentBuffer`
+   * discard a buffered fragment chain — AC-RO-3), captions / MT context /
+   * fragment buffer / per-segment bookkeeping are all retained.
+   *
+   * Sequence (AC-RO-4): (1) bounded finish-flush of the old engine's open
+   * partial through the EXISTING worker `finish` protocol — the flushed
+   * FINAL flows through the old engine's still-wired callbacks and
+   * finalizes/translates/persists/speaks EXACTLY ONCE (AC-RO-5); on timeout
+   * the open partial is ABANDONED (never re-finalized by the new engine);
+   * (2) `dispose()` the old engine (worker terminated exactly once — the
+   * #68/#49 no-accumulation rule, AC-RO-6); (3) create the new engine for
+   * the SAME pair + generation via the existing `getAsrEngine` dep; audio
+   * arriving before the new engine is ready is buffered by its existing
+   * `pending` queue.
+   *
+   * Returns true iff a rollover actually swapped the engine.
+   */
+  async requestRollover(reason: string): Promise<boolean> {
+    if (this.rolloverInFlight) return false; // no stacking (AC-RO-2)
+    if (this.stopped || this.state.phase !== 'recording') return false; // AC-RO-7
+    if (!this.rolloverEnabled()) return false;
+    const oldEngine = this.engine;
+    if (!oldEngine) return false;
+    const { pair, generation } = this.state;
+    this.rolloverInFlight = true;
+    try {
+      console.debug(`pipeline: silent asr rollover (${reason})`);
+      const flushTimeoutMs = this.deps.rolloverFlushTimeoutMs ?? ROLLOVER_FLUSH_TIMEOUT_MS;
+      try {
+        await withTimeout(
+          oldEngine.flush?.() ?? Promise.resolve(),
+          flushTimeoutMs,
+          `rollover flush did not complete within ${Math.round(flushTimeoutMs / 1000)}s`,
+        );
+      } catch {
+        /* bounded wait elapsed (or flush failed): proceed, open partial abandoned */
+      }
+      // AC-RO-7: a pair switch / stop / dispose landed during the flush wait
+      // — it owns the engine lifecycle; this rollover is a NO-OP (never a
+      // half-swapped engine, never an engine created for a stale phase).
+      if (this.engine !== oldEngine) return false;
+      if (this.stopped || this.state.phase !== 'recording') return false;
+      if (this.state.pair !== pair || this.state.generation !== generation) return false;
+      oldEngine.dispose();
+      this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
+      return true;
+    } finally {
+      this.rolloverInFlight = false;
+    }
+  }
+
   /** Issue #53 observability: live fragment-buffer size (tests + QA checks). */
   fragmentBufferSize(): number {
     return this.fragmentBuffer.length;
@@ -567,6 +741,7 @@ export class AsrPipeline {
     await this.flushFragmentBufferForStop();
     this.stopped = true;
     this.clearFragmentFlushTimer();
+    this.clearRolloverTimer(); // AC-RO-2/7: no orphan rollover timer after stop
     this.resetEphemeralState();
     this.dispatch({ type: 'STOP' });
   }
@@ -584,6 +759,8 @@ export class AsrPipeline {
     // Issue #53 (AC-FRAG-5/6): suspend the silence timer; the buffer is
     // RETAINED (AC-CX-10 parity — resume continues the same chain).
     this.clearFragmentFlushTimer();
+    // Issue #69 (AC-RO-2): suspend the rollover timer too (AC-CX-10 parity).
+    this.clearRolloverTimer();
     if (this.state.phase === 'recording') this.dispatch({ type: 'PAUSE' });
   }
 
@@ -594,20 +771,26 @@ export class AsrPipeline {
       if (this.fragmentBuffer.length > 0) {
         this.armFragmentFlushTimer(this.state.pair, this.state.generation);
       }
+      // Re-arm the (single) rollover timer for the resumed session (AC-RO-2).
+      this.armRolloverTimer();
     }
   }
 
   /** Hot language switch (AC-8): bumps generation, swaps engine, clears captions. */
   async switchPair(pair: LangPair): Promise<void> {
     this.resetEphemeralState(); // in-flight provisional work is stale (AC-PT-4)
+    this.clearRolloverTimer(); // AC-RO-7: a fire during the transition is a NO-OP anyway
     this.dispatch({ type: 'SWITCH_PAIR', pair });
     const generation = this.state.generation;
     this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
     await this.engine.reset();
+    // Re-arm the rollover timer for the NEW pair/generation (AC-RO-7).
+    this.armRolloverTimer();
   }
 
   dispose(): void {
     this.resetEphemeralState();
+    this.clearRolloverTimer(); // AC-RO-2/7: no orphan rollover timer after dispose
     this.engine?.dispose();
     this.engine = null;
   }

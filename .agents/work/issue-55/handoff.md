@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #55 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/55)
 - **Branch:** `feat/issue-55-lookahead-retranslation`
-- **Current Stage:** BLOCKED_ON_CLARIFICATION — AC-LOOK-1 experiment FAILED; OQ-1 escalated to the human (see Dev Implementation)
+- **Current Stage:** BLOCKED_ON_DECISION — OQ-1 resolved (guarded pair-and-split measurement round EXECUTED, round 2 below); recommendation **NO-GO / close #55**; awaiting the human's confirm-to-close
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -93,6 +93,37 @@
 **Recommendation for OQ-1 (human decision):** Option (a) — one-unit-and-split — is the only viable direction (the information flow demonstrably helps: P1/P2/P3 all improve when the model isn't fighting the output contract), BUT it is not reliable enough at 1.7B to ship unguarded. If pursued: implement STRICTLY behind an accept-guard — apply the split to N's caption ONLY when the output is exactly 2 non-empty lines (one per sentence, order-preserved); ANY other shape (1 line, 3+ lines, empty line) → discard the look-ahead result entirely and keep the first-pass caption (failure degrades to status quo, never worse). Budget one more harness round (pair-mode over the full #51 podcast corpus + battery, measuring guarded-application rate); if the guarded success rate is < ~80% on real corpus pairs, drop the issue (option b). Note also: #53's fragment-merge already removes part of the verb-final class, which lowers #55's remaining value.
 
 **Per the mandatory order: implementation (AC-LOOK-2..11) NOT started; no PR opened. Waiting on the OQ-1 decision.**
+
+### OQ-1 resolved → experiment round 2: guarded pair-and-split measurement — EXECUTED, recommendation **NO-GO (close #55)**
+
+**Setup (harness only, no product code).** User resolved OQ-1 to "run the guarded pair-and-split measurement round; ≥~80% guarded success AND accepted-case quality improved-or-equal → GO, else NO-GO + close". Two harness variants of `harness_v8_pair.swift`:
+- **v8 plain** (round-1 wording): user = `Translate each of the following 2 sentences. Output one translation per line, in order:\n<N>\n<N+1>`.
+- **v9 numbered** (`harness_v9_numbered.swift`): user = `Translate each of the following 2 sentences. Reply with exactly two numbered lines, the translation of sentence 1 on line 1 and the translation of sentence 2 on line 2:\n1. <N>\n2. <N+1>`; `1.`/`2.` prefixes stripped before the guard.
+
+**Corpus (49 pairs, deterministic):** (a) `scripts/asr-bench/corpus.json` de clips in committed order as sliding consecutive pairs — 31 de-fleurs + 9 de-podcast (context = previous clip, both arms identical); (b) the 5 de-frag chains — 4 consecutive-fragment pairs + the full chained merged unit ("Und. Und da hatte ich. Noch ein paar. Ja genau. Das war's.") paired with its successor (the #53 merged-unit shape); (c) the 4 reconstructed podcast triples P1–P4. Every pair ran BOTH arms: pair-mode (v8/v9) + first-pass baseline (v7 arm A, same context). Driver + guard: `experiment/guard_pair_experiment.py`; raw data: `experiment/guard_results.jsonl` (v8) / `experiment/guard_results_numbered.jsonl` (v9).
+
+**Guard (as code, in `guard_pair_experiment.py`):** accept ONLY if post-sanitize output has EXACTLY 2 non-empty lines; no CJK glyphs (U+3000–9FF etc.); no meta-commentary opener (`^(here|note|okay|sure|let me|i will|translation|...)\b`); no untranslated echo of the source; no degenerate <2-char line. **Honest limits (documented):** the guard CANNOT verify line↔sentence correspondence (an order/content swap is semantically undetectable headlessly), cannot detect a wrong sentence-boundary split inside a line, and — as measured — cannot detect WRONG-LANGUAGE output (see the English leak below; a Vietnamese-diacritic heuristic would be needed and is proposed if anyone revisits).
+
+**RESULT 1 — format is decisive.** Identical corpus, only the prompt format differs:
+
+| Variant | Guarded success | de-fleurs | de-podcast | de-frag | podcast-triples |
+|---|---|---|---|---|---|
+| v8 plain ("one per line") | **26/49 = 53.1%** | 55% | 67% | 40% | 25% |
+| v9 numbered ("two numbered lines") | **48/49 = 98.0%** | 31/31 | 9/9 | 5/5 | 3/4 |
+
+All 23 v8 rejections were `line-count=1` — the model merges both translations onto one line (the guard catches every one; several merges were also silently LOSSY, e.g. de-fleurs-27+28 dropped most of N, podcast-P4 conflated into a wrong single sentence). The numbered format structurally fixes line separation. The single v9 rejection is podcast-P3: `Bạn là con của Janusch và理论上 là 25% người Pоль. || Bà cụ của bạn đến từ Warschau.` — CJK-glyph guard catch, working as designed.
+
+**RESULT 2 — quality on the 48 accepted v9 cases: NOT improved-or-equal.** Graded line-1 vs the first-pass baseline against the German sources:
+- ~40/48 equivalent (rephrasings, no meaning shift).
+- ~4 better: podcast-P4 `Cha bạn chưa từng gửi cho bạn một cái gì cả.` (ellipsis genuinely completed from N+1 — vs garbage first-pass), de-fleurs-03+04 ("family beaches" correct), de-fleurs-12+13 ("boil" vs "soak"), de-fleurs-29+30.
+- ~4 worse, incl. ONE SEVERE GUARD ESCAPE: **de-fleurs-15+16 line 1 is ENGLISH** (`Greenland was sparsely populated. In the old Norse sagas…`) — passes the guard as specified (2 clean non-empty lines, no CJK/meta); a vi-output language check is missing. Lesser regressions: de-fleurs-14+15 ("Nhà nước Executives" — English leak), de-fleurs-13+14 ("cố vấn"→"trợ lý" drift), de-fleurs-06+07 ("Vua của người nổi tiếng" — wrong).
+- **The target error classes are NOT fixed:** P3 (entity, the flagship) is rejected by the guard — first-pass keeps the wrong "người Hàng"; P1 (verb-final) comes back fluent but HALLUCINATED (`Tôi chắc chắn sẽ đi cùng anh ấy.` — "go along with him" appears nowhere in N/N±1; the v8 run of the same case produced a different, clean, non-hallucinated `Và tôi sẽ chắc chắn như vậy.` — output on elliptical fragments is unstable run-to-run). P2 unchanged-garbled. The de-frag merged-unit case returns the chain translation with one sub-sentence dropped.
+
+**Decision per the agreed rule: NO-GO.** Mechanical guard-success clears the bar only with the numbered format (98%), but the second leg fails: accepted-case quality is a wash (≈4 better / ≈4 worse / 1 severe guard escape), and — decisive — the two defect classes #55 exists for (entity errors, verb-final fragments) are not reliably fixed even when the mechanism works: the entity case is rejected by the guard, and the verb-final case hallucinates content. The measurable upside (occasional ellipsis completion, minor phrasing wins) does not justify ~2× MT compute + a new failure surface (wrong-language output, hallucinated completions, order-swap blind spot) in the production caption path.
+
+**If the human ever revisits:** the only levers the data supports are (a) a bigger instruct model (quality floor, per the #49 0.6B→1.7B precedent), (b) a strengthened guard (Vietnamese-diacritic language check + per-line sanity) — but neither addresses the core finding that Qwen3-1.7B does not reliably USE the extra context to fix entity/verb-final errors in this format. Recommend closing #55 with this data; #53's fragment-merge already covers part of the verb-final class.
+
+**No product code, no PR. Awaiting confirm-to-close.**
 
 ## QA Verification
 - **Verdict:** PENDING (blocked on OQ-1 — no implementation to verify)

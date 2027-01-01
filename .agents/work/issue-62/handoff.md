@@ -37,13 +37,8 @@
 None — the issue's decided business rule (different-missing-pack override supersedes shown/dismissed; same-pack keeps no-re-offer) plus its symmetric application to "override back to default while the default pack is missing" cover all cases above.
 
 ## Dev Implementation
-- **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
-
-## QA Verification
-- **Verdict:** PENDING | PASS | FAIL
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+- **Root Cause / Design Approach:** `NativeLlmOfferGuard` now records `lastOfferedPackId` at `markOffered` time and exposes `resetForPackChange(packId)`, which clears BOTH the `offered` memo and a prior `dismissed` flag whenever `applyLlmPackOverride` resolves a pack id different from the one the session already offered/dismissed. Same-pack selections keep the session-scoped no-re-offer rule (the method is a no-op when the pack id is unchanged). The App's `applyLlmPackOverride` missing-pack branch calls `resetForPackChange(requiredLlmMtPackId())` before `maybeOfferNativeLlm` re-fires for the new pack, so the stale visible banner is replaced, never duplicated.
+- **Files Changed:** `src/app/nativeLlmOffer.ts` (pack-aware guard + resetForPackChange), `src/app/App.tsx` (missing-pack branch resets the guard before re-offering), `tests/native-llm-offer.test.ts` (+4 cases: pack change resets both flags, same-pack dismissal holds, 4B override after 1.7B shown, 1.7B → 4B re-offer after dismissal).
+- **Tests Added & Executed:** `npx vitest run tests/native-llm-offer.test.ts` — 21/21 pass; full suite `npm test` — 48 files / 603 tests green; `npm run typecheck`, `npm run lint`, `npm run build` all clean.
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/63
+- **QA Verification:** pending (stage QA)

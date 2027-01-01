@@ -25,6 +25,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wordCount } from './wer.mjs';
+import { devicePodcastClips } from './device-corpus.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FX = join(HERE, 'fixtures');
@@ -119,10 +120,16 @@ for (const text of FRAGMENTS) {
 // vi read-speech: first 20 unique sentences
 for (const rec of viU.slice(0, 20)) push('vi-fleurs', rec, 'vi');
 
+// device-podcast (round 2, AC-ASR-14): REAL podcast audio captured via the
+// MacBook speaker->mic acoustic chain. Metadata (references + pinned digests)
+// lives in device-corpus.mjs so the manifest stays deterministic/regenerate-safe
+// without the gitignored fixtures.
+clips.push(...devicePodcastClips());
+
 const out = {
-  description: 'Issue #51 fixed ASR benchmark corpus (AC-ASR-1). Audio fetched by fetch-corpus.mjs (gitignored); references committed.',
-  license: 'FLEURS test split, CC-BY-4.0 (https://huggingface.co/datasets/google/fleurs)',
-  generatedBy: 'scripts/asr-bench/corpus.mjs — deterministic TSV-order selection',
+  description: 'Issue #51 fixed ASR benchmark corpus (AC-ASR-1) + round-2 device-podcast class (AC-ASR-14 input). Audio fetched by fetch-corpus.mjs / captured locally (gitignored); references committed.',
+  license: 'FLEURS test split, CC-BY-4.0 (https://huggingface.co/datasets/google/fleurs); device-podcast clips = locally captured podcast audio, not redistributed',
+  generatedBy: 'scripts/asr-bench/corpus.mjs — deterministic TSV-order selection + device-corpus.mjs constants',
   counts: {
     de: clips.filter((c) => c.lang === 'de').length,
     vi: clips.filter((c) => c.lang === 'vi').length,

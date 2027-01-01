@@ -69,3 +69,16 @@ node --experimental-strip-types scripts/asr-bench/run.mjs --arms whisper-small-q
    AC-ASR-13. WASM bring-up is part of the integration step, gated by this report.
 3. **Micro-fragments synthesized** via macOS `say` (see above) — FLEURS contains no
    sub-5-word clips (verified: 0 of 862 de rows).
+
+## Round 2 — device-podcast class (issue #51, AC-ASR-14 input)
+- `device-corpus.mjs` — COMMITTED source of the `device-podcast` corpus class (10 x 25 s
+  REAL podcast clips, MacBook-speaker -> MacBook-mic acoustic capture, 16 kHz mono PCM16).
+  References (whisper-small auto-DRAFTS — see the mandatory caveat in REPORT.md) and each
+  wav's sha256 are pinned as constants here, so `corpus.json` stays deterministic and
+  regenerate-safe WITHOUT the gitignored fixtures; local wavs are re-verified against the
+  pins on every regeneration. `corpus.mjs` imports it and appends the set to the manifest.
+- `run-device.mjs` — round-2 runner, `run.mjs` patterns, device-podcast class only, all 4
+  arms, de only -> `results-device.json` (merges partial `--arms` re-runs).
+- `downstream-device.mjs` — de->vi spot-checks of the device hyps through the round-1
+  `harness_v6_prod` #49 harness (reuse, not re-created) -> `downstream-device.json`.
+- Results + gate verdict: `REPORT.md`, section "Round 2 — device-podcast".

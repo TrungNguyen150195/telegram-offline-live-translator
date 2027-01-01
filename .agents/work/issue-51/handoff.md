@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #51 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/51)
 - **Branch:** `feat/issue-51-bigger-asr`
-- **Current Stage:** QA (benchmark round complete; gate FAILED — integration not started)
+- **Current Stage:** QA (round 2 — device-podcast benchmark complete; gate NO-GO on round-2 evidence, see Dev Implementation Round 2; integration not started)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -120,3 +120,89 @@
 2. `run.mjs` `summarize()` declares the `clips` key twice (the per-clip array overwrites the count) — cosmetic; aggregates unaffected.
 3. whisper arms ran **native arm64, not WASM**, and with greedy (default) decoding — both documented in README/REPORT; the gate fails by 13+ WER points on de, far beyond what beam/quant tuning could plausibly recover for base (small, same config, reaches 10.8% de-fleurs).
 4. No PR this round — matches the dev note (benchmark-only deliverable, gate failed).
+
+---
+
+## Dev Implementation — Round 2 (device-podcast benchmark)
+
+- **Branch:** `feat/issue-51-device-podcast` (off `main`)
+- **Stage:** Benchmark round 2 complete — gate NO-GO on this evidence (reference circularity); integration still NOT started
+- **Round scope honored:** scripts-only; `git diff main -- src` empty (0 lines). No PR existed for round 1; this round ships the round-2 benchmark addendum as a PR for QA review.
+
+### Inputs (all pre-existing, verified — none re-created)
+- `scripts/asr-bench/fixtures/device-podcast/`: `de-podcast-01..10.wav` (25 s, 16 kHz mono PCM16, MacBook-speaker → MacBook-mic acoustic capture) + `de-podcast-01..10.txt` (whisper-small auto-drafts, user-approved as auto-generated references) + `sha256.txt`. All 10 wav digests re-computed and matched `sha256.txt` exactly (and are pinned as committed constants in `device-corpus.mjs`, re-verified on every corpus regeneration).
+- Pinned whisper models `/tmp/whisper-models/ggml-{base,small}-q5_1.bin` — shas recomputed, match README pins (`422f1ae4…`, `ae85e4a9…`).
+- tinyasr packs: reused `public/models/tinyasr-de.pack` + `public/wasm/tinyasr.wasm` (the round-1 ModelStore assets — figured from `run.mjs`, which loads them directly; no fetch needed, nothing missing locally).
+
+### Method
+1. `device-corpus.mjs` (NEW) — committed single source of the `device-podcast` class: 10 clips, references + per-wav sha256 pinned as constants (manifest deterministic + regenerate-safe WITHOUT local fixtures; local wavs digest-verified on regeneration). `corpus.mjs` imports it and appends the set → `corpus.json` now 77 clips (de: 57, vi: 20; bySet adds `device-podcast: 10`). Regenerated twice → byte-identical (sha `8865f1b9…`).
+2. `run-device.mjs` (NEW) — round-2 runner following `run.mjs` patterns (same tinyasr C-API path via `node --experimental-strip-types`, same `whisper-cli` 1.9.6 invocation, same pinned `wer.mjs`, same record/summarize shape), device-podcast class only, de only, all 4 arms → `results-device.json` (merges partial `--arms` re-runs, like run.mjs). Round-1 `results.json` untouched.
+3. `downstream-device.mjs` (NEW) — de→vi spot-checks on the device hyps through the round-1 `harness_v6_prod` #49 harness binary (Qwen3-1.7B-Q4) — reused verbatim, feasible, no blockers → `downstream-device.json` (10 clips × 3 inputs: asr-reference ceiling / tinyasr-beam1 / whisper-small).
+
+### Results (corpus WER, device-podcast class, de)
+| Arm | WER | garbled | p50/p95 latency |
+|---|---|---|---|
+| tinyasr-beam1 (control) | **24.1%** | 1 | 12.4 s / 13.1 s |
+| tinyasr-beam4 | 20.8% (−13.7% rel) | 1 | 13.0 s / 13.4 s |
+| whisper-base-q5_1 | 23.3% (−3.3% rel) | 0 | 0.61 s / 0.81 s |
+| whisper-small-q5_1 | 0.0% — **CIRCULAR** | 0 | 1.0 s / 1.1 s |
+
+**MANDATORY caveat (prominent in REPORT.md): the references are whisper-small auto-drafts** — whisper arms are graded against their own model family's errors (whisper WER optimistically biased, tinyasr WER likely OVERSTATED). whisper-small's 0.0% is the reference circularity, not quality.
+
+### Gate verdict (round 2): **NO-GO for whisper on this evidence**
+- whisper-base: −3.3% relative — fails the ≥30% bar outright.
+- whisper-small: formally −100% relative but DISQUALIFIED as gate evidence by the reference circularity.
+- Established instead: tinyasr degrades 8.9% (FLEURS) → 24.1% (real podcast audio) — the #49 environment is real; beam=4 is a config-only −13.7% rel lever; whisper-base is competitive on conversational speech (unlike read speech). Only an honest whisper-small-vs-tinyasr comparison with HUMAN-verified references can settle the whisper question.
+- vi control: explicitly out of this round (de-only device clips).
+
+### Regression gates (fresh runs, this session)
+| Gate | Result |
+|---|---|
+| `npm test` | PASS — 47 files / 593 tests green (incl. `asr-bench-wer.test.ts`; main advanced past round-1's 538 via other merged issues) |
+| `npm run lint` | PASS |
+| `npm run typecheck` | PASS |
+| `npm run build` | PASS |
+
+### PR
+- `[#51] Round 2 — device-podcast benchmark (real podcast audio, 4 arms)` — refs #51 (no "Closes"), READY for QA.
+
+---
+
+## QA Verification — Round 2 (device-podcast benchmark)
+
+**Verdict: PASS — the NO-GO is trustworthy and correctly derived.** Independently re-derived this session; prose not trusted, everything below re-executed or recomputed from artifacts.
+
+### 1. Independent WER recomputation (fresh `run-device.mjs` re-run, this session)
+- Re-ran `run-device.mjs --arms tinyasr-beam1,whisper-base-q5_1` over the local fixtures and recomputed the corpus WERs from the per-clip distances (independent arithmetic, not trusting the runner's `summarize`):
+  - tinyasr-beam1: recorded **24.1%** — recomputed from fresh per-clip data **24.53%** (dist 118/481). Drift vs recorded = tinyasr WASM nondeterminism (see 3), direction unaffected.
+  - whisper-base-q5_1: recorded **23.3%** — fresh re-run **byte-identical** on all 10 hypTexts, corpus WER exactly **0.232848** — fully deterministic, CONFIRMED.
+  - whisper-small-q5_1: **0.0% — reference circularity**, correctly DISQUALIFIED as gate evidence in REPORT.md/PR (the gate does NOT rest on it; the whisper-base −3.3% rel failure alone decides NO-GO).
+  - Relative improvements recomputed: beam4 vs beam1 = **−13.8% rel** (reported −13.7%, rounding); whisper-base vs beam1 = **−3.4% rel** (reported −3.3%) — both far below the ≥30% AC-ASR-4(a) bar. **NO-GO stands.**
+- Latency figures (control 12.4/13.1 s, beam4 13.0/13.4 s, base 0.61/0.81 s p50/p95) match the recorded results.
+
+### 2. Manifest integrity — VERIFIED
+- All 10 device-podcast wav sha256 digests recomputed from the local fixtures: **10/10 match** the pins committed as constants in `device-corpus.mjs`.
+- `corpus.json` regeneration via `corpus.mjs`: **byte-identical** (deterministic; 77 clips = 32 de-fleurs + 10 de-podcast + 5 de-frag + 20 vi-fleurs + 10 device-podcast).
+
+### 3. Determinism within tolerance
+- tinyasr arms: small per-clip drift on re-run (4/10 clips, corpus WER 24.12% → 24.53%, ±0.4 pt) — same class of nondeterminism as round 1, does not flip any comparison (whisper-base vs control gap is ~0.8 pt, conclusion "roughly TIED" unchanged).
+- whisper arms: fully deterministic (byte-identical hypTexts on re-run).
+
+### 4. Circularity handling — CORRECT
+- The whisper-small 0.0% is explicitly flagged as circular in REPORT.md round-2, results-device.json `referenceCaveat` metadata, the handoff, and the PR body.
+- The gate verdict rests on whisper-base failing criterion (a) (−3.3% rel vs the ≥30% bar), not on the circular 0.0%.
+
+### 5. Fresh regression gates (this session)
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — 47 files / 593 tests green |
+| `npm run lint` | PASS |
+| `npm run typecheck` | PASS |
+| `npm run build` | PASS |
+
+### 6. Defects found (non-blocking)
+1. `downstream-device.json` is **invalid strict JSON**: a literal `\n` (backslash + n, 2 chars) was appended after the final `}` by the writer. Content is intact once the trailing 2 chars are trimmed; all strict parsers reject the file as committed. Fix the writer in a follow-up.
+2. tinyasr beam-1 nondeterminism (±0.4 pt corpus WER across runs) — documented round-1 behavior, no action for this round; noted for future gate runs (report p50/p95 over ≥2 runs if a future gate is close to the bar).
+
+### Round-2 conclusion
+The NO-GO is correctly derived: no whisper arm demonstrates a real ≥30% relative de-WER improvement on device-podcast audio once the reference circularity is discounted; whisper-base is ~tied with the control (−3.4% rel), whisper-small is disqualified as gate evidence, and beam=4 (−13.7% rel) is a config-only lever far under the bar. **Round verdict: PASS; adoption gate: NO-GO — no integration this round, default does not flip.**

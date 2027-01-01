@@ -1,0 +1,196 @@
+{
+  "harness": "harness_v6_prod (de->vi), Qwen3-1.7B-Q4, temp 0.1 — round-1 binaries reused verbatim",
+  "set": "device-podcast",
+  "rows": [
+    {
+      "id": "de-podcast-01",
+      "lang": "de",
+      "reference": "\"Die Schweizer sind sehr höflich.\" \"Du wolltest nicht mal sagen, dass Berlin dreckig ist.\" \"Nein, doch, dabei weiß das jeder.\" \"Bei mir, es ist aus weiß jeder. Doch doch doch, Berlin ist, ne, ich find",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "\"Die Schweizer sind sehr höflich.\" \"Du wolltest nicht mal sagen, dass Berlin dreckig ist.\" \"Nein, doch, dabei weiß das jeder.\" \"Bei mir, es ist aus weiß jeder. Doch doch doch, Berlin ist, ne, ich find",
+          "translation": "-> Các người Thụy Sĩ rất lịch sự. \"Bạn không muốn nói rằng Berlin là dreckig không?\" \"Không, đúng, mọi người đều biết vậy.\" \"Tại tôi, mọi người đều biết vậy. Tuy nhiên, tuy nhiên, Berlin là, đúng, tôi không thấy Berlin là dreckig, nó chỉ có những góc dreckig thôi.\""
+        },
+        "tinyasr-beam1": {
+          "asrText": "Ich habe mal geschrieben: Höflichkeit, Gaudiarum, die Schweizer Höflicher. Ja, die Schweizer sind sehr höflich. Essig mal sagen, dass Berlin dreckig ist. Nicht doch, ich ja. Dabei weiß das jeder. Bei ",
+          "translation": "-> Tôi đã viết: Tinh tế, Gaudiarum, người Thụy Sĩ tinh tế. Có, người Thụy Sĩ rất tinh tế. Dùng nước ép dưa chuột để nói rằng Berlin là đất nước dơ. Không phải vậy, tôi không phải vậy. Nhưng mọi người đều biết như vậy. Tại nhà tôi, mọi người đều như vậy. Tuy nhiên, thật sự, thật sự, thật sự. Berlin l"
+        },
+        "whisper-small-q5_1": {
+          "asrText": "\"Die Schweizer sind sehr höflich.\" \"Du wolltest nicht mal sagen, dass Berlin dreckig ist.\" \"Nein, doch, dabei weiß das jeder.\" \"Bei mir, es ist aus weiß jeder. Doch doch doch, Berlin ist, ne, ich find",
+          "translation": "-> Các người Thụy Sĩ rất lịch sự. \"Bạn không muốn nói rằng Berlin là dreckig không?\" \"Không, đúng, mọi người đều biết vậy.\" \"Tại tôi, mọi người đều biết vậy. Tuy nhiên, tuy nhiên, Berlin là, đúng, tôi không thấy Berlin là dreckig, nó chỉ có những góc dreckig thôi.\""
+        }
+      }
+    },
+    {
+      "id": "de-podcast-02",
+      "lang": "de",
+      "reference": "dann auch. Im Chaos, aber dann hat es auch wieder Ecken, die ich gar nicht so dreckig finde, natürlich im Vergleich zu Zürich. Wobei ich ja sagen muss, ich bin ja auch ein Fan von diesem Entzorgungs-W",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "dann auch. Im Chaos, aber dann hat es auch wieder Ecken, die ich gar nicht so dreckig finde, natürlich im Vergleich zu Zürich. Wobei ich ja sagen muss, ich bin ja auch ein Fan von diesem Entzorgungs-W",
+          "translation": "-> rồi. Trong hỗn loạn, nhưng rồi cũng có những chỗ mà tôi không thấy quá bẩn, đương nhiên so với Zürich. Tuy nhiên, tôi phải nói rằng, tôi cũng là một người yêu thích phong cách này, tôi nói như vậy giờ đây, trong Zürich. Điều này ý là, ví dụ như..."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Dann auch. Ach so. So im Chaos, aber dann hat es auch wieder Ecken, die ich gar nicht so dreckig finde, natürlich im Vergleich zu Zürich. Wobei ich ja sagen muss, ich bin ja auch ein Fan von diesem En",
+          "translation": "-> Và rồi. À vậy. Như vậy, dù có hỗn loạn, nhưng sau đó cũng có những chỗ mà tôi không thấy quá bẩn, đương nhiên so với Zürich. Tuy nhiên, tôi phải nói rằng, tôi cũng là một người yêu thích tình trạng này, tôi vừa nói như vậy, trong Zürich. Điều này có nghĩa là bạn có thể..."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "dann auch. Im Chaos, aber dann hat es auch wieder Ecken, die ich gar nicht so dreckig finde, natürlich im Vergleich zu Zürich. Wobei ich ja sagen muss, ich bin ja auch ein Fan von diesem Entzorgungs-W",
+          "translation": "-> rồi. Trong hỗn loạn, nhưng rồi cũng có những chỗ mà tôi không thấy quá bẩn, đương nhiên so với Zürich. Tuy nhiên, tôi phải nói rằng, tôi cũng là một người yêu thích phong cách này, tôi nói như vậy giờ đây, trong Zürich. Điều này ý là, ví dụ như..."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-03",
+      "lang": "de",
+      "reference": "Papier. Das ist ein großer Kulturschock für euch gewesen. Hier gibt es Bündelis. Was ist das? Genau, die Papiere bündeln, die Zeitungen bündeln, die Bündelis nach draußen stellen.",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Papier. Das ist ein großer Kulturschock für euch gewesen. Hier gibt es Bündelis. Was ist das? Genau, die Papiere bündeln, die Zeitungen bündeln, die Bündelis nach draußen stellen.",
+          "translation": "-> Vải. Đó là một cú sốc văn hóa lớn đối với các bạn. Đây có những bao bì. Điều gì đó? Chính xác, các tờ giấy được bọc, các báo được bọc, các bao bì được đặt ngoài."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Papier, Spüles, Passagierles, Kalender. Okay, die Bündelis. Jetzt bin ich zwar nicht vom Thema, ich weiß, dass du mich das genau gleich das ist ein großer Kulturschock für euch gewesen. Hier gibt es B",
+          "translation": "-> Bìa giấy, bát rửa, bao bì, lịch. Okay, các loại bìa. Hiện tại, dù tôi không thuộc chủ đề này, nhưng tôi biết rằng bạn đã trải qua một cú sốc văn hóa lớn đối với bạn. Đây có các loại bìa. Điều gì đó? Chính xác, các loại giấy bìa, các loại bát rửa, các loại bìa là đặt ra ngoài."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Papier. Das ist ein großer Kulturschock für euch gewesen. Hier gibt es Bündelis. Was ist das? Genau, die Papiere bündeln, die Zeitungen bündeln, die Bündelis nach draußen stellen.",
+          "translation": "-> Vải. Đó là một cú sốc văn hóa lớn đối với các bạn. Đây có những bao bì. Điều gì đó? Chính xác, các tờ giấy được bọc, các báo được bọc, các bao bì được đặt ngoài."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-04",
+      "lang": "de",
+      "reference": "Da verpackt man die Zeitungen oder Karton und stellt das vor die Haustür. Und jede, also ich habe das auch, ein Entsorgungskalender. Ja. Und zum Beispiel am 23. Januar um 9 Uhr musst du die Karton- od",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Da verpackt man die Zeitungen oder Karton und stellt das vor die Haustür. Und jede, also ich habe das auch, ein Entsorgungskalender. Ja. Und zum Beispiel am 23. Januar um 9 Uhr musst du die Karton- od",
+          "translation": "-> Đó là việc đóng gói báo chí hoặc carton và đặt trước cổng nhà. Và mỗi, cũng như tôi cũng có một cuốn lịch phân loại rác. Có. Và ví dụ như ngày 23 tháng 1 năm 9 giờ sáng, bạn phải kiểm tra các bundle carton hoặc giấy tờ. Đó là carton hoặc giấy, không phải hỗn hợp."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Da verpackt man die Zeitungen oder Kardon und stellt das vor die Haustür. Und jeder, ich habe das auch einen Entsorgungskalender. Und zum Beispiel am 23. Januar um 9 Uhr musst du die Karton- oder Papi",
+          "translation": "-> Đó là việc đóng gói báo chí hoặc Kardon và đặt trước cổng nhà. Và mỗi người, tôi cũng có một lịch rác thải. Và ví dụ như ngày 23 tháng 1 năm 9 giờ, bạn phải chứng minh rằng các bao carton hoặc giấy. Và phải là carton hoặc giấy không được trộn lẫn."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Da verpackt man die Zeitungen oder Karton und stellt das vor die Haustür. Und jede, also ich habe das auch, ein Entsorgungskalender. Ja. Und zum Beispiel am 23. Januar um 9 Uhr musst du die Karton- od",
+          "translation": "-> Đó là việc đóng gói báo chí hoặc carton và đặt trước cổng nhà. Và mỗi, cũng như tôi cũng có một cuốn lịch phân loại rác. Có. Và ví dụ như ngày 23 tháng 1 năm 9 giờ sáng, bạn phải kiểm tra các bundle carton hoặc giấy tờ. Đó là carton hoặc giấy, không phải hỗn hợp."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-05",
+      "lang": "de",
+      "reference": "Nein, überhaupt nicht, da kommt der Nachbar. Kommt die Polizei. Ja, wenn's hochkommt, ruft der Nachbar die Polizei an. Da haben wir schon unseren ersten Zuschauerkommentar. Janusz, möchtest du mal nac",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Nein, überhaupt nicht, da kommt der Nachbar. Kommt die Polizei. Ja, wenn's hochkommt, ruft der Nachbar die Polizei an. Da haben wir schon unseren ersten Zuschauerkommentar. Janusz, möchtest du mal nac",
+          "translation": "-> Không, hoàn toàn không, vì có người bạn. Có cảnh sát. Có, khi nó lên cao, người bạn gọi cảnh sát. Chúng ta đã có cái comment đầu tiên. Janusz, bạn có thể lên sân khấu trước đây không? Có. Bạn có thể nói về chủ đề đó không? Và đây là điều gì bạn đã làm hôm qua. Tôi đã thực hiện các cuộc phỏng vấn "
+        },
+        "tinyasr-beam1": {
+          "asrText": "Nee, überhaupt nicht. Da kommt der Nachbar. Da kommt die Polizei. Dann kommt die Polizei. Ja, ja, wenn es hochkommt, ruft der Nachbar die Polizei an. Da haben wir schon unseren ersten Zuschauerkomment",
+          "translation": "-> Không, hoàn toàn không. Có người nhà. Có cảnh sát. Sau đó có cảnh sát. Có, có, khi nó lên cao, người nhà sẽ gọi cảnh sát. Chúng ta đã có sẵn một bình luận từ người xem đầu tiên. Janisch, bạn có thể bước lên sân khấu trước đây không? Bạn có thể nói gì về chủ đề đó? Và đây là những gì bạn đã thực h"
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Nein, überhaupt nicht, da kommt der Nachbar. Kommt die Polizei. Ja, wenn's hochkommt, ruft der Nachbar die Polizei an. Da haben wir schon unseren ersten Zuschauerkommentar. Janusz, möchtest du mal nac",
+          "translation": "-> Không, hoàn toàn không, vì có người bạn. Có cảnh sát. Có, khi nó lên cao, người bạn gọi cảnh sát. Chúng ta đã có cái comment đầu tiên. Janusz, bạn có thể lên sân khấu trước đây không? Có. Bạn có thể nói về chủ đề đó không? Và đây là điều gì bạn đã làm hôm qua. Tôi đã thực hiện các cuộc phỏng vấn "
+        }
+      }
+    },
+    {
+      "id": "de-podcast-06",
+      "lang": "de",
+      "reference": "erzählen möchte und zwar wenn wir die menschen fragen kann ich dir eine frage stellen sagen ganz viele nein ja kann passieren ungefähr 70 prozent der menschen sagen nein das sieht man in den videos na",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "erzählen möchte und zwar wenn wir die menschen fragen kann ich dir eine frage stellen sagen ganz viele nein ja kann passieren ungefähr 70 prozent der menschen sagen nein das sieht man in den videos na",
+          "translation": "-> mình muốn hỏi và nói rõ ràng khi chúng ta hỏi người khác có thể hỏi bạn một câu hỏi và nói rõ ràng rất nhiều người nói không, có thể xảy ra khoảng 70% người nói không, như trong các video này rõ ràng không thấy người nói không."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Erzählen möchte. Und zwar, wenn wir die Menschen fragen: Kann ich dir eine Frage stellen? Sagen ganz viele nein. Kann passieren. Ungefähr 70% der Menschen sagen: Nein, das sieht man in den Videos natü",
+          "translation": "-> Anh muốn kể. Và chính xác hơn, khi chúng ta hỏi người khác: Có thể hỏi anh một câu hỏi không? Nhiều người nói không. Có thể xảy ra. Gần như 70% người nói: Không, như vậy chúng ta không cần phải trình bày nó trong các video."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "erzählen möchte und zwar wenn wir die menschen fragen kann ich dir eine frage stellen sagen ganz viele nein ja kann passieren ungefähr 70 prozent der menschen sagen nein das sieht man in den videos na",
+          "translation": "-> mình muốn hỏi và nói rõ ràng khi chúng ta hỏi người khác có thể hỏi bạn một câu hỏi và nói rõ ràng rất nhiều người nói không, có thể xảy ra khoảng 70% người nói không, như trong các video này rõ ràng không thấy người nói không."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-07",
+      "lang": "de",
+      "reference": "Das kann etwas stressig sein. Und was ich jetzt hier in Zürich erlebt habe, das war so süß, weil, ja, genau die gleiche Menge von Menschen haben uns abgesagt, ja, aber sie haben es lieb gemacht. Sie h",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Das kann etwas stressig sein. Und was ich jetzt hier in Zürich erlebt habe, das war so süß, weil, ja, genau die gleiche Menge von Menschen haben uns abgesagt, ja, aber sie haben es lieb gemacht. Sie h",
+          "translation": "-> Đó có thể là điều gây áp lực. Và điều mà tôi đã trải qua ở Zürich, đó là rất ngọt, bởi vì, đúng như vậy, chính số lượng người cùng nhau đã từ chối chúng ta, nhưng họ đã làm điều đó rất yêu thương. Họ đã nói, không, tôi không thể chịu được nữa. Có, và đó là điều rất chân thành, đó là điều rất đẹp."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Es kann etwas stressig sein. Und was ich jetzt hier in Zürich erlebt habe, das war so süß, weil ja genau die gleiche Menge von Menschen haben uns abgesagt, aber sie haben es lieb gemacht. Sie haben ge",
+          "translation": "-> Nó có thể hơi căng thẳng. Và điều mà tôi đã trải nghiệm ở Zürich này, đó là rất ngọt, bởi vì chính những người cùng số đông như chúng ta đã từ chối chúng ta, nhưng họ đã làm như vậy mà rất yêu thương. Họ đã nói: \"Không, tôi có thể, tôi xin lỗi, tôi cảm thấy như vậy, điều đó rất tuyệt vời.\""
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Das kann etwas stressig sein. Und was ich jetzt hier in Zürich erlebt habe, das war so süß, weil, ja, genau die gleiche Menge von Menschen haben uns abgesagt, ja, aber sie haben es lieb gemacht. Sie h",
+          "translation": "-> Đó có thể là điều gây áp lực. Và điều mà tôi đã trải qua ở Zürich, đó là rất ngọt, bởi vì, đúng như vậy, chính số lượng người cùng nhau đã từ chối chúng ta, nhưng họ đã làm điều đó rất yêu thương. Họ đã nói, không, tôi không thể chịu được nữa. Có, và đó là điều rất chân thành, đó là điều rất đẹp."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-08",
+      "lang": "de",
+      "reference": "Deutschland, die beliebte Aussage ist, ich frage, kann ich dir eine Frage stellen? Ungern. Passiert. Ja, das ist ein schönes Beispiel. Umgerne. Und hier ist es echt, nein, ich bin nicht so gerne vor d",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Deutschland, die beliebte Aussage ist, ich frage, kann ich dir eine Frage stellen? Ungern. Passiert. Ja, das ist ein schönes Beispiel. Umgerne. Und hier ist es echt, nein, ich bin nicht so gerne vor d",
+          "translation": "-> Đức Lan, câu nói nổi tiếng là \"Tôi hỏi, có thể hỏi bạn không? Không muốn. Xảy ra. Có, đó là một ví dụ đẹp. Muốn. Và đây là thật, không, tôi không muốn chụp hình trước máy quay. Có lẽ, nếu bạn không chụp tôi, nhưng cảm ơn.\""
+        },
+        "tinyasr-beam1": {
+          "asrText": "Deutschland, die beliebte Aussage ist: Ich frage: Kann ich dir eine Frage stellen? Ungern. Ja, das ist ein schönes Beispiel, genau. Um gerne. Und hier ist es echt, ne? Ich bin nicht so gerne vor der K",
+          "translation": "-> Đức, câu nói nổi tiếng: Tôi hỏi: Có thể hỏi bạn một câu không? Không muốn. Có, đó là một ví dụ tuyệt vời, chính xác. Tôi rất muốn. Và đây là thật sự, đúng không? Tôi không muốn quá nhiều trước máy quay. Đấy là lỗi của tôi. Cảm ơn. Có thể cô ấy không quay lại được không? Nhưng cảm ơn."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Deutschland, die beliebte Aussage ist, ich frage, kann ich dir eine Frage stellen? Ungern. Passiert. Ja, das ist ein schönes Beispiel. Umgerne. Und hier ist es echt, nein, ich bin nicht so gerne vor d",
+          "translation": "-> Đức Lan, câu nói nổi tiếng là \"Tôi hỏi, có thể hỏi bạn không? Không muốn. Xảy ra. Có, đó là một ví dụ đẹp. Muốn. Và đây là thật, không, tôi không muốn chụp hình trước máy quay. Có lẽ, nếu bạn không chụp tôi, nhưng cảm ơn.\""
+        }
+      }
+    },
+    {
+      "id": "de-podcast-09",
+      "lang": "de",
+      "reference": "Leute, wir kommen zum nächsten Thema, die Sicherheit. Es gibt viele Leute, die geschrieben haben, dass sie sich sehr sicher fühlen, nicht nur das, dass sie richtige Kulturschocks hatten. Julia aus Ita",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Leute, wir kommen zum nächsten Thema, die Sicherheit. Es gibt viele Leute, die geschrieben haben, dass sie sich sehr sicher fühlen, nicht nur das, dass sie richtige Kulturschocks hatten. Julia aus Ita",
+          "translation": "-> Các người, chúng ta đến với chủ đề tiếp theo, an ninh. Có nhiều người đã viết rằng họ cảm thấy rất an toàn, không chỉ là họ đã trải qua những cú shock văn hóa thật sự. Ví dụ như Julia từ Italy, đã viết rằng chỉ một lần mà cô ấy đã khiến mình bị shock sâu sắc."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Leute, wir kommen zum nächsten Thema: Die Sicherheit. Es gibt viele Leute, die geschrieben haben, dass sie sich sehr sicher fühlen. Nicht nur das, dass die richtige Kulturschocks hatten. Julia aus Ita",
+          "translation": "-> Các người thân mến, chúng ta đến với chủ đề tiếp theo: An ninh. Có nhiều người đã viết rằng họ cảm thấy rất an toàn. Không chỉ vậy, còn có những người đã trải qua những cú sốc văn hóa. Ví dụ như Julia từ Italy, hôm nay tối cô đã nói rằng, lần duy nhất khiến tôi cảm thấy rất sốc là khi tôi ở trong"
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Leute, wir kommen zum nächsten Thema, die Sicherheit. Es gibt viele Leute, die geschrieben haben, dass sie sich sehr sicher fühlen, nicht nur das, dass sie richtige Kulturschocks hatten. Julia aus Ita",
+          "translation": "-> Các người, chúng ta đến với chủ đề tiếp theo, an ninh. Có nhiều người đã viết rằng họ cảm thấy rất an toàn, không chỉ là họ đã trải qua những cú shock văn hóa thật sự. Ví dụ như Julia từ Italy, đã viết rằng chỉ một lần mà cô ấy đã khiến mình bị shock sâu sắc."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-10",
+      "lang": "de",
+      "reference": "auf dem Weg zur Uni war. Da sah ich eine Gruppe von Kindern. Es müssen zehn bis 15 Kinder gewesen sein. Fünf oder sechs Jahre alt. Nicht älter. Hand in Hand sind sie mit reflektierenden Jacken. Allein",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "auf dem Weg zur Uni war. Da sah ich eine Gruppe von Kindern. Es müssen zehn bis 15 Kinder gewesen sein. Fünf oder sechs Jahre alt. Nicht älter. Hand in Hand sind sie mit reflektierenden Jacken. Allein",
+          "translation": "-> Trên đường đến trường, tôi thấy một nhóm nhỏ trẻ em. Có thể là 10 đến 15 trẻ em. Tuổi khoảng 5 hoặc 6 tuổi. Không lớn hơn. Họ đi cùng nhau với áo chống nắng. Đi một mình, somewhere đi. Có lẽ đến trường mẫu hoặc trường tiểu học. Tôi đi một mình, không có người theo. Họ dừng lại trước đèn tín hiệu."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Auf dem Weg zur Universe. Da sah ich eine Gruppe von Kindern. Müssen zehn bis 15 Kinder gewesen sein, fünf oder sechs Jahre alt. Nicht älter. Hand in Hand sind sie mit reflektierenden Jacken. Alleine ",
+          "translation": "-> Trên đường đến Universe. Tôi thấy một nhóm trẻ em. Có khoảng 10 đến 15 trẻ em, khoảng 5 hoặc 6 tuổi. Không lớn hơn. Họ đi cùng nhau, đi cùng áo chống nắng. Đi một mình, có lẽ đến trường mẫu hoặc trường tiểu học. Tôi lại nói: đi một mình, không có người theo, họ dừng lại ở đèn tín hiệu."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "auf dem Weg zur Uni war. Da sah ich eine Gruppe von Kindern. Es müssen zehn bis 15 Kinder gewesen sein. Fünf oder sechs Jahre alt. Nicht älter. Hand in Hand sind sie mit reflektierenden Jacken. Allein",
+          "translation": "-> Trên đường đến trường, tôi thấy một nhóm nhỏ trẻ em. Có thể là 10 đến 15 trẻ em. Tuổi khoảng 5 hoặc 6 tuổi. Không lớn hơn. Họ đi cùng nhau với áo chống nắng. Đi một mình, somewhere đi. Có lẽ đến trường mẫu hoặc trường tiểu học. Tôi đi một mình, không có người theo. Họ dừng lại trước đèn tín hiệu."
+        }
+      }
+    }
+  ]
+}\n

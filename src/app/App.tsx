@@ -543,6 +543,12 @@ export function App() {
         // are handed to the native llama.cpp plugin exactly once and the web
         // GGUF copy is deleted (meta kept) — add-on, never blocks the gate.
         afterPackInstall: async (packId) => {
+          // Device-QA defect #3 (issue #49), call-site belt: ONLY the LLM pack
+          // may cross into the native persist (whose OQ-2 step deletes web
+          // bytes). ASR/MT/TTS packs are web-cache-only — persisting one
+          // natively + deleting its web bytes killed the ASR engine on device.
+          // (persistLlmPackToNative now also guards internally.)
+          if (packId !== LLM_MT_PACK_ID) return;
           await persistLlmPackToNative(store, packId);
         },
       },

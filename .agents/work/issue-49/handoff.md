@@ -260,3 +260,24 @@ D1 is genuinely closed (three independent layers, verified in the diff), all pri
 ### Final verdict rationale
 
 The D1 fix implements the exact semantics required (silent no-op on stale pair, both windows covered, UI-level race closure with verified re-enable), adds a real end-to-end regression test over the actual pipeline, introduces no scope creep and no regressions, and all gates are green. Retry budget: 2/2 consumed — this QA round accepts the branch at head `1eabbd8` subject solely to the outstanding AC-NLM-15..18 device checklist.
+
+---
+
+## Dev: REAL llama.cpp core integrated (replaces the stub at runtime)
+
+- **Milestone context:** device QA confirmed the full native chain works (badge "LLM · Native", generations flow through the plugin; stub echo visible). This round replaces ONLY the C-level call behind `canImport(llama)` — the stub stays intact for headless/CI builds without the package.
+- **Package:** `llama.swift` (https://github.com/mattt/llama.swift), pinned **exactVersion 3.3.0** — SwiftPM wrapper that bundles the OFFICIAL llama.cpp prebuilt xcframework: **llama.cpp v1.3.0 (b13865)** — far past the April-2025 Qwen3 support landing, so the `llm-qwen3-0.6b-q4` GGUF is fully supported. Module layout: product `LlamaSwift` does `@_exported import llama`, so the C API module is named **`llama`** and `canImport(llama)` in LlamaCppCore.swift matches as-is. SwiftPM resolution + checksum verification succeeded (SHA-256 of the b13865 xcframework zip verified against the package manifest).
+- **Project changes (ios/App/App.xcodeproj):** XCRemoteSwiftPackageReference `llama.swift` @ 3.3.0 (id 7AB8C023…), XCSwiftPackageProductDependency + PBXBuildFile `LlamaSwift in Frameworks` (ids 7AB8C022/21…), added to the target's packageProductDependencies and the project's packageReferences. `IPHONEOS_DEPLOYMENT_TARGET` bumped 15.0 → **16.4** (package minimum; device QA runs iOS 26 — no user impact). `Package.resolved` committed (pins 3.3.0 / revision 46339e6b).
+- **Real implementation (LlamaCppCore.swift, `canImport(llama)` branch) — written against the ACTUAL b13865 header** (read from the resolved SourcePackages artifact, not from memory):
+  - Load: `llama_model_load_from_file` with `load_mode = LLAMA_LOAD_MODE_MMAP` (the b13865 API replaced the old `use_mmap` bool with `enum llama_load_mode`) — mmap-backed, no full-file read (AC-NLM-2). Context: `n_ctx` from the JS layer (512), n_batch/n_ubatch = n_ctx.
+  - Generation: NEW batch API (`llama_batch_ext_init/add_token/set_pos/set_output_logits` + `llama_process(LLAMA_PROCESS_TYPE_DECODE)`) — the old `llama_batch/llama_decode` are deprecated in b13865; explicit positions, clean KV cache per request (`llama_memory_clear(llama_get_memory(ctx), true)` — the MtEngine contract is stateless per call).
+  - Chat template: `llama_chat_apply_template` with the GGUF-embedded template (equivalent of wllama's `jinja: true`); Qwen3 thinking hard-switch — when the template uses .MetaQwenThink markers, the assistant turn is seeded with an EMPTY think block (mirrors wllama's `enable_thinking: false`); residual reasoning blocks are stripped by the unchanged JS sanitizer (`sanitizeLlmOutput`).
+  - Sampling: sampler chain — `temp` from the request (JS default 0.1, near-greedy) + `dist(LLAMA_DEFAULT_SEED)`; pure greedy at t<=0; stop at `llama_vocab_is_eog`; maxTokens cap (128 from the JS layer); cancellation polled between tokens (AC-NLM-7); still dispatched from the plugin's serial background queue (AC-NLM-3).
+- **Verification:**
+  - `xcodebuild -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS' -allowProvisioningUpdates DEVELOPMENT_TEAM=DDGPCR4HJY CODE_SIGN_STYLE=Automatic build` → **BUILD SUCCEEDED (exit 0)** with the real core compiled in.
+  - Real-path linkage PROVEN: `App.app/Frameworks/llama.framework` embedded (246 exported `_llama_*` symbols, incl. `_llama_model_load_from_file`, `_llama_process`, `_llama_batch_ext_init`); `App.debug.dylib` carries 31 UNDEFINED `_llama_*` symbols (backend_init/free, batch_ext_*, sampler_*, tokenize/piece) — LlamaCppCoreImpl is the compiled branch, and `isSupported()` will now report `core: "llama.cpp"` on device.
+  - Stub path still compiles WITHOUT the package: `swiftc -typecheck ios/App/App/LlamaCppCore.swift` (canImport false → stub branch fully type-checked) — CI/headless builds unaffected; all 523 vitest tests still green, fake bridge untouched.
+- **Behavior notes for device QA (AC-NLM-15..18 re-run with the real core):**
+  - First load after persist: full-file SHA-256 verify (~460 MB, CryptoKit ≈1 s) + mmap model load + KV allocation — expect a few seconds cold; warm loads pay only the hash + mmap setup.
+  - Sampling: temp 0.1 + random `dist` seed (wllama parity — no fixed seed); translations are near-greedy.
+  - KV cache is cleared at the start of every generation (stateless prompts) — memory is bounded by n_ctx=512.

@@ -118,8 +118,6 @@ export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions =
   const nCtx = opts.nCtx ?? NATIVE_LLM_N_CTX;
   let loaded = false;
   let disposed = false;
-  /** Bumped on dispose; an in-flight generation whose seq no longer matches is dropped (AC-NLM-7). */
-  let generationSeq = 0;
 
   const loadFromDisk = async (sha256: string): Promise<void> => {
     // The plugin verifies the sandbox file against sha256 (full-file hash)
@@ -165,7 +163,6 @@ export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions =
     async generate(request: LlmGenerateRequest): Promise<string> {
       if (disposed) throw new Error('native LLM runtime disposed — generation dropped (AC-NLM-7)');
       if (!loaded) throw new Error('LLM runtime not loaded — call load() first');
-      const seq = ++generationSeq;
       try {
         // Inference runs on the native background queue (AC-NLM-3); this
         // await crosses the bridge and never blocks the WKWebView main thread.
@@ -175,10 +172,16 @@ export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions =
           maxTokens: request.maxTokens ?? 128,
           temperature: request.temperature ?? 0.1,
         });
-        // Abandoned generation (dispose / supersede): never surface a result
-        // that left the engine after it was dropped (AC-NLM-7).
-        if (disposed || seq !== generationSeq) {
-          throw new Error('native generation dropped (disposed or superseded)');
+        // Abandoned generation (dispose): never surface a result that left
+        // the engine after it was dropped (AC-NLM-7). Overlapping LIVE
+        // generations are legitimate (provisional + final segment overlap):
+        // the plugin serializes them on its inference queue and each runs
+        // statelessly (full context in the prompt), so a late result is
+        // still valid — only disposal invalidates it. (Device-QA failure
+        // #2 cascade fix: the previous seq-based supersede check turned a
+        // benign overlap into a permanent Bergamot fallback.)
+        if (disposed) {
+          throw new Error('native generation dropped (disposed)');
         }
         return res.text;
       } catch (err) {
@@ -189,7 +192,6 @@ export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions =
 
     dispose(): void {
       disposed = true;
-      generationSeq += 1;
       loaded = false;
       if (!plugin) return;
       // Free the inference task early, then release the native session and

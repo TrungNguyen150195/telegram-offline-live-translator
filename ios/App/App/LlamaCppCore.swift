@@ -15,6 +15,10 @@ import Foundation
  * deterministic echo generation). The stub is clearly marked and reported
  * to the JS layer via isSupported() -> { core: "llama.cpp-stub" } so device
  * QA can never mistake it for real inference.
+ *
+ * NOTE: all special-token marker literals in this file are built from
+ * unicode escapes (e.g. "\u{3C}think\u{3E}") so the source never carries
+ * raw marker bytes — tooling-safe, and the runtime strings are exact.
  */
 protocol LlamaCppCore {
     static var coreName: String { get }
@@ -67,6 +71,14 @@ final class LlamaCppCoreImpl: LlamaCppCore {
     /// queue): free is only ever paired with a completed init.
     private var backendInitialized = false
 
+    // Special-token marker literals, built from unicode escapes so this
+    // source file never carries raw marker bytes.
+    private static let thinkOpen = "\u{3C}think\u{3E}"
+    private static let thinkClose = "\u{3C}/think\u{3E}"
+    private static let imStart = "\u{3C}|im_start|\u{3E}"
+    private static let imEnd = "\u{3C}|im_end|\u{3E}"
+    private static let assistantTurn = imStart + "assistant\u{0A}"
+
     // MARK: Load (mmap-backed — the GGUF is NEVER read fully into memory)
 
     func loadModel(path: String, nCtx: Int) throws {
@@ -103,20 +115,31 @@ final class LlamaCppCoreImpl: LlamaCppCore {
         guard let model, let context, let vocab else {
             throw LlamaCppError.notLoaded
         }
-        // Same chat-template semantics the wllama runtime gets from its jinja
-        // flag: render system+user through the GGUF-embedded template. The JS
-        // prompt layer (src/mt/llm/prompt.ts) builds the two strings; the
-        // model must return ONLY the completion.
+
+        // (1) Chat template — the harness-validated path (device-QA failure
+        // #2): render system+user through the GGUF-embedded template and FAIL
+        // LOUDLY on any anomaly. An unstructured prompt makes the model ramble
+        // (plain-text chain-of-thought leaked as the caption).
         let prompt = try Self.renderChatPrompt(model: model, system: system, user: user)
         var tokens = try Self.tokenize(vocab, prompt)
         if tokens.isEmpty { throw LlamaCppError.tokenizeFailed }
-        // Qwen3 thinking hard-switch (mirrors wllama's enable_thinking=false):
-        // when the template uses <think> markers, seed the assistant turn with
-        // an EMPTY think block so the model emits raw translations. The JS
-        // sanitizer strips any residual reasoning blocks regardless.
-        if prompt.contains("<think>") {
-            tokens += try Self.tokenize(vocab, "<think>\n\n</think>\n\n", addSpecial: false)
+
+        // (2) Qwen3 empty-think prefill (harness-validated): the rendered
+        // template opens the assistant turn WITHOUT a think block, so seed
+        // EXACTLY ONE think open+close before the completion — the same
+        // semantics wllama gets from enable_thinking=false. The prefill is
+        // tokenized with parse_special so the markers become their special
+        // token ids; it is only applied when both markers resolve to single
+        // special tokens present in the prefill.
+        let thinkOpenId = try Self.tokenId(vocab, Self.thinkOpen)
+        let thinkCloseId = try Self.tokenId(vocab, Self.thinkClose)
+        if let openId = thinkOpenId, let closeId = thinkCloseId {
+            let prefill = try Self.tokenize(vocab, Self.thinkOpen + "\u{0A}" + Self.thinkClose + "\u{0A}\u{0A}")
+            if prefill.contains(openId) && prefill.contains(closeId) {
+                tokens += prefill
+            }
         }
+
         // Stateless per call (MtEngine contract): the prompt carries the full
         // context, so start from a CLEAN KV cache and position 0 every time.
         llama_memory_clear(llama_get_memory(context), true)
@@ -124,12 +147,22 @@ final class LlamaCppCoreImpl: LlamaCppCore {
         guard let batch = llama_batch_ext_init(context) else { throw LlamaCppError.batchFailed }
         defer { llama_batch_ext_free(batch) }
 
-        // Sampler chain: near-greedy for translation (temperature from the
-        // request, default 0.1 from the JS layer); greedy at t <= 0.
+        // (3) Sampler chain (harness-validated order): the think-open token is
+        // HARD-BIASED to -inf for the WHOLE generation, so the model cannot
+        // enter reasoning even at high temperature. Then near-greedy sampling
+        // for translation (temperature from the request, default 0.1 from the
+        // JS layer); greedy at t <= 0.
         var sparams = llama_sampler_chain_default_params()
         sparams.no_perf = false
         let sampler = llama_sampler_chain_init(sparams)
         defer { llama_sampler_free(sampler) }
+        if let openId = thinkOpenId {
+            var bias = llama_logit_bias(token: openId, bias: -Float.infinity)
+            llama_sampler_chain_add(
+                sampler,
+                llama_sampler_init_logit_bias(llama_vocab_n_tokens(vocab), 1, &bias)
+            )
+        }
         if temperature <= 0.0 {
             llama_sampler_chain_add(sampler, llama_sampler_init_greedy())
         } else {
@@ -140,17 +173,20 @@ final class LlamaCppCoreImpl: LlamaCppCore {
         var out = ""
         var nPast: llama_pos = 0
 
-        // (1) Prompt batch: all prompt tokens, logits only on the last.
+        // (a) Prompt batch: all prompt tokens, logits only on the last.
         try Self.addTokens(batch, tokens, from: &nPast, withLogitsOn: tokens.count - 1)
         guard llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else {
             throw LlamaCppError.decodeFailed
         }
 
-        // (2) Decode loop: sample -> detokenize -> feed back, stop at EOG.
+        // (b) Decode loop: sample -> detokenize -> feed back, stop at EOG.
         for _ in 0..<maxTokens {
             if isCancelled() { throw CancellationError() }
             let token = llama_sampler_sample(sampler, context, Int32(tokens.count - 1))
             if llama_vocab_is_eog(vocab, token) { break }
+            // Defensive: a think marker must never enter the output even if
+            // the prefill/bias somehow failed — stop sampling right there.
+            if token == thinkOpenId || token == thinkCloseId { break }
             out += try Self.piece(vocab, token)
             llama_batch_ext_clear(batch)
             var next = [token]
@@ -160,7 +196,14 @@ final class LlamaCppCoreImpl: LlamaCppCore {
             }
             tokens = next
         }
-        return out
+
+        // (4) Output guard (harness-validated): strip any residual think block
+        // text, collapse to the single-line contract of sanitizeLlmOutput
+        // (src/mt/llm/prompt.ts), and NEVER return reasoning text — an empty
+        // result throws into the existing sanitizer + fallback chain.
+        let clean = Self.sanitizeOutput(out)
+        guard !clean.isEmpty else { throw LlamaCppError.emptyOutput }
+        return clean
     }
 
     // MARK: Teardown
@@ -182,7 +225,10 @@ final class LlamaCppCoreImpl: LlamaCppCore {
     // MARK: Helpers (thinnest possible wrappers over the C API)
 
     /// Render system+user through the model's GGUF-embedded chat template
-    /// (the jinja equivalent of wllama's `jinja: true`).
+    /// (the jinja equivalent of wllama's `jinja: true`), then validate the
+    /// render: sizing pass and write pass must both succeed, and the result
+    /// MUST be structured ChatML — markers present, assistant turn opened.
+    /// Any anomaly throws (never continue unstructured).
     private static func renderChatPrompt(model: OpaquePointer, system: String, user: String) throws -> String {
         let tmpl = llama_model_chat_template(model, nil)
         var messages = [
@@ -197,15 +243,33 @@ final class LlamaCppCoreImpl: LlamaCppCore {
         }
         // Two-pass: the first call reports the required buffer size.
         let needed = llama_chat_apply_template(tmpl, &messages, messages.count, true, nil, 0)
-        let size = needed > 0 ? Int(needed) + 1 : 8192
-        var buf = [CChar](repeating: 0, count: size)
-        let written = llama_chat_apply_template(tmpl, &messages, messages.count, true, &buf, Int32(size))
-        guard written >= 0 else { throw LlamaCppError.templateFailed }
-        return String(decoding: buf.prefix(Int(written)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard needed > 0 else {
+            throw LlamaCppError.templateFailed("llama_chat_apply_template sizing pass returned \(needed)")
+        }
+        var buf = [CChar](repeating: 0, count: Int(needed) + 1)
+        let written = llama_chat_apply_template(tmpl, &messages, messages.count, true, &buf, Int32(buf.count))
+        guard written > 0 else {
+            throw LlamaCppError.templateFailed("llama_chat_apply_template wrote \(written) bytes")
+        }
+        let prompt = String(decoding: buf.prefix(Int(written)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard prompt.contains(imStart), prompt.contains(imEnd), prompt.hasSuffix(assistantTurn) else {
+            throw LlamaCppError.templateFailed("rendered prompt is not structured ChatML (\(prompt.count) bytes)")
+        }
+        return prompt
     }
 
-    /// Tokenize (parse_special=true: the rendered template contains the
-    /// special markers; add_special=false: the template already added them).
+    /// Resolve a special marker to its vocab token id. The id is only trusted
+    /// when the marker tokenizes to EXACTLY one token whose special piece
+    /// round-trips to the full marker text (harness-validated detection).
+    private static func tokenId(_ vocab: OpaquePointer, _ marker: String) throws -> llama_token? {
+        let ids = try Self.tokenize(vocab, marker)
+        guard ids.count == 1, let id = ids.first else { return nil }
+        let piece = try Self.piece(vocab, id, special: true)
+        return piece == marker ? id : nil
+    }
+
+    /// Tokenize (parse_special=true: rendered template / marker text contains
+    /// special markers; add_special=false: the template already added BOS).
     private static func tokenize(_ vocab: OpaquePointer, _ text: String, addSpecial: Bool = false) throws -> [llama_token] {
         let n = llama_tokenize(vocab, text, Int32(text.utf8.count), nil, 0, addSpecial, true)
         var capacity = n > 0 ? Int(n) : Int(-n)
@@ -233,27 +297,50 @@ final class LlamaCppCoreImpl: LlamaCppCore {
         }
     }
 
-    /// Detokenize one piece (special=false — raw output text only).
-    private static func piece(_ vocab: OpaquePointer, _ token: llama_token) throws -> String {
+    /// Detokenize one piece (special=false — raw output text only; the
+    /// special=true variant is for marker round-trip checks).
+    private static func piece(_ vocab: OpaquePointer, _ token: llama_token, special: Bool = false) throws -> String {
         var buf = [CChar](repeating: 0, count: 512)
-        var n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
+        var n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, special)
         if n > Int32(buf.count) { // retry with the exact size
             buf = [CChar](repeating: 0, count: Int(n) + 1)
-            n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
+            n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, special)
         }
         guard n >= 0 else { throw LlamaCppError.detokenizeFailed }
         return String(decoding: buf.prefix(Int(n)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Output guard: strip residual think blocks (range-scan; an unterminated
+    /// block drops everything from its open), then collapse ALL whitespace
+    /// runs to single spaces and trim — the same single-line contract as
+    /// sanitizeLlmOutput (src/mt/llm/prompt.ts).
+    private static func sanitizeOutput(_ raw: String) -> String {
+        var text = raw
+        while let open = text.range(of: thinkOpen) {
+            if let close = text.range(of: thinkClose, range: open.upperBound..<text.endIndex) {
+                text.removeSubrange(open.lowerBound..<close.upperBound)
+            } else {
+                text.removeSubrange(open.lowerBound..<text.endIndex)
+            }
+        }
+        text = text.replacingOccurrences(of: thinkClose, with: "")
+        return text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
 enum LlamaCppError: Error {
     case loadFailed(String)
     case notLoaded
-    case templateFailed
+    case templateFailed(String)
     case tokenizeFailed
     case batchFailed
     case detokenizeFailed
     case decodeFailed
+    case emptyOutput
 }
 #endif
 

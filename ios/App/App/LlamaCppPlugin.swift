@@ -81,9 +81,11 @@ public class LlamaCppPlugin: CAPPlugin, CAPBridgedPlugin {
         defer { cancelLock.unlock() }
         generationCounter += 1
         currentGenerationId = generationCounter
-        // Supersede: a newly issued generation cancels the previous one
-        // (AC-NLM-7 — frees the compute early).
-        if currentGenerationId > 1 { cancelledGenerationIds.insert(currentGenerationId - 1) }
+        // NO supersede-cancel here: overlapping live generations (provisional
+        // + final segments, self-test during a session) are legitimate and
+        // each completes statelessly — the plugin's serial inference queue
+        // orders them and the pipeline owns stale-drop semantics (AC-8).
+        // Only explicit abort(id)/dispose() flag-cancel a generation.
         return currentGenerationId
     }
 

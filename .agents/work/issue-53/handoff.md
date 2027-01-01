@@ -59,7 +59,45 @@
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/54 (DRAFT — "[#53] fragment-merge policy: stop translating micro-fragments solo", Closes #53, device checklist for AC-FRAG-12 in the body)
 
 ## QA Verification
-- **Verdict:** PENDING
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+
+**QA stage:** Independently re-derived from the diff (`38284e3` merge-base → head `da31258`, PR #54) and the actual code/tests — prose not trusted.
+
+### Verdict: **PASS**
+
+### Per-AC verification
+
+| AC | Verdict | Evidence (re-derived from diff/code/tests) |
+|----|---------|--------------------------------------------|
+| AC-FRAG-1 | PASS | `src/asr/fragmentPolicy.ts`: pure exported `isFragmentSegment(text, durationMs?)` = `fragmentWordCount ≤ 4 AND (duration === undefined OR < 2000)`; constants exported. `segmentDurationMs` defined ONLY when BOTH bounds are non-null AND ordered (`endMs < startMs → undefined`) — the mixed-clock `endMs ?? now()` fallback is **removed** (`real.ts` forwards `f.startMs/f.endMs` AS REPORTED, null allowed; comment in `engine.ts` documents the widened contract). Tests: 4→5 words, 1999→2000 ms, unknown duration, the 4 #49 fragments classify exactly, 6-word residual class OUT, multi-line normalization. |
+| AC-FRAG-2 | PASS | `handleFinal`: FINAL caption is dispatched (`dispatch FINAL`) BEFORE the fragment check → source-only caption with `translatedText: null`; the fragment branch then `provisional.delete` + `bufferFragment` + return — no MT call, no context push, no `onTranslated` (test asserts all three zero + `translatedText: null` caption). Bounded by `FRAGMENT_BUFFER_MAX_COUNT=3`/`FRAGMENT_BUFFER_MAX_CHARS=120` (both cap tests present). Empty FINAL short-circuits at the pre-existing empty gate (never buffered — tested). |
+| AC-FRAG-3 | PASS | Merge path: `takeFragmentBuffer` + merged unit `toSentenceLine(chain + ' ' + text)` → ONE `translateFinalUnit` call. Test asserts: exactly 2 `translateWithTimings` calls (= ONE unit, two pivot legs, de→vi), leg inputs carry the merged sentence, merged translation under the NEXT segment's id, `onTranslated` EXACTLY ONCE with merged sourceText, `contextSentences()` = `[merged]` (fragment never pushed separately — AC-CX-11 semantics for the merged unit), fragment caption REMAINS `translatedText: null` (OQ-1 KEEP CAPTION). First-segment case: merged unit gets empty context, is the only context entry. MT failure of a merged unit → visible banner via existing taxonomy, merged sentence STAYS in context. |
+| AC-FRAG-4 | PASS | Consecutive fragments accumulate (`bufferFragment` push); 3-fragment chain translates as ONE merged unit on the next final; count-cap overflow (4th fragment) flushes the accumulated FOUR as one as-is unit under the FIRST fragment's id, buffering restarts empty; chars cap (120) also flushes (tested with real 4-word fragments). |
+| AC-FRAG-5 | PASS | SINGLE `fragmentFlushTimer`, `armFragmentFlushTimer` clears-then-sets (reset-on-event, no accumulation — tested), bound injectable (`fragmentFlushSilenceMs` dep, default 10 000), flush routes through the normal guarded path (timeout guard, taxonomy); merge cancels the pending timer (tested). Timer callback additionally checks `isStale` + `phase === 'recording'`. |
+| AC-FRAG-6 | PASS | **Stop ordering verified in code**: `stop()` AWAITS `flushFragmentBufferForStop()` BEFORE `this.stopped = true` — `flushFragmentBuffer` checks `this.stopped`, so the stop-time flush cannot be dropped by the stop flag; the test asserts the flushed unit's `onTranslated` lands (`spoken` populated) with the merged chain under the first fragment's id. `switchPair`/`dispose` → `resetEphemeralState` discards buffer + timer (switch test: buffer 0, timer advance → zero MT calls — AC-8 by construction; dispose: zero MT). `pause` clears the timer + RETAINS the buffer; `resume` re-dispatches + re-arms (tested: suspended through 3× bound, flushes after resume). |
+| AC-FRAG-7 | PASS | `onTranslated` fires exactly-once per merged/flushed unit (merged: under the next id; flush: under the first fragment's id — both asserted); never for a buffered fragment alone. TTS sees only real translations — AC-TTS-2 extended, not weakened. |
+| AC-FRAG-8 | PASS | OQ-1 KEEP CAPTION: the buffered fragment's caption stays source-only after the merge (asserted in the merge test); no new reducer action, no caption withdrawal anywhere in the diff. |
+| AC-FRAG-9 | PASS (with one metric-honesty discrepancy, see below) | `scripts/asr-bench/fragment-sim.mjs` + `fragment-sim.json`: deterministic (re-ran — byte-identical output), records before = 47 solo translations incl. 5 solo-fragment (de-frag-01..05, the exact #49 class) / after = 0 per the recorded metric, with the cap-flush chains honestly recorded ([frag-01..04] cap-flushed as ONE unit, [frag-05] flushed at end). Constants justified from the #49 data in code comments + handoff; the 10 podcast-class clips are never buffered (≥ 6 words by selection). |
+| AC-FRAG-10 | PASS | Pre-#53 suites run UNCHANGED: the only test-file delta is a **type-only** widening in `tests/real-asr.test.ts` (`start: number` → `number \| null` + comment — assertion logic untouched; verified by diffing all removed lines under `tests/`). `vitest.config.ts` pins `VITE_ASR_FRAGMENT_MERGE: 'off'` so ambient-flag suites are byte-identical. Throttle/material gate/partials of fragments unchanged (tested), timeout guard shared (ONE guard per unit — code verified: single `withTimeout` in `translateFinalUnit`), stale-drop + exactly-once inside the guarded block (`isStale` before dispatch), bounded bookkeeping (fragment buffer independent + capped). |
+| AC-FRAG-11 | PASS | Kill-switch = exact house `llmFlag` pattern (`src/asr/fragmentFlag.ts`: default ON, storage `asr-fragment-merge.v1` wins over build default, `VITE_ASR_FRAGMENT_MERGE=off` pin, throwing-storage safe); policy OFF = solo translation byte-identical (tested); `fragmentPolicy` dep override for deterministic tests. Suite: **46 files / 568 tests green** (30 new tests; file count = 45 pre-existing + 1 new — the handoff's "45 files" prose undercounts by one; test count matches). lint/typecheck/build ✅ fresh. |
+| AC-FRAG-12 | NOT VERIFIED (device-only; correctly NOT claimed) | PR #54 body has the device checklist with ALL boxes UNCHECKED (10-min session, taxonomy re-run, garble-class unchanged, verb-final rejoin, zero added latency, kill-switch on device, pair switch mid-buffer). Draft status: YES. |
+
+### PR metadata
+Title `[#53] fragment-merge policy: stop translating micro-fragments solo` ✅ (starts with `[#53]`); body contains `Closes #53` ✅ + device-QA checklist (AC-FRAG-12, unchecked) ✅; isDraft: true ✅; head OID = `da31258…` = the verified commit ✅.
+
+### Regression Suite Status (fresh runs, this session)
+
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — **46 files / 568 tests green** (538 pre-existing + 30 new; matches dev's test count, file count undercounted by 1 in the handoff prose) |
+| `npm run lint` | PASS (exit 0) |
+| `npm run typecheck` (`tsc --noEmit`) | PASS (exit 0) — confirms the `onFinal` number \| null widening propagated cleanly to every implementer/caller (no other src implementers exist besides `real.ts` + the pipeline wiring; mock/tests compatible) |
+| `npm run build` (vite) | PASS (~13 s) |
+
+### Discrepancies / observations (non-blocking)
+
+1. **fragment-sim metric honesty (recommend a follow-up label fix):** `fragment-sim.json` hardcodes `after.soloFragmentTranslations = 0` while its own `flushedChainSizes` record shows `de-frag-05` flushed **ALONE** at session end — under the policy (OQ-3 translate-as-is) that IS a best-effort solo-fragment translation. The "47 → 0" headline is therefore accurate only under the definition "no *uncontrolled* solo fragment translation"; the honest headline is "47 → 1, and that 1 is an explicitly labeled best-effort end-of-session flush" (exactly what AC-FRAG-12's device taxonomy asks to be labeled). The chain composition is recorded honestly in the artifact; only the scalar is idealized. No pipeline code affected.
+2. **Handoff prose file count:** "45 files / 568 tests" — actual is 46 files (45 + the new suite). Test count correct.
+3. **Coverage notes (acceptable, for the record):** (a) no explicit policy-ON pipeline test for a lone full sentence translating immediately — covered implicitly (every merge-anchor final in the suite is a full sentence that translates with zero buffering) plus the byte-identical pre-#53 suites; (b) no policy-ON test for an in-flight MERGED translation dropped by a generation bump — the stale-drop code is the verbatim-extracted `translateFinalUnit` shared with (and covered by) the pre-#53 suites, and the buffer-side stale checks are tested (switchPair test advances the timer → zero MT calls). Both are belt-and-braces gaps, not defects.
+4. A duplicate/late FINAL for an id already sitting in the fragment buffer would buffer it twice (no dup-guard in `handleFinal` — pre-existing behavior for plain finals too, where a duplicate would re-translate; caption upsert keeps the UI sane). Unchanged risk class, noted only.
+
+**Verdict: PASS** — AC-FRAG-12 device QA remains the outstanding precondition per the PR checklist.

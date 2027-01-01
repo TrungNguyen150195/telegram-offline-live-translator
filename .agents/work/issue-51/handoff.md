@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #51 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/51)
 - **Branch:** `feat/issue-51-bigger-asr`
-- **Current Stage:** QA (benchmark round complete; gate FAILED — integration not started)
+- **Current Stage:** QA (round 2 — device-podcast benchmark complete; gate NO-GO on round-2 evidence, see Dev Implementation Round 2; integration not started)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification

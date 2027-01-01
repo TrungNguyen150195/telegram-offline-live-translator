@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #53 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/53)
 - **Branch:** `feat/issue-53-fragment-merge`
-- **Current Stage:** BA
+- **Current Stage:** DEV
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -41,7 +41,7 @@
   - **Edge cases to test/verify:** fragment as the FIRST segment of a session (buffer with empty context — merged final gets no context, per AC-CX-1); fragment as the LAST event before stop (best-effort flush, result may drop via stale-guard — no unhandled rejection, no double-fire); empty/whitespace fragment (existing empty-FINAL gate short-circuits before buffering — never buffered); fragment arriving while the previous FINAL's MT is in flight (normal async dispatch — merge decision is per-FINAL, no queueing interaction); MT failure of a MERGED translation (visible banner via the existing taxonomy; the merged sentence already entered the context buffer — AC-CX-11); fragment whose merged text exceeds the char budget of `selectContextWithinBudget` (existing whole-sentence eviction semantics — no mid-word split); pair switch mid-flush (stale-guard drops); duplicate/late `FINAL` events for the same id (`finalizedSegments` + `upsertCaption` by id — no phantom); buffer interacting with `PIPELINE_BOOKKEEPING_CAP` eviction (fragment buffer is independent and bounded); kill-switch on (policy bypassed byte-identically); clock injection (`deps.now`) drives both the silence timer and throttle deterministically in tests.
   - **Explicitly out of scope:** ASR model quality / garbled words (#51 — benchmark round gate-FAILED, tinyasr stays; this issue does not touch ASR engines), the 6-word mid-thought fragment class (residual, documented — revisit only if device data demands), punctuation-based sentence splitting changes, TTS queuing changes, MT engine/prompt changes (#49 owns the prompt), context-window size changes, Android/iOS native ASR.
 - **Open Questions:** None blocking (safe defaults specified in the ACs; confirmation requested, not required to start):
-  1. **OQ-1 (display choice — UX-material):** after a merge, keep the buffered fragment's caption as source-only (default, AC-FRAG-8 — minimal change; the fragment text stays visible but never gets its own translation) vs. withdraw it from the render window on merge (cleaner pairing, needs a small additive reducer action). Which does the user prefer?
+  1. **OQ-1 (display choice — UX-material) — RESOLVED by the user (coordinator): KEEP CAPTION.** The buffered fragment's caption stays source-only after the merge (the default, AC-FRAG-8; no reducer action, no withdrawal).
   2. **OQ-2 (silence-flush bound):** `FRAGMENT_FLUSH_SILENCE_MS = 10 s` is the proposed worst-case added latency for an unmerged fragment. If live UX demands tighter (e.g. 5 s) or looser (e.g. 15 s, fewer best-effort solo translations), this is a constants-only change — confirm the default or set the value.
   3. **OQ-3 (flush behavior):** best-effort "translate as-is" is the default for all flush paths (a real short utterance like a 3-word question still gets translated). Alternative: display source-only on flush (zero risk of solo-garbage, but loses short real questions). Confirm translate-as-is.
 

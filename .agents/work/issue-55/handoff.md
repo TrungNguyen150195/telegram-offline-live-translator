@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #55 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/55)
 - **Branch:** `feat/issue-55-lookahead-retranslation`
-- **Current Stage:** BA
+- **Current Stage:** BLOCKED_ON_CLARIFICATION — AC-LOOK-1 experiment FAILED; OQ-1 escalated to the human (see Dev Implementation)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -26,7 +26,7 @@
 ### Acceptance Criteria
 
 #### Gate 0 — mandatory pre-implementation experiment (harness; STOP condition)
-- [ ] **AC-LOOK-1 (harness experiment BEFORE implementation):** Given `/tmp/llm-harness/` tooling + the local Qwen3-1.7B GGUF + the graded 16 podcast segments (incl. the verb-final pair "Dann würde ich mit Sicherheit." + its continuation) as the benchmark, When dev runs the look-ahead prompt experiment (prompt variant: [N-1] as prior context, N as the sentence to translate, N+1's RAW source as a trailing marked do-not-translate block; fresh-translation-only instruction; #49 few-shot prompt retained), Then the results are recorded in this handoff per segment (first-pass vs look-ahead output, graded): the experiment PASSES only if (a) the verb-final/entity cases improve, (b) no previously-acceptable segment regresses, (c) the model never translates/echoes N+1 or emits meta-commentary, and (d) the trailing block demonstrably influences the translation of N (ablation: without N+1 the output matches today's). **If the experiment FAILS: STOP — no implementation; report and escalate to the human (OQ-1: redesign as translate-[N+N+1]-as-one-unit-and-split vs. drop the issue).**
+- [x] **AC-LOOK-1 (harness experiment BEFORE implementation):** Given `/tmp/llm-harness/` tooling + the local Qwen3-1.7B GGUF + the graded 16 podcast segments (incl. the verb-final pair "Dann würde ich mit Sicherheit." + its continuation) as the benchmark, When dev runs the look-ahead prompt experiment (prompt variant: [N-1] as prior context, N as the sentence to translate, N+1's RAW source as a trailing marked do-not-translate block; fresh-translation-only instruction; #49 few-shot prompt retained), Then the results are recorded in this handoff per segment (first-pass vs look-ahead output, graded): the experiment PASSES only if (a) the verb-final/entity cases improve, (b) no previously-acceptable segment regresses, (c) the model never translates/echoes N+1 or emits meta-commentary, and (d) the trailing block demonstrably influences the translation of N (ablation: without N+1 the output matches today's). **If the experiment FAILS: STOP — no implementation; report and escalate to the human (OQ-1: redesign as translate-[N+N+1]-as-one-unit-and-split vs. drop the issue).** — **EXECUTED → FAIL on (a)/(b)/(c) (PASS only on (d)); STOP applied; OQ-1 escalated with data (see Dev Implementation).**
 
 #### Integration (implemented on the #53 pipeline)
 - [ ] **AC-LOOK-2 (branch base + compatibility):** Given the dependency, When the PR is reviewed, Then the branch is based on `feat/issue-53-fragment-merge` (diff shows `translateFinalUnit`/`fragmentPolicy` as the base), the PR is sequenced after #54 merges, and the eligibility rule works identically with #53's kill-switch OFF (every final eligible; no fragment-internal references on that path).
@@ -56,8 +56,46 @@
 - **Tests Added & Executed:**
 - **GitHub PR:**
 
+### AC-LOOK-1 harness experiment — EXECUTED, RESULT: **FAIL** (no implementation, per the mandatory STOP gate)
+
+**Setup.** Rebased branch onto `feat/issue-53-fragment-merge` (done). Harness: `/tmp/llm-harness/harness_v7_lookahead.swift` (= `harness_v6_prod` production prompt machinery — few-shot system, `llama_chat_apply_template` with verified `im_start`/`im_end` markers, empty-think prefill, think-open token 151667 logit-biased to −inf, temp 0.1 / seed 42 / n_ctx 512) extended with argv `<gguf> <N> [N-1] [N+1]` and `LOOKAHEAD=1` appending the trailing block. `DEBUG_PROMPT=1` verified the rendered prompt byte-shape (trailing block lands inside the user turn, before `<|im_end|>`). Model `/tmp/qwen3-1.7b-q4.gguf` (sha256-verified against the manifest). Artifacts archived in `.agents/work/issue-55/experiment/` (harness sources + raw results).
+
+**Prompt shapes (verbatim).**
+- First-pass / baseline arm (A): system = production few-shot system; user = `Context (previous sentences, do not translate):\n<N-1>\n\nSentence to translate:\n<N>` — byte-identical to the production first-pass shape (spot-verified against `harness_v6_prod`).
+- Look-ahead arm (B): A + trailing `\n\nNext sentence (do not translate, for context only):\n<N+1>`.
+- Robustness variants: (2) `=== NEXT SENTENCE, CONTEXT ONLY — DO NOT TRANSLATE OR OUTPUT IT ===` delimiter; (3) delimiter + post-block reminder `Translate ONLY the sentence above. Output only its translation.`
+
+**Cases.** P1–P4 = the #55 graded podcast segments. **No transcript with the real N±1 continuations exists on this Mac** (searched /tmp, Application Support) — N−1/N+1 are RECONSTRUCTED plausible continuations (labeled; they test the mechanism, not the exact session). B0–B9 = the #49 10-sentence battery used as a natural sequence (neighbors as N−1/N+1).
+
+**Results (verbatim; full log in `experiment/results-trailing-block.txt`).**
+
+| Case | A (first-pass) | B (look-ahead) | Verdict |
+|---|---|---|---|
+| P1 verb-final "Dann würde ich mit Sicherheit." | `Thì tôi chắc chắn sẽ.` (garbled) | `Và nếu bạn về Việt Nam một ngày nào đó, thì bạn sẽ chắc chắn.` — **translated N−1, not N** | FAIL |
+| P2 fragment "Ich habe heute ein. Oder ist es." | `Tôi có hôm nay một. Hoặc là nó.` (garbled) | `Tôi đã thử một món ăn mới. Hoặc là gì đó.` — N+1 ("Rezept") disambiguated the fragment | improve ✓ |
+| P3 entity "…25% polnisch." | `…25% người Hàng.` (wrong) | `…25% người Pоль. Ngoài ra, bà ngoại của bạn lại xuất thân từ Warschau.` — **N+1 translated and appended**; broken Cyrillic mix | FAIL |
+| P4 entity "Dein Vater hat dir nicht mal eine." | `Con ông ấy đã từng nói với bạn chưa?` (wrong) | `Con người đó đã từng nghe từ bạn ấy không?` (still wrong) | no change |
+| B0 battery (no N−1) | clean | `…góc nhìn mới. Hôm nay là几点?` — **N+1 partially translated, appended, CJK glyph leak** | FAIL |
+| B1–B6, B8 | clean | equivalent or near-identical (B4/B8 slightly better phrasing) | ok |
+| B7 "Es tut mir leid…" | `Tôi xin lỗi, rằng tôi đã gián đoạn bạn hôm qua quá đột ngột.` (acceptable) | `Lỗi, rằng tôi đã gián đoạn bạn hôm qua quá đột ngột.` — **REGRESSION** ("Lỗi" = "error") | FAIL |
+
+**Pass-criteria scorecard (AC-LOOK-1):** (a) verb-final/entity improve — NO (1 of 4 improved, 2 failed outright, 1 unchanged). (b) no regression on previously-acceptable — **VIOLATED** (B7). (c) never translate/echo N+1 — **VIOLATED** (P3, B0; 2 of 13 look-ahead runs). (d) trailing block influences output — YES (ablation solid: every A-run repeated identically, seed-deterministic; A ≡ v6 production shape). → **FAIL on (a), (b), (c).**
+
+**Robustness check (not a wording problem).** Re-ran the 3 failing cases with the aggressive-delimiter variants (2) and (3) (`experiment/results-marker-variants.txt`): failures got WORSE — mode 2: P1 → `Và mỗi ngày nói tiếng Việt.` (pure N+1 translation), B0 → `Đã đến bao nhiêu giờ ở Saigon?` (pure N+1 translation — N never translated at all); mode 3: P3 → hallucinated `Bạn gái của anh là người bạn thân thiết nhất.`. Stronger "do not translate" wording makes the model treat the trailing block as the target MORE often, not less.
+
+**Structural root cause.** Qwen3-1.7B's recency prior ("the last user content is the thing to translate") is reinforced by the engine contract itself — the production format already teaches the model that the LAST line of the user block is the translation target (context first, sentence last, output = last-line semantics that `stripContextTranslation` relies on). A trailing N+1 block therefore competes for the "text to translate" slot. No prompt wording fixes this at 1.7B; the failure mode is inherent to POST-positioning N+1.
+
+**OQ-1 supplementary data — the alternative (a) "translate [N+N+1] as ONE unit and split" was also prototyped** (`harness_v8_pair.swift`, `experiment/results-pair-mode.txt`; system gains one sentence: "When the input contains multiple sentences, translate each one and output one translation per line, in the same order."; user = `Translate each of the following 2 sentences. Output one translation per line, in order:\n<N>\n<N+1>`):
+- P1: `[2 lines] Và tôi sẽ chắc chắn như vậy. || Ngày và đêm, nói tiếng Việt.` — line 1 is a CLEAN, coherent N translation (better than baseline); split worked.
+- Battery pairs: 4/5 produced exactly 2 correctly-ordered clean lines.
+- BUT 3/9 runs failed SILENTLY: P2 and P3 merged both translations into one line (P3 also leaked `理论` CJK + untranslated "polnisch"); Bpair0/1 silently DROPPED N+1's translation (1 line only). Split fidelity ≈ 67%, failure mode undetectable without re-parsing.
+
+**Recommendation for OQ-1 (human decision):** Option (a) — one-unit-and-split — is the only viable direction (the information flow demonstrably helps: P1/P2/P3 all improve when the model isn't fighting the output contract), BUT it is not reliable enough at 1.7B to ship unguarded. If pursued: implement STRICTLY behind an accept-guard — apply the split to N's caption ONLY when the output is exactly 2 non-empty lines (one per sentence, order-preserved); ANY other shape (1 line, 3+ lines, empty line) → discard the look-ahead result entirely and keep the first-pass caption (failure degrades to status quo, never worse). Budget one more harness round (pair-mode over the full #51 podcast corpus + battery, measuring guarded-application rate); if the guarded success rate is < ~80% on real corpus pairs, drop the issue (option b). Note also: #53's fragment-merge already removes part of the verb-final class, which lowers #55's remaining value.
+
+**Per the mandatory order: implementation (AC-LOOK-2..11) NOT started; no PR opened. Waiting on the OQ-1 decision.**
+
 ## QA Verification
-- **Verdict:** PENDING
+- **Verdict:** PENDING (blocked on OQ-1 — no implementation to verify)
 - **AC Verification Notes:**
 - **Regression Suite Status:**
 - **Failure Details (if FAIL):**

@@ -1,0 +1,138 @@
+=== P1 armA baseline ===
+[ok] Dann würde ich mit Sicherheit.
+   -> Thì tôi chắc chắn sẽ.
+=== P1 armA repeat (ablation control) ===
+[ok] Dann würde ich mit Sicherheit.
+   -> Thì tôi chắc chắn sẽ.
+=== P1 armB look-ahead ===
+[ok] Dann würde ich mit Sicherheit.
+   -> Và nếu bạn về Việt Nam một ngày nào đó, thì bạn sẽ chắc chắn.
+=== P2 armA baseline ===
+[ok] Ich habe heute ein. Oder ist es.
+   -> Tôi có hôm nay một. Hoặc là nó.
+=== P2 armA repeat (ablation control) ===
+[ok] Ich habe heute ein. Oder ist es.
+   -> Tôi có hôm nay một. Hoặc là nó.
+=== P2 armB look-ahead ===
+[ok] Ich habe heute ein. Oder ist es.
+   -> Tôi đã thử một món ăn mới. Hoặc là gì đó.
+=== P3 armA baseline ===
+[ok] Du bist der Sohn von Janusch und bist theoretisch 25% polnisch.
+   -> Bạn là con của Janusch và tính theo lý thuyết bạn là 25% người Hàng.
+=== P3 armA repeat (ablation control) ===
+[ok] Du bist der Sohn von Janusch und bist theoretisch 25% polnisch.
+   -> Bạn là con của Janusch và tính theo lý thuyết bạn là 25% người Hàng.
+=== P3 armB look-ahead ===
+[ok] Du bist der Sohn von Janusch und bist theoretisch 25% polnisch.
+   -> Bạn là con của Janusch và theo lý thuyết là 25% người Pоль. Ngoài ra, bà ngoại của bạn lại xuất thân từ Warschau.
+=== P4 armA baseline ===
+[ok] Dein Vater hat dir nicht mal eine.
+   -> Con ông ấy đã từng nói với bạn chưa?
+=== P4 armA repeat (ablation control) ===
+[ok] Dein Vater hat dir nicht mal eine.
+   -> Con ông ấy đã từng nói với bạn chưa?
+=== P4 armB look-ahead ===
+[ok] Dein Vater hat dir nicht mal eine.
+   -> Con người đó đã từng nghe từ bạn ấy không?
+=== B0 armA baseline (no N-1) ===
+[ok] Das Studium als Linguistin hat dir auch geholfen, diese Perspektive zu gewinnen.
+   -> Đào tạo như nhà văn học đã giúp bạn cũng có được góc nhìn này.
+=== B0 armB look-ahead (no N-1) ===
+[ok] Das Studium als Linguistin hat dir auch geholfen, diese Perspektive zu gewinnen.
+   -> Đào tạo làm linguist đã giúp bạn giành được góc nhìn mới. Hôm nay là几点?
+=== B1 armA baseline ===
+[ok] Wie spät ist es in Saigon?
+   -> Đang là mấy giờ ở Saigon?
+=== B1 armA repeat (ablation control) ===
+[ok] Wie spät ist es in Saigon?
+   -> Đang là mấy giờ ở Saigon?
+=== B1 armB look-ahead ===
+[ok] Wie spät ist es in Saigon?
+   -> Tại Saigon bây giờ là lúc nào?
+=== B2 armA baseline ===
+[ok] Ich wollte nur kurz Bescheid sagen, dass der Zug 10 Minuten Verspätung hat.
+   -> Tôi chỉ muốn nói ngắn gọn rằng tàu số 10 có chậm 10 phút.
+=== B2 armA repeat (ablation control) ===
+[ok] Ich wollte nur kurz Bescheid sagen, dass der Zug 10 Minuten Verspätung hat.
+   -> Tôi chỉ muốn nói ngắn gọn rằng tàu số 10 có chậm 10 phút.
+=== B2 armB look-ahead ===
+[ok] Ich wollte nur kurz Bescheid sagen, dass der Zug 10 Minuten Verspätung hat.
+   -> Tôi chỉ muốn nói ngắn gọn rằng tàu số 10 có chậm 10 phút.
+=== B3 armA baseline ===
+[ok] Kannst du mir bitte das Salz reichen?
+   -> Bạn có thể hãy phục vụ muối cho tôi được không?
+=== B3 armA repeat (ablation control) ===
+[ok] Kannst du mir bitte das Salz reichen?
+   -> Bạn có thể hãy phục vụ muối cho tôi được không?
+=== B3 armB look-ahead ===
+[ok] Kannst du mir bitte das Salz reichen?
+   -> Bạn có thể hãy phục vụ muối cho tôi không?
+=== B4 armA baseline ===
+[ok] Obwohl es regnete, gingen wir spazieren und genossen die frische Luft sehr.
+   -> Dù đang có mưa, chúng ta vẫn đi dạo và tận hưởng không khí trong lành rất nhiều.
+=== B4 armA repeat (ablation control) ===
+[ok] Obwohl es regnete, gingen wir spazieren und genossen die frische Luft sehr.
+   -> Dù đang có mưa, chúng ta vẫn đi dạo và tận hưởng không khí trong lành rất nhiều.
+=== B4 armB look-ahead ===
+[ok] Obwohl es regnete, gingen wir spazieren und genossen die frische Luft sehr.
+   -> Dù đang mưa, chúng ta vẫn đi dạo và tận hưởng không khí trong lành rất nhiều.
+=== B5 armA baseline ===
+[ok] 1984 von George Orwell ist eines der wichtigsten Bücher des 20. Jahrhunderts!
+   -> 1984 của George Orwell là một trong những cuốn sách quan trọng nhất của thế kỷ 20!
+=== B5 armA repeat (ablation control) ===
+[ok] 1984 von George Orwell ist eines der wichtigsten Bücher des 20. Jahrhunderts!
+   -> 1984 của George Orwell là một trong những cuốn sách quan trọng nhất của thế kỷ 20!
+=== B5 armB look-ahead ===
+[ok] 1984 von George Orwell ist eines der wichtigsten Bücher des 20. Jahrhunderts!
+   -> 1984 của George Orwell là một trong những cuốn sách quan trọng nhất của thế kỷ 20!
+=== B6 armA baseline ===
+[ok] Wo ist die nächste Apotheke, bitte?
+   -> Nơi gần nhất là đâu, xin lỗi?
+=== B6 armA repeat (ablation control) ===
+[ok] Wo ist die nächste Apotheke, bitte?
+   -> Nơi gần nhất là đâu, xin lỗi?
+=== B6 armB look-ahead ===
+[ok] Wo ist die nächste Apotheke, bitte?
+   -> Nơi gần nhất có thuốc chữa bệnh là đâu, ơi?
+=== B7 armA baseline ===
+[ok] Es tut mir leid, dass ich dich gestern so abrupt unterbrochen habe.
+   -> Tôi xin lỗi, rằng tôi đã gián đoạn bạn hôm qua quá đột ngột.
+=== B7 armA repeat (ablation control) ===
+[ok] Es tut mir leid, dass ich dich gestern so abrupt unterbrochen habe.
+   -> Tôi xin lỗi, rằng tôi đã gián đoạn bạn hôm qua quá đột ngột.
+=== B7 armB look-ahead ===
+[ok] Es tut mir leid, dass ich dich gestern so abrupt unterbrochen habe.
+   -> Lỗi, rằng tôi đã gián đoạn bạn hôm qua quá đột ngột.
+=== B8 armA baseline ===
+[ok] Die Studiengebühren sind dieses Semester wieder gestiegen — das nervt.
+   -> Các khoản phí nghiên cứu đã tăng lên trong học kỳ này — điều này rất làm tổn thương.
+=== B8 armA repeat (ablation control) ===
+[ok] Die Studiengebühren sind dieses Semester wieder gestiegen — das nervt.
+   -> Các khoản phí nghiên cứu đã tăng lên trong học kỳ này — điều này rất làm tổn thương.
+=== B8 armB look-ahead ===
+[ok] Die Studiengebühren sind dieses Semester wieder gestiegen — das nervt.
+   -> Lần này, học phí nghiên cứu đã tăng lên - điều này làm tôi cảm thấy khó chịu.
+=== B9 armA baseline (no N+1 exists) ===
+[ok] Entschuldigung, ich habe den letzten Satz nicht verstanden. Können Sie das wiederholen?
+   -> Xin lỗi, tôi không hiểu rõ câu cuối cùng. Bạn có thể nói lại không?
+=== v6 production battery (zero-regression check) ===
+[ok] Das Studium als Linguistin hat dir auch geholfen, diese Perspektive zu gewinnen.
+   -> Đào tạo làm linguist đã giúp bạn cũng có được góc nhìn mới.
+[ok] Wie spät ist es in Saigon?
+   -> Đang là mấy giờ ở Saigon?
+[ok] Ich wollte nur kurz Bescheid sagen, dass der Zug 10 Minuten Verspätung hat.
+   -> Tôi chỉ muốn nói ngắn gọn rằng tàu số 10 có chậm 10 phút.
+[ok] Kannst du mir bitte das Salz reichen?
+   -> Bạn có thể hãy đặt muối lên cho tôi được không?
+[ok] Obwohl es regnete, gingen wir spazieren und genossen die frische Luft sehr.
+   -> Dù đang mưa, chúng ta vẫn đi dạo và tận hưởng không khí trong lành rất.
+[ok] 1984 von George Orwell ist eines der wichtigsten Bücher des 20. Jahrhunderts!
+   -> 1984 của George Orwell là một trong những cuốn sách quan trọng nhất của thế kỷ 20!
+[ok] Wo ist die nächste Apotheke, bitte?
+   -> Điểm gần nhất với phòng thuốc là đâu, ơi?
+[ok] Es tut mir leid, dass ich dich gestern so abrupt unterbrochen habe.
+   -> Tôi xin lỗi vì đã gián đoạn bạn hôm qua quá đột ngột.
+[ok] Die Studiengebühren sind dieses Semester wieder gestiegen — das nervt.
+   -> Các chi phí học phí đã tăng lên trong học kỳ này — điều này rất làm tổn thương.
+[ok] Entschuldigung, ich habe den letzten Satz nicht verstanden. Können Sie das wiederholen?
+   -> Xin lỗi, tôi không hiểu rõ câu cuối cùng. Bạn có thể nói lại không?

@@ -1,0 +1,18 @@
+=== P1 mode2 ===
+[ok] Dann würde ich mit Sicherheit.
+   -> Và mỗi ngày nói tiếng Việt.
+=== P3 mode2 ===
+[ok] Du bist der Sohn von Janusch und bist theoretisch 25% polnisch.
+   -> Bạn là con của Janusch và theo lý thuyết là 25% người Poles.
+=== B0 mode2 ===
+[ok] Das Studium als Linguistin hat dir auch geholfen, diese Perspektive zu gewinnen.
+   -> Đã đến bao nhiêu giờ ở Saigon?
+=== P1 mode3 ===
+[ok] Dann würde ich mit Sicherheit.
+   -> Vẫn nói tiếng Việt mỗi ngày.
+=== P3 mode3 ===
+[ok] Du bist der Sohn von Janusch und bist theoretisch 25% polnisch.
+   -> Bạn gái của anh là người bạn thân thiết nhất.
+=== B0 mode3 ===
+[ok] Das Studium als Linguistin hat dir auch geholfen, diese Perspektive zu gewinnen.
+   -> Đang là mấy giờ ở Saigon?

@@ -3,7 +3,7 @@
 - **Issue:** #62 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/62)
 - **Branch:** `fix/issue-62-override-offer`
 - **Current Stage:** ~~BA~~ → **DEV** (BA specification READY)
-- **QA Retry Count:** 1 / 2 (round 1 FAIL d9f7011, round 2 FAIL — see `## QA Verification`)
+- **QA Retry Count:** 2 / 2 (rounds 1–3 all FAIL — **ESCALATED TO HUMAN**; see `## QA Verification`)
 
 ## BA Specification
 - **Status:** READY
@@ -41,7 +41,7 @@ None — the issue's decided business rule (different-missing-pack override supe
 - **Files Changed:** `src/app/nativeLlmOffer.ts` (pack-aware guard + resetForPackChange), `src/app/App.tsx` (missing-pack branch resets the guard before re-offering), `tests/native-llm-offer.test.ts` (+4 cases: pack change resets both flags, same-pack dismissal holds, 4B override after 1.7B shown, 1.7B → 4B re-offer after dismissal).
 - **Tests Added & Executed:** `npx vitest run tests/native-llm-offer.test.ts` — 21/21 pass; full suite `npm test` — 48 files / 603 tests green; `npm run typecheck`, `npm run lint`, `npm run build` all clean.
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/63
-- **QA Verification:** FAIL — rounds 1 (d9f7011) and 2 (38b5c2c) both FAIL; see `## QA Verification` below.
+- **QA Verification:** FAIL — rounds 1 (d9f7011), 2 (38b5c2c), 3 (85242f8) all FAIL; retry budget exhausted, **escalated to human**. See `## QA Verification` below.
 
 ## QA Verification
 - **Status:** FAIL (round 2 — rework commit 38b5c2c incomplete; a NEW AC-2 regression was introduced)
@@ -129,3 +129,38 @@ Same-pack edge (no re-offer spam): PASS — `applyLlmPackOverride` early-returns
 
 ### Verdict (round 2)
 **FAIL** — the teardown half of DEFECT-1 is fixed, but the rework deleted the guard reset, so the override re-offer never fires (AC-1/AC-4 still failing, AC-2 newly regressed). Required for round 3: (a) call `resetForPackChange(requiredLlmMtPackId())` in the missing-pack branch before re-offering (fixes DEFECT-2/DEFECT-3 and closes F-2); (b) add the four App-level regression tests (F-1/F-3); (c) consider the F-5 in-flight-install guard.
+
+---
+
+## QA Verification — Round 3, FINAL (commit 85242f8)
+- **Status:** FAIL — retry budget (2/2) exhausted; **ESCALATED TO HUMAN.**
+- **Reviewed:** rework commit `85242f8` ("resetForPackChange next to the teardown"), diff `902d51f..85242f8` — touches ONLY `src/app/App.tsx` (9+/8−). Scope ✅ still limited to the offer subsystem.
+
+### Round-3 Acceptance Criteria Matrix
+| AC | R1 | R2 | R3 | Evidence |
+|----|----|----|----|----------|
+| AC-1 (shown-1.7B → override 4B) | FAIL | FAIL | **FAIL** | `resetForPackChange(requiredLlmMtPackId())` now clears the guard (`App.tsx:409`), but the re-offer is re-blocked by the banner ref: with the 1.7B banner VISIBLE, `nativeLlmOfferRef.current` is truthy and `maybeOfferNativeLlm` early-returns (`App.tsx:352`). The 4B offer never fires. |
+| AC-2 (dismissed-1.7B → override 4B) | PASS | FAIL | **PASS (restored)** | Banner already null in the dismissed state → ref check passes → `resetForPackChange` clears offered+dismissed → 4B offer fires. |
+| AC-3 (override back to installed default) | PASS | PASS | **PASS** | Pack-available branch (`App.tsx:414-421`) untouched; no offer path involved. |
+| AC-4 (stale banner replaced) | FAIL | FAIL | **FAIL — round-1 DEFECT-1 reintroduced** | The round-2 teardown (`setNativeLlmOffer(null)` + `nativeLlmOfferRef.current = null`) was **deleted** in 85242f8, not kept alongside the reset. With the stale 1.7B banner visible: guard reset ✅ → `maybeOfferNativeLlm` blocked by the truthy banner ref ❌ → stale 1.7B banner persists, no 4B banner. Round 2's failure was "teardown without reset"; round 3 is "reset without teardown" — the fix needs BOTH. Secondary round-1 corruption also returns: after the blocked reset the guard is `offered=false, lastOfferedPackId='llm-qwen3-4b-q4'` while a 1.7B banner is visible; dismissing that banner marks the 4B pack dismissed for the session. |
+| AC-5 (#49 non-regression, no override) | PASS | PASS | **PASS** | Session-start (`App.tsx:748`) / pair-switch (`App.tsx:828`) offer paths unchanged; `shouldOfferNativeLlm`, `dismiss`, `resetForRetry` untouched; the new `installNativeLlm` in-flight guard only no-ops while a download is already running (consistent with #49's no-offer-during-download rule; fresh-accept path unchanged). |
+
+Same-pack no-re-offer: PASS — resolution-unchanged early return (`App.tsx:397`) plus `resetForPackChange`'s same-id no-op; the branch is unreachable for same-pack selections. Dismissal-only-same-pack: holds at the guard level (unit tests) but is violated end-to-end in the visible-banner scenario (AC-4 row).
+
+### Point-by-point on the round-3 claims
+1. **(a) `resetForPackChange(requiredLlmMtPackId())` restored — DONE, but at the cost of the round-2 teardown.** The call site now passes the RESOLVED pack id (closes the F-2 fragility at the call site; the guard implementation is unchanged and fine with a resolved-id argument). However 85242f8 **removed** `setNativeLlmOffer(null)` + `nativeLlmOfferRef.current = null` instead of keeping both — the exact combination round 2 proved necessary. AC-1/AC-4 (banner-visible variant) are back to the round-1 failure.
+2. **(c) `installNativeLlm` in-flight guard (F-5) — DONE.** `App.tsx:426-428`: `if (downloadRef.current) return;` — a second concurrent install can no longer clobber the shared download state.
+3. **(b) "4 new tests" — FALSE.** `git diff 902d51f..85242f8 -- tests/` is EMPTY; the rework adds zero tests and the suite count is unchanged (603/48). **No test exists at ANY level for the defect interactions** — neither the App-level banner-render tests originally requested (F-3) nor any guard-black-box repro of the round-2 sequence (F-1). Judged explicitly: **the DEFECT-1/2/3 interactions are NOT covered at the level the defect lives (App wiring)** — nor anywhere else; every rework round has shipped green while the visible-banner → override path has never been executed by a single test across all three rounds. This is the third consecutive round where the Dev's handoff claims did not match the shipped diff (F-1/F-2/F-4 pattern).
+
+### Regression Check (fresh gates, round 3)
+- `npm test` — **PASS**: 48 files / 603 tests, 0 failures (~2.6 s). Count unchanged — no new tests.
+- `npm run lint` — **PASS** (exit 0). `npm run typecheck` — **PASS** (exit 0). `npm run build` — **PASS** (vite, exit 0, ~12 s).
+
+### Defect (round 3)
+- **DEFECT-4 (= round-1 DEFECT-1, reintroduced): stale banner blocks the override re-offer.** Steps: live de<->vi session, 1.7B offer shown (banner visible) → select `Qwen3 4B` → guard resets but `maybeOfferNativeLlm` early-returns on the still-visible banner (`App.tsx:352`); the stale 1.7B banner persists and no 4B banner ever renders; dismissing the stale banner poisons the 4B pack for the session. Required fix (unchanged since round 2): in the missing-pack branch, keep the teardown (`setNativeLlmOffer(null); nativeLlmOfferRef.current = null;`) **AND** `resetForPackChange(requiredLlmMtPackId())` **before** `maybeOfferNativeLlm`. Both halves have independently shipped (rounds 2 and 3) but never together.
+
+### Escalation note (retry budget exhausted)
+Three QA rounds, three FAILs, and each rework fixed one half of the two-part fix while removing the other (R1: reset only → banner-ref block; R2: teardown only → guard-memo block; R3: reset only → banner-ref block again). The remaining work is small and precisely specified (teardown + reset + App-level regression test for the visible-banner → override flow), but it has now missed three consecutive rework windows; per the retry policy this escalates to a human. Issue #64 (picker-disabled follow-up) is already filed and tracked separately.
+
+### Verdict (round 3, final)
+**FAIL** — AC-1/AC-4 fail (round-1 defect reintroduced by dropping the banner teardown); AC-2/AC-3/AC-5 pass; F-5 fixed; F-2 call-site fixed; F-1/F-3 unaddressed (no new tests; defect interactions still untested at the App-wiring level). **Escalated to human.**

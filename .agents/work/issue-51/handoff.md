@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #51 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/51)
 - **Branch:** `feat/issue-51-bigger-asr`
-- **Current Stage:** BA
+- **Current Stage:** QA (benchmark round complete; gate FAILED — integration not started)
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -54,10 +54,19 @@
   3. **OQ-3 (rollout confirmation):** German-first is assumed from the #49 evidence; Vietnamese adoption is explicitly benchmark-gated (Whisper's Vietnamese accuracy at base scale is historically among its weaker languages — tinyasr vi FLEURS 6.8 is strong). If whisper-vi loses its arm, vi stays on tinyasr — confirm this per-language outcome is acceptable.
 
 ## Dev Implementation
-- **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
+- **Root Cause / Design Approach:** benchmark-first per the BA spec. Built the FULL benchmark (AC-ASR-1/2/3) and ran the adoption gate (AC-ASR-4). **GATE VERDICT: FAIL for both languages** — per the AC-ASR-4 design and the Dev-stage instruction ("If the gate FAILS, STOP: report the numbers and do not integrate"), NO whisper integration was implemented (steps AC-ASR-5..10 intentionally NOT started; the benchmark + report are this round's deliverable).
+- **Benchmark (scripts/asr-bench/, full numbers + reproduce steps in scripts/asr-bench/REPORT.md; run of record in results.json):**
+  - Corpus (AC-ASR-1, committed `corpus.json`): 67 clips — 32 de FLEURS read-speech + 10 podcast-style garble-class (FLEURS clips CLASS-SELECTED for the #49 classes, classes recorded per clip; honest proxy — real podcast audio is not redistributable) + 5 micro-fragments (the REAL #49 fragment utterances, synthesized via macOS `say`/Anna 16 kHz — FLEURS contains NO sub-5-word clips, verified) + 20 vi FLEURS. Audio fetched by script into gitignored `fixtures/`; every clip sha256-pinned (`fixtures/sha256.txt`); FLEURS tars + whisper ggmls pinned in `README.md`. FLEURS quirk handled: the test TSVs carry multiple audio takes per transcription (862 de rows / ~347 unique) — the corpus dedupes by transcription.
+  - Runner (AC-ASR-2, `run.mjs`): tinyasr arms run the REAL worker code path under Node (`node --experimental-strip-types` imports `src/asr/tinyasr.ts` + `src/models/packArchive.ts` — instantiateTinyAsr → tinyasr_load → tinyasr_session_new(beam) → push → finish → mapTinyAsrEvents, with the REAL packs). whisper arms shell out to `whisper-cli` (whisper.cpp 1.9.6 brew, native arm64) over the same 16 kHz wavs. WER: ONE pinned implementation (`wer.mjs`, tested in `tests/asr-bench-wer.test.ts`). Deviations documented in README.md: whisper quant is **q5_1** (upstream no longer ships q5_0; same family, base 59.7 MB); whisper runs NATIVE not WASM (no emscripten toolchain — quality numbers are model-property-identical, whisper latencies are Mac-native incl. load and are NOT device numbers).
+  - **Results (corpus WER / garbled clips / fragment finals / p50-p95 latency):**
+    - de: tinyasr-beam1 (control) **8.9%** / 1 / 4 / 5.29-9.39 s — tinyasr-beam4 **8.6%** / 1 / 4 / 5.65-9.61 s — whisper-base-q5_1 22.7% / 2 / 5 / 0.40-0.52 s — whisper-small-q5_1 9.6% / **0** / 5 / 0.66-0.84 s.
+    - vi: tinyasr-beam1 **7.5%** / 0 / 0 / 11.98-27.50 s — beam4 7.7% — whisper-base 40.0% / 4 — whisper-small 22.3% / 1.
+  - AC-ASR-3 (`downstream.mjs` → `downstream.json`): same-audio translation spot-checks through the #49 harnesses (harness_v6_prod de→vi few-shot / harness_v5_fewshot vi→de, Qwen3-1.7B). de→vi: tinyasr input 3/4 correct (1 garbled-echo: "Scarefolding"), whisper-small input 2/4 (losses are INVENTED content). vi→de: tinyasr 2/2, whisper-base 0/2.
+- **Gate analysis:** the control's corpus WER matches upstream's own FLEURS claims (7.7-9.4 de / 6.2-6.8 vi) — the pipeline is faithful. FLEURS is READ speech (tinyasr's home turf); the #49 device garbles come from real podcast audio conditions a read-speech corpus does not reproduce even class-selected — the podcast-proxy set TIES (control 0.063 vs whisper-small 0.063 avg per-clip WER). No arm reaches the ≥30% relative improvement; beam=4 alone is −3.6% relative on de (real but far under the bar, ~+7% decode cost). Fragment class: whisper-small covers all 5 (tinyasr silently drops the 0.3 s "Und." — endpointing, and solo-fragment policy is out of scope). Vietnamese: whisper loses decisively at every scale (gibberish) — vi stays on tinyasr regardless.
+- **Files Changed:** `scripts/asr-bench/{README.md,REPORT.md,corpus.mjs,corpus.json,fetch-corpus.mjs,run.mjs,downstream.mjs,wer.mjs,wav.mjs,results.json,downstream.json}`, `.gitignore` (scripts/asr-bench/fixtures/), `tests/asr-bench-wer.test.ts`. NO src/ changes; `src/asr/pipeline.ts` byte-identical; `requiredPackIds` untouched.
+- **Tests Added & Executed:** `tests/asr-bench-wer.test.ts` (6 tests: WER normalization incl. umlauts/ß/diacritics, levenshtein sub/del/ins, clipWer conventions incl. the pinned no-number-normalization rule, fragment/garble classifiers). Full suite: 44 files / 538 tests green (532 + 6).
+- **GitHub PR:** PENDING (no PR opened this round — benchmark-only deliverable; integration not started, gate failed).
+- **Device-QA expectations (next round, if the human still wants device data):** AC-ASR-12/13/14 are moot until a candidate passes the headless gate; the useful device action is recording real podcast-audio benchmarks per AC-ASR-14's methodology (the only corpus class that can separate the arms).
 
 ## QA Verification
 - **Verdict:** PENDING

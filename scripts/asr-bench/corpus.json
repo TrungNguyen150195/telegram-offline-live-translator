@@ -1,0 +1,727 @@
+{
+  "description": "Issue #51 fixed ASR benchmark corpus (AC-ASR-1). Audio fetched by fetch-corpus.mjs (gitignored); references committed.",
+  "license": "FLEURS test split, CC-BY-4.0 (https://huggingface.co/datasets/google/fleurs)",
+  "generatedBy": "scripts/asr-bench/corpus.mjs — deterministic TSV-order selection",
+  "counts": {
+    "de": 47,
+    "vi": 20,
+    "bySet": {
+      "de-fleurs": 32,
+      "de-podcast": 10,
+      "de-frag": 5,
+      "vi-fleurs": 20
+    }
+  },
+  "clips": [
+    {
+      "id": "de-fleurs-01",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1855",
+      "file": "17113436913741548046.wav",
+      "reference": "Löwenrudel agieren ähnlich wie Wolfs- oder Hunderudel, Tiere, die den Löwen (aber nicht anderen Großkatzen) im Verhalten überraschend ähneln und ebenso tödlich gegenüber ihrer Beute sind.",
+      "werReference": "löwenrudel agieren ähnlich wie wolfs- oder hunderudel tiere die den löwen aber nicht anderen großkatzen im verhalten überraschend ähneln und ebenso tödlich gegenüber ihrer beute sind"
+    },
+    {
+      "id": "de-fleurs-02",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1701",
+      "file": "4963712857525084701.wav",
+      "reference": "Ziegen wurden anscheinend bereits vor ungefähr 10.000 Jahren im Zāgros-Gebirge im Iran domestiziert.",
+      "werReference": "ziegen wurden anscheinend bereits vor ungefähr 10.000 jahren im zāgros-gebirge im iran domestiziert"
+    },
+    {
+      "id": "de-fleurs-03",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1980",
+      "file": "12482370299689904904.wav",
+      "reference": "Leider fällt das Studium von Verkehrsflüssen schwer, da man Fahrerverhalten nicht mit hundertprozentiger Sicherheit voraussagen kann.",
+      "werReference": "leider fällt das studium von verkehrsflüssen schwer da man fahrerverhalten nicht mit hundertprozentiger sicherheit voraussagen kann"
+    },
+    {
+      "id": "de-fleurs-04",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1944",
+      "file": "14996476656149482093.wav",
+      "reference": "Es gibt Familienstrände, die manchmal überlaufen sind, mit einer schönen Einkaufspromenade entlang der Küste. Das Schwimmen ist hier sicher.",
+      "werReference": "es gibt familienstrände die manchmal überlaufen sind mit einer schönen einkaufspromenade entlang der küste das schwimmen ist hier sicher"
+    },
+    {
+      "id": "de-fleurs-05",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1713",
+      "file": "14772366518870892058.wav",
+      "reference": "Während Goma einigermaßen sicher ist, sollte jeder Aufenthalt außerhalb Gomas sorgfältig geplant werden, um den Stand der in der Provinz Nord-Kivu andauernden Kämpfe zu erfahren.",
+      "werReference": "während goma einigermaßen sicher ist sollte jeder aufenthalt außerhalb gomas sorgfältig geplant werden um den stand der in der provinz nord-kivu andauernden kämpfe zu erfahren"
+    },
+    {
+      "id": "de-fleurs-06",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1885",
+      "file": "17340904394278275929.wav",
+      "reference": "Zwischen 22:00 und 11:00 Uhr MDT wurde von den Insassen im Hof ein Feuer gelegt.",
+      "werReference": "zwischen 22:00 und 11:00 uhr mdt wurde von den insassen im hof ein feuer gelegt"
+    },
+    {
+      "id": "de-fleurs-07",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1724",
+      "file": "3812261423674718843.wav",
+      "reference": "Sein Ruhm als Epizentrum des Luxus begann ungefähr um 400 n. Chr. und dauerte bis ungefähr 1100 n. Chr. an.",
+      "werReference": "sein ruhm als epizentrum des luxus begann ungefähr um 400 n chr. und dauerte bis ungefähr 1100 n chr. an"
+    },
+    {
+      "id": "de-fleurs-08",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1864",
+      "file": "16004810575340028273.wav",
+      "reference": "Frau Kirchner kündigte ihre Absicht, als Präsidentin zu kandidieren, im Argentinischen Theater an. Dort begann sie 2005 auch ihre Kampagne für den Senat als Mitglied der Delegation der Provinz Buenos Aires.",
+      "werReference": "frau kirchner kündigte ihre absicht als präsidentin zu kandidieren im argentinischen theater an dort begann sie 2005 auch ihre kampagne für den senat als mitglied der delegation der provinz buenos aires"
+    },
+    {
+      "id": "de-fleurs-09",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1882",
+      "file": "9450525503727057365.wav",
+      "reference": "Da Kometen vor langer Zeit mit der Erde zusammenprallten, versprechen sich die Wissenschaftler Einblicke, wie Planeten, insbesondere die Erde, entstehen.",
+      "werReference": "da kometen vor langer zeit mit der erde zusammenprallten versprechen sich die wissenschaftler einblicke wie planeten insbesondere die erde entstehen"
+    },
+    {
+      "id": "de-fleurs-10",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1718",
+      "file": "14743079206182242094.wav",
+      "reference": "Es gibt keine allgemeingültige Definition dafür, welche hergestellten Gegenstände als Antiquitäten gelten. Manche Steuerbehörden definieren über 100 Jahre alte Waren als Antiquitäten.",
+      "werReference": "es gibt keine allgemeingültige definition dafür welche hergestellten gegenstände als antiquitäten gelten manche steuerbehörden definieren über 100 jahre alte waren als antiquitäten"
+    },
+    {
+      "id": "de-fleurs-11",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1757",
+      "file": "4912300559226683422.wav",
+      "reference": "Nur Mutationen in Keimbahnzellen können an Kinder weitergegeben werden, während Mutationen anderswo zum Zelltod oder zu Krebs führen können.",
+      "werReference": "nur mutationen in keimbahnzellen können an kinder weitergegeben werden während mutationen anderswo zum zelltod oder zu krebs führen können"
+    },
+    {
+      "id": "de-fleurs-12",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1696",
+      "file": "829120786432280030.wav",
+      "reference": "Die zwei Verbindungen reagieren miteinander und formen Kristalle, die laut Forschern der Hochschule die Nierentätigkeit behindern können.",
+      "werReference": "die zwei verbindungen reagieren miteinander und formen kristalle die laut forschern der hochschule die nierentätigkeit behindern können"
+    },
+    {
+      "id": "de-fleurs-13",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1674",
+      "file": "16512809721737584620.wav",
+      "reference": "In einigen Gebieten genügt es, Wasser eine Minute lang abzukochen, in anderen müssen es mehrere Minuten sein.",
+      "werReference": "in einigen gebieten genügt es wasser eine minute lang abzukochen in anderen müssen es mehrere minuten sein"
+    },
+    {
+      "id": "de-fleurs-14",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1999",
+      "file": "3543431813467030777.wav",
+      "reference": "Während der 1960er-Jahre arbeitete Brzezinski als Berater für John F. Kennedy sowie anschließend für die Regierung rund um Lyndon B. Johnson.",
+      "werReference": "während der 1960er-jahre arbeitete brzezinski als berater für john f. kennedy sowie anschließend für die regierung rund um lyndon b. johnson"
+    },
+    {
+      "id": "de-fleurs-15",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1709",
+      "file": "11916043699055235066.wav",
+      "reference": "Der Bericht steht fast jedem Aspekt der gegenwärtigen Politik der Exekutive im Hinblick auf den Irak äußerst kritisch gegenüber und drängt auf einen sofortigen Richtungswechsel.",
+      "werReference": "der bericht steht fast jedem aspekt der gegenwärtigen politik der exekutive im hinblick auf den irak äußerst kritisch gegenüber und drängt auf einen sofortigen richtungswechsel"
+    },
+    {
+      "id": "de-fleurs-16",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1784",
+      "file": "1787482183202287422.wav",
+      "reference": "Grönland war spärlich besiedelt. In den altnordischen Sagen heißt es, dass Erik der Rote wegen Mordes aus Island verbannt wurde. Als er weiter nach Westen reiste, fand er Grönland und gab ihm den Namen Grönland.",
+      "werReference": "grönland war spärlich besiedelt in den altnordischen sagen heißt es dass erik der rote wegen mordes aus island verbannt wurde als er weiter nach westen reiste fand er grönland und gab ihm den namen grönland"
+    },
+    {
+      "id": "de-fleurs-17",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1777",
+      "file": "10243976286554101786.wav",
+      "reference": "Ottawa ist Kanadas bezaubernde, zweisprachige Hauptstadt und zeichnet sich durch eine Reihe von Kunstgalerien und Museen aus, die Kanadas Vergangenheit und Gegenwart präsentieren.",
+      "werReference": "ottawa ist kanadas bezaubernde zweisprachige hauptstadt und zeichnet sich durch eine reihe von kunstgalerien und museen aus die kanadas vergangenheit und gegenwart präsentieren"
+    },
+    {
+      "id": "de-fleurs-18",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1897",
+      "file": "7449746496897667416.wav",
+      "reference": "Im Norden ist die Region von der Sahelzone begrenzt und im Süden und Westen vom Atlantischen Ozean.",
+      "werReference": "im norden ist die region von der sahelzone begrenzt und im süden und westen vom atlantischen ozean"
+    },
+    {
+      "id": "de-fleurs-19",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1663",
+      "file": "7488275135478003184.wav",
+      "reference": "Das Cochamó-Tal – Chiles wichtigstes Kletterziel, bekannt als der Yosemite-Nationalpark von Südamerika, mit einer Vielzahl von großen Granitwänden und -klippen.",
+      "werReference": "das cochamó-tal – chiles wichtigstes kletterziel bekannt als der yosemite-nationalpark von südamerika mit einer vielzahl von großen granitwänden und -klippen"
+    },
+    {
+      "id": "de-fleurs-20",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1764",
+      "file": "16481527399735957402.wav",
+      "reference": "Die Teilnehmerzahl war so groß, dass es nicht allen möglich war, Zugang zur Bestattung auf dem Petersplatz zu erhalten.",
+      "werReference": "die teilnehmerzahl war so groß dass es nicht allen möglich war zugang zur bestattung auf dem petersplatz zu erhalten"
+    },
+    {
+      "id": "de-fleurs-21",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1857",
+      "file": "7747890228345208209.wav",
+      "reference": "Er fügte hinzu, dass „sie jedoch nicht dazu aufgefordert werden sollten, Verpflichtungen einzugehen, die über ihren Entwicklungsstand, ihre Verantwortung und ihre Fähigkeiten hinausgehen“.",
+      "werReference": "er fügte hinzu dass sie jedoch nicht dazu aufgefordert werden sollten verpflichtungen einzugehen die über ihren entwicklungsstand ihre verantwortung und ihre fähigkeiten hinausgehen"
+    },
+    {
+      "id": "de-fleurs-22",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1986",
+      "file": "12215366172446965404.wav",
+      "reference": "Die Gegenwart eines echten „unsichtbaren Teams“ (Larson und LaFasto 1989, S. 109) ist auch ein einzigartiger Bestandteil eines virtuellen Teams.",
+      "werReference": "die gegenwart eines echten unsichtbaren teams  larson und lafasto 1989 s. 109 ist auch ein einzigartiger bestandteil eines virtuellen teams"
+    },
+    {
+      "id": "de-fleurs-23",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1824",
+      "file": "15995646986316362748.wav",
+      "reference": "Das Gizeh-Plateau beziehungsweise die „Gizeh-Nekropole“ im ägyptischen Tal der Toten umfasst mehrere Pyramiden (von denen die Große Pyramide die größte ist), mehrere kleine Gräber, mehrere Tempel sowie die große Sphinx.",
+      "werReference": "das gizeh-plateau beziehungsweise die gizeh-nekropole  im ägyptischen tal der toten umfasst mehrere pyramiden von denen die große pyramide die größte ist mehrere kleine gräber mehrere tempel sowie die große sphinx"
+    },
+    {
+      "id": "de-fleurs-24",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1752",
+      "file": "1368065425607103631.wav",
+      "reference": "Infolgedessen sind zwei Fischarten ausgestorben und zwei weitere sind vom Aussterben bedroht, darunter der Gila cypha.",
+      "werReference": "infolgedessen sind zwei fischarten ausgestorben und zwei weitere sind vom aussterben bedroht darunter der gila cypha"
+    },
+    {
+      "id": "de-fleurs-25",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1839",
+      "file": "2672131145166681460.wav",
+      "reference": "Betrachten Sie die Skiroute wie eine vergleichbare Wanderroute.",
+      "werReference": "betrachten sie die skiroute wie eine vergleichbare wanderroute"
+    },
+    {
+      "id": "de-fleurs-26",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1989",
+      "file": "124264283562190227.wav",
+      "reference": "Er war auch am Stechen von Geldscheinen für viele Länder beteiligt. Aktuelle Beispiele seiner Arbeit schließen die Premierministerportraits auf der Vorderseite der kanadischen 5- und 100-Dollarnoten ein.",
+      "werReference": "er war auch am stechen von geldscheinen für viele länder beteiligt. aktuelle beispiele seiner arbeit schließen die premierministerportraits auf der vorderseite der kanadischen 5- und 100-dollarnoten ein"
+    },
+    {
+      "id": "de-fleurs-27",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1951",
+      "file": "3614715373037403768.wav",
+      "reference": "Im Jahr 2002 wurde Goma durch die Lava des Nyiragongo-Vulkans zerstört, die die meisten Straßen der Stadt, insbesondere das Stadtzentrum, unter sich begrub.",
+      "werReference": "im jahr 2002 wurde goma durch die lava des nyiragongo-vulkans zerstört die die meisten straßen der stadt insbesondere das stadtzentrum unter sich begrub"
+    },
+    {
+      "id": "de-fleurs-28",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1998",
+      "file": "18028526040519304080.wav",
+      "reference": "Sie haben Füße mit Schuppen und Krallen, legen Eier und laufen auf beiden Hinterbeinen wie ein Tyrannosaurus rex.",
+      "werReference": "sie haben füße mit schuppen und krallen legen eier und laufen auf beiden hinterbeinen wie ein tyrannosaurus rex"
+    },
+    {
+      "id": "de-fleurs-29",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1807",
+      "file": "5552436957235740608.wav",
+      "reference": "Italienisch ist auch die Alltagssprache der meisten, die im Staat arbeiten, während Latein häufig bei religiösen Zeremonien verwendet wird.",
+      "werReference": "italienisch ist auch die alltagssprache der meisten die im staat arbeiten während latein häufig bei religiösen zeremonien verwendet wird"
+    },
+    {
+      "id": "de-fleurs-30",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1803",
+      "file": "3943936982120727450.wav",
+      "reference": "Die Feuchtigkeit auf Ihren Händen reagiert mit den äußeren Schichten, was sich komisch anfühlt und eine Art Schutzschicht bildet.",
+      "werReference": "die feuchtigkeit auf ihren händen reagiert mit den äußeren schichten was sich komisch anfühlt und eine art schutzschicht bildet"
+    },
+    {
+      "id": "de-fleurs-31",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1795",
+      "file": "4174379654895279374.wav",
+      "reference": "Seit 1988 müssen Wahlurnen transparent sein, damit Wähler und Beobachter bezeugen können, dass zu Beginn der Wahl keine Umschläge vorhanden sind und dass keine Umschläge eingeworfen werden, außer jene der ordnungsgemäß gezählten und autorisierten Wähler.",
+      "werReference": "seit 1988 müssen wahlurnen transparent sein damit wähler und beobachter bezeugen können dass zu beginn der wahl keine umschläge vorhanden sind und dass keine umschläge eingeworfen werden außer jene der ordnungsgemäß gezählten und autorisierten wähler"
+    },
+    {
+      "id": "de-fleurs-32",
+      "set": "de-fleurs",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1820",
+      "file": "14746099547215924567.wav",
+      "reference": "Heutzutage schreiben Menschen Nachrichten auf Computerbildschirmen, ohne je in die Nähe eines Anspitzers kommen zu müssen.",
+      "werReference": "heutzutage schreiben menschen nachrichten auf computerbildschirmen ohne je in die nähe eines anspitzers kommen zu müssen"
+    },
+    {
+      "id": "de-podcast-01",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1785",
+      "file": "908881885657929661.wav",
+      "reference": "Scaffolding ist keine Lernmethode, sondern vielmehr eine Hilfe, die Individuen in einer neuartigen Lernsituation unterstützt wie beispielsweise beim Benutzen eines neuen Computerprogramms oder beim Beginn eines neuen Projekts.",
+      "werReference": "scaffolding ist keine lernmethode sondern vielmehr eine hilfe die individuen in einer neuartigen lernsituation unterstützt wie beispielsweise beim benutzen eines neuen computerprogramms oder beim beginn eines neuen projekts",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-02",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1691",
+      "file": "7451112490045072794.wav",
+      "reference": "Auf einigen Routen setzen die größeren Firmen ihre eigenen Flugzeuge ein, aber auf anderen Routen und bei kleineren Firmen traten Schwierigkeiten auf.",
+      "werReference": "auf einigen routen setzen die größeren firmen ihre eigenen flugzeuge ein aber auf anderen routen und bei kleineren firmen traten schwierigkeiten auf",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-03",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1943",
+      "file": "9405132888018435596.wav",
+      "reference": "Je geringer die Anspannung ist, desto positiver ist die vorhandene Lebenskraft. Jeder Mensch hat das Potenzial, absolute Ruhe und Zufriedenheit zu finden.",
+      "werReference": "je geringer die anspannung ist desto positiver ist die vorhandene lebenskraft jeder mensch hat das potenzial absolute ruhe und zufriedenheit zu finden",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-04",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1749",
+      "file": "8985978690235631242.wav",
+      "reference": "\"Er wurde von den „Vichy\"\"-Franzosen beherrscht. Dies waren Franzosen, die im Jahr 1940 mit den Deutschen Frieden geschlossen hatten und mit den Eroberern arbeiteten, anstatt sie zu bekämpfen.\"",
+      "werReference": "\"er wurde von den vichy\"\"-franzosen beherrscht. dies waren franzosen die im jahr 1940 mit den deutschen frieden geschlossen hatten und mit den eroberern arbeiteten anstatt sie zu bekämpfen.",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-05",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1835",
+      "file": "16429573754852689412.wav",
+      "reference": "Es wurde keine Tsunami-Warnung ausgegeben und laut der Geophysikbehörde von Jakarta wird es auch keine Tsunami-Warnung geben, da das Erdbeben die dafür notwendige Stärke von 6,5 nicht erreichte.",
+      "werReference": "es wurde keine tsunami-warnung ausgegeben und laut der geophysikbehörde von jakarta wird es auch keine tsunami-warnung geben da das erdbeben die dafür notwendige stärke von 6,5 nicht erreichte",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-06",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1865",
+      "file": "12041023072861500629.wav",
+      "reference": "Die Kreuzfahrten nach Sankt Petersburg bieten auch Zeit für einen Aufenthalt in der Stadt. Kreuzfahrtpassagiere sind von der Visumpflicht befreit (siehe Bedingungen).",
+      "werReference": "die kreuzfahrten nach sankt petersburg bieten auch zeit für einen aufenthalt in der stadt. kreuzfahrtpassagiere sind von der visumpflicht befreit siehe bedingungen",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-07",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1868",
+      "file": "3230861239570803765.wav",
+      "reference": "Am anderen Ende des Spektrums verwandelt man sich in ein nicht wiederzuerkennendes Individuum, das alles anders machen muss als das Team es gemacht hat und sich alles zu eigen macht.",
+      "werReference": "am anderen ende des spektrums verwandelt man sich in ein nicht wiederzuerkennendes individuum das alles anders machen muss als das team es gemacht hat und sich alles zu eigen macht",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-08",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1825",
+      "file": "9086428032084051145.wav",
+      "reference": "Wenn Sie nahe am Geschehen sein wollen, müssen Sie früh hingehen, um einen Campingplatz in der Nähe der Musik zu bekommen.",
+      "werReference": "wenn sie nahe am geschehen sein wollen müssen sie früh hingehen um einen campingplatz in der nähe der musik zu bekommen",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-09",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1881",
+      "file": "3310355866545863963.wav",
+      "reference": "Eine Exkursion virtuell zu teilen ist auch eine tolle Art, um über eine Reise zu reflektieren und Erfahrungen mit zukünftigen Klassen zu teilen.",
+      "werReference": "eine exkursion virtuell zu teilen ist auch eine tolle art um über eine reise zu reflektieren und erfahrungen mit zukünftigen klassen zu teilen",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-podcast-10",
+      "set": "de-podcast",
+      "lang": "de",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1780",
+      "file": "1454742602800191156.wav",
+      "reference": "Mit Kundalini-Yoga wird die Kundalini-Energie (Aufklärungsenergie) durch Yoga-Posen, Atemübungen, Mantras und Visualisierungen erweckt.",
+      "werReference": "mit kundalini-yoga wird die kundalini-energie aufklärungsenergie durch yoga-posen atemübungen mantras und visualisierungen erweckt",
+      "garbleClasses": [
+        "compound",
+        "proper-noun"
+      ]
+    },
+    {
+      "id": "de-frag-01",
+      "set": "de-frag",
+      "lang": "de",
+      "source": "macOS say TTS (Anna voice, 16 kHz mono wav) — synthesized, reference = the spoken text",
+      "fleursId": null,
+      "file": "synthetic-de-frag-1.wav",
+      "reference": "Und.",
+      "werReference": "Und."
+    },
+    {
+      "id": "de-frag-02",
+      "set": "de-frag",
+      "lang": "de",
+      "source": "macOS say TTS (Anna voice, 16 kHz mono wav) — synthesized, reference = the spoken text",
+      "fleursId": null,
+      "file": "synthetic-de-frag-2.wav",
+      "reference": "Und da hatte ich.",
+      "werReference": "Und da hatte ich."
+    },
+    {
+      "id": "de-frag-03",
+      "set": "de-frag",
+      "lang": "de",
+      "source": "macOS say TTS (Anna voice, 16 kHz mono wav) — synthesized, reference = the spoken text",
+      "fleursId": null,
+      "file": "synthetic-de-frag-3.wav",
+      "reference": "Noch ein paar.",
+      "werReference": "Noch ein paar."
+    },
+    {
+      "id": "de-frag-04",
+      "set": "de-frag",
+      "lang": "de",
+      "source": "macOS say TTS (Anna voice, 16 kHz mono wav) — synthesized, reference = the spoken text",
+      "fleursId": null,
+      "file": "synthetic-de-frag-4.wav",
+      "reference": "Ja genau.",
+      "werReference": "Ja genau."
+    },
+    {
+      "id": "de-frag-05",
+      "set": "de-frag",
+      "lang": "de",
+      "source": "macOS say TTS (Anna voice, 16 kHz mono wav) — synthesized, reference = the spoken text",
+      "fleursId": null,
+      "file": "synthetic-de-frag-5.wav",
+      "reference": "Das war's.",
+      "werReference": "Das war's."
+    },
+    {
+      "id": "vi-fleurs-01",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1921",
+      "file": "7702082596424665893.wav",
+      "reference": "Mặt khác, băng và tuyết là hiện tượng bình thường ở nhiều nước, và quanh năm giao thông gần như không bị gián đoạn.",
+      "werReference": "mặt khác băng và tuyết là hiện tượng bình thường ở nhiều nước và quanh năm giao thông gần như không bị gián đoạn"
+    },
+    {
+      "id": "vi-fleurs-02",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1908",
+      "file": "910330178977835580.wav",
+      "reference": "Đây là cách rất quan trọng để phân biệt giữa động từ và tân ngữ.",
+      "werReference": "đây là cách rất quan trọng để phân biệt giữa động từ và tân ngữ"
+    },
+    {
+      "id": "vi-fleurs-03",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1831",
+      "file": "5883406625404702422.wav",
+      "reference": "Công viên quốc gia Plitvice Lakes có khu rừng rậm rạp, chủ yếu là cây sồi, cây vân sam và cây linh sam và cùng với sự pha trộn thảm thực vật của vùng Alps và Địa Trung Hải.",
+      "werReference": "công viên quốc gia plitvice lakes có khu rừng rậm rạp chủ yếu là cây sồi cây vân sam và cây linh sam và cùng với sự pha trộn thảm thực vật của vùng alps và địa trung hải"
+    },
+    {
+      "id": "vi-fleurs-04",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1744",
+      "file": "16542059101578030386.wav",
+      "reference": "Số Rossby càng nhỏ, ngôi sao càng ít hoạt động liên quan tới nghịch đảo từ trường.",
+      "werReference": "số rossby càng nhỏ ngôi sao càng ít hoạt động liên quan tới nghịch đảo từ trường"
+    },
+    {
+      "id": "vi-fleurs-05",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1726",
+      "file": "8670646680514533434.wav",
+      "reference": "Chuyến đi thực tế là một phần quan trọng trong lớp học. Giáo viên khá thường xuyên đưa học sinh tới những nơi mà việc đi xe buýt không phải là lựa chọn.",
+      "werReference": "chuyến đi thực tế là một phần quan trọng trong lớp học giáo viên khá thường xuyên đưa học sinh tới những nơi mà việc đi xe buýt không phải là lựa chọn"
+    },
+    {
+      "id": "vi-fleurs-06",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1969",
+      "file": "3589581806440994742.wav",
+      "reference": "Theo quy tắc này, vị trí hữu hiệu nhất dành cho chủ thể chính là giao điểm của các đường phân chia hình ảnh thành ba phần theo chiều dọc và chiều ngang (xem ví dụ).",
+      "werReference": "theo quy tắc này vị trí hữu hiệu nhất dành cho chủ thể chính là giao điểm của các đường phân chia hình ảnh thành ba phần theo chiều dọc và chiều ngang xem ví dụ"
+    },
+    {
+      "id": "vi-fleurs-07",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "2007",
+      "file": "5901299090361769409.wav",
+      "reference": "Quân đoàn Công binh Hoa Kỳ ước tính 6 inch nước mưa có thể làm vỡ những đoạn đê đã bị hư tổn từ trước.",
+      "werReference": "quân đoàn công binh hoa kỳ ước tính 6 inch nước mưa có thể làm vỡ những đoạn đê đã bị hư tổn từ trước"
+    },
+    {
+      "id": "vi-fleurs-08",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1985",
+      "file": "775272055854840118.wav",
+      "reference": "Nó liên quan, nhưng thường không bao gồm kiểu dạo chơi hay kiểu leo núi sử dụng ván trượt tuyết kiểu Alpes; kiểu sau được thực hiện ở địa hình dốc và cần ván trượt và giày cứng hơn nhiều.",
+      "werReference": "nó liên quan nhưng thường không bao gồm kiểu dạo chơi hay kiểu leo núi sử dụng ván trượt tuyết kiểu alpes kiểu sau được thực hiện ở địa hình dốc và cần ván trượt và giày cứng hơn nhiều"
+    },
+    {
+      "id": "vi-fleurs-09",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "2000",
+      "file": "15399944791182200435.wav",
+      "reference": "Nếu vượt biển Bắc Baltic vào mùa đông, hãy kiểm tra lại buồng ngủ, vì khi tàu phá băng sẽ tạo ra những tiếng ồn kinh khủng mà không phải ai cũng chịu đựng được.",
+      "werReference": "nếu vượt biển bắc baltic vào mùa đông hãy kiểm tra lại buồng ngủ vì khi tàu phá băng sẽ tạo ra những tiếng ồn kinh khủng mà không phải ai cũng chịu đựng được"
+    },
+    {
+      "id": "vi-fleurs-10",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1740",
+      "file": "11236451878010754409.wav",
+      "reference": "Buổi trình diễn âm thanh và ánh sáng trên kim tự tháp là một trong những điều thú vị nhất đối với trẻ nhỏ trong khu vực.",
+      "werReference": "buổi trình diễn âm thanh và ánh sáng trên kim tự tháp là một trong những điều thú vị nhất đối với trẻ nhỏ trong khu vực"
+    },
+    {
+      "id": "vi-fleurs-11",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1802",
+      "file": "11230248186415430036.wav",
+      "reference": "Mạng Internet kết hợp những yếu tố của cả giao tiếp cộng đồng và giao tiếp cá nhân.",
+      "werReference": "mạng internet kết hợp những yếu tố của cả giao tiếp cộng đồng và giao tiếp cá nhân"
+    },
+    {
+      "id": "vi-fleurs-12",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1668",
+      "file": "6081686765559608813.wav",
+      "reference": "Cũng có lợi cho ai đó mua Thẻ Wild, vì nó có thể cho phép bạn tiến vào hoặc các công viên ở Nam Phi hoặc tất cả các Công viên Quốc Gia ở Nam Phi.",
+      "werReference": "cũng có lợi cho ai đó mua thẻ wild vì nó có thể cho phép bạn tiến vào hoặc các công viên ở nam phi hoặc tất cả các công viên quốc gia ở nam phi"
+    },
+    {
+      "id": "vi-fleurs-13",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1789",
+      "file": "11330537985623646875.wav",
+      "reference": "Các đề cử khác bao gồm Phim, Đạo diễn, Quay phim, Thiết kế Trang phục, Biên tập Phim, Nhạc phim gốc, Thiết kế Sản xuất, Biên tập Âm thanh, Hòa âm và Kịch bản gốc hay nhất.",
+      "werReference": "các đề cử khác bao gồm phim đạo diễn quay phim thiết kế trang phục biên tập phim nhạc phim gốc thiết kế sản xuất biên tập âm thanh hòa âm và kịch bản gốc hay nhất"
+    },
+    {
+      "id": "vi-fleurs-14",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1974",
+      "file": "4423131533199988978.wav",
+      "reference": "Tương tự, nam giới phải mặc quần dài che phủ đầu gối.",
+      "werReference": "tương tự nam giới phải mặc quần dài che phủ đầu gối"
+    },
+    {
+      "id": "vi-fleurs-15",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1747",
+      "file": "17796111982748285798.wav",
+      "reference": "Các đô vật khác cũng thể hiện sự tri ân với Luna.",
+      "werReference": "các đô vật khác cũng thể hiện sự tri ân với luna"
+    },
+    {
+      "id": "vi-fleurs-16",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1682",
+      "file": "2304128416406872616.wav",
+      "reference": "Mặc dù không ai chắc chắn về tác giả của văn kiện, người ta biết rằng vào những ngày đầu, văn kiện viết trên tấm da dê lớn (dài 29¾ inch và rộng 24½ inch) này đã được cuộn lại để bảo quản.",
+      "werReference": "mặc dù không ai chắc chắn về tác giả của văn kiện người ta biết rằng vào những ngày đầu văn kiện viết trên tấm da dê lớn dài 29¾ inch và rộng 24½ inch này đã được cuộn lại để bảo quản"
+    },
+    {
+      "id": "vi-fleurs-17",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1813",
+      "file": "16802725889904809484.wav",
+      "reference": "Ngôn ngữ chính thức của Barcelona là tiếng Catalan và tiếng Tây Ban Nha. Khoảng một nửa dân số thích nói tiếng Catalan hơn và đại đa số người dân hiểu thứ tiếng này. Hầu như ai cũng biết tiếng Tây Ba Nha.",
+      "werReference": "ngôn ngữ chính thức của barcelona là tiếng catalan và tiếng tây ban nha khoảng một nửa dân số thích nói tiếng catalan hơn và đại đa số người dân hiểu thứ tiếng này hầu như ai cũng biết tiếng tây ba nha"
+    },
+    {
+      "id": "vi-fleurs-18",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1764",
+      "file": "10093159547857080890.wav",
+      "reference": "Số người có mặt quá lớn nên việc mọi người tới được nơi tổ chức lễ tang tại Quảng trường Thánh Peter là không thể.",
+      "werReference": "số người có mặt quá lớn nên việc mọi người tới được nơi tổ chức lễ tang tại quảng trường thánh peter là không thể"
+    },
+    {
+      "id": "vi-fleurs-19",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1724",
+      "file": "2546467144566893111.wav",
+      "reference": "Nó nổi tiếng là tiêu điểm của sự xa hoa bắt đầu từ khoảng năm 400 TCN và kéo dài đến tận khoảng năm 1100 SCN.",
+      "werReference": "nó nổi tiếng là tiêu điểm của sự xa hoa bắt đầu từ khoảng năm 400 tcn và kéo dài đến tận khoảng năm 1100 scn"
+    },
+    {
+      "id": "vi-fleurs-20",
+      "set": "vi-fleurs",
+      "lang": "vi",
+      "source": "FLEURS test split (google/fleurs, CC-BY-4.0)",
+      "fleursId": "1809",
+      "file": "8169511515360475095.wav",
+      "reference": "Thanh giằng được biết đến khá sớm để giữ các ray tại vị trí, Tuy nhiên, dần dần người ta nhận ra các đường ray này sẽ làm việc hiệu quả hơn nếu có miếng kim loại nhỏ phần đầu.",
+      "werReference": "thanh giằng được biết đến khá sớm để giữ các ray tại vị trí tuy nhiên dần dần người ta nhận ra các đường ray này sẽ làm việc hiệu quả hơn nếu có miếng kim loại nhỏ phần đầu"
+    }
+  ]
+}

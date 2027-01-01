@@ -212,3 +212,51 @@ Both device-QA fixes are correctly implemented and fully regression-clean, but t
   3. `LanguageSelector` is now disabled while a download is active (`enabled={!switchingPair && !pendingConsent && !download}`) — the same UX as the consent modal; this closes the whole class of download/switch races (including the consent path).
 - **Regression tests added** (tests/native-llm-offer.test.ts, 16 -> 19): stale-pair adopt is a silent no-op (rebuild/apply/reportError all asserted never called); pair-unchanged happy path still adopts; END-TO-END over a REAL AsrPipeline: session switched de->vi => en->de mid-download, stale adopt no-op, in-flight en->de translation completes exactly once with the correct direction (never disturbed, never double-fired).
 - **Gates (fresh):** `npm test` 44 files / 523 tests GREEN; lint ✅; typecheck ✅; build ✅. TEMP device-QA debug edits in App.tsx remain uncommitted (coordinator's local changes).
+
+---
+
+## QA Verification — Rework Round 2 (D1 fix) — FINAL RETRY
+
+**Scope verified:** `d96f0b0` (D1 fix + tests) + `1eabbd8` (handoff), diffed against `0861346` (my round-1 QA head; equivalently the `4b81226` state plus my handoff-only commit). Everything re-derived from the actual diff; prose not trusted.
+
+### Verdict (Rework Round 2): **PASS**
+
+D1 is genuinely closed (three independent layers, verified in the diff), all prior ACs still hold, all gates fresh-green, no scope creep. Remaining precondition before merge: device QA for AC-NLM-15..18 (see metadata note below).
+
+### D1 closure evidence (from the diff, not prose)
+
+1. **`adoptNativeLlmEngine` (src/app/nativeLlmOffer.ts):** new optional `currentPair?: () => LangPair` dep; when `currentPair() !== pair` the adopt returns `false` BEFORE `selectMode`, `rebuildContext`, `applyEngineRebuild` and WITHOUT calling `reportError` — a silent no-op exactly as specified. The pack stays installed/persisted; the next selection or pair-into-de↔vi picks it up naturally (selection order unchanged).
+2. **`installNativeLlm` (App.tsx):** (a) new `pairRef` (live, updated every render) — early bail `if (pairRef.current !== pair) return` after the download/persist completes (covers the belt window before adopt is even called); (b) passes `currentPair: () => pairRef.current` so the guard is re-evaluated inside adopt — this also covers a pair change during the async `selectMode`/rebuild window inside adopt.
+3. **`LanguageSelector` disabled while a download is active:** `enabled={!switchingPair && !pendingConsent && !download}` — closes the race class at the UI level too. Re-enable safety verified across all three download sites: `setDownload(null)` runs on success AND failure in `installNativeLlm` (line after the awaited `installNativeLlmPack`, which never throws — it catches internally and returns `{ok:false}`), in `installNeuralVoice` (try + catch both clear), and in `ensureModels` (`ensureModelsForPair` is a total function — catch-all returns a result, never throws — so `setDownload(null)` always runs). Selector re-enables on download end/fail in every path; no legitimate flow is blocked (consent modal and switching locks behave exactly as before, plus `download` now joins the existing lock set).
+
+### Regression tests (16 → 19, verified)
+
+1. **D1 unit:** stale pair (`currentPair` differs) → `ok=false` with rebuild/apply/reportError asserted NEVER called (silent).
+2. **D1 happy path:** pair unchanged → adopt proceeds (`applied=['de->vi']`) — guard never blocks the legitimate flow.
+3. **D1 end-to-end over a REAL AsrPipeline:** session switched de→vi ⇒ en→de mid-download; stale adopt is a no-op (rebuild/apply would throw if invoked); the in-flight en→de translation completes exactly once with the correct direction (`en>de:…`) — no revert, no double-fire, no disturbance of the live pair.
+
+### Scope / non-regression re-check
+
+- Diff `4b81226..d96f0b0` touches exactly 3 files: `src/app/App.tsx`, `src/app/nativeLlmOffer.ts`, `tests/native-llm-offer.test.ts` (+ handoff). Zero changes under `src/mt`, `src/engines`, `src/models`, `src/asr`, `ios/` — no scope creep.
+- All previously verified ACs still hold by inspection of this diff: AC-NLM-1..14 untouched (runtime/persist/selection/context/flag code not modified in this round), AC-NLM-19 strip fix untouched (`nativeEngine.ts` not in the diff).
+- TEMP debug edits (forced `diagMode`, extended selftest probe in App.tsx) still present ONLY as uncommitted working-tree changes (`git status` / `git diff src/app/App.tsx`), exactly as in round 1 — the committed App.tsx diff contains only the D1 fix + comment.
+- AC-NLM-15..18 remain unclaimed: PR body checklist boxes still unchecked.
+
+### Regression Suite Status (fresh runs, this session)
+
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — 44 files / 523 tests green (520 + 3 new D1 tests; matches expectation exactly) |
+| `npm run lint` | PASS (exit 0) |
+| `npm typecheck` (`tsc --noEmit`) | PASS (exit 0) |
+| `npm run build` (vite) | PASS (~13 s) |
+
+### Discrepancies (non-blocking, recorded for the coordinator)
+
+1. **PR #50 is NOT in Draft state** (`isDraft: false` at verification time) while the AC-NLM-15..18 device-QA checklist is still fully unchecked — the device QA (memory ceiling, latency, offline cold start, long-session stability) remains outstanding. Recommend either returning the PR to Draft until the checklist is completed, or treating the checklist as a hard merge precondition. (Head at verification: `1eabbd8`; title still `[#49] …`.)
+2. Residual theoretical micro-window: a user pair-tap landing between adopt's inner `currentPair()` check and the completion of `pipeline.switchPair` inside `applyEngineRebuild` is not serialized against `switchingRef` (adopt does not participate in that lock). This window is milliseconds (vs. a multi-minute download) and both guards plus the now-disabled selector make it unreachable in practice; noted for completeness, not a defect.
+3. QA gates in this session ran with the coordinator's uncommitted TEMP debug edits present in the working tree (inert for tests/lint/typecheck/build; lint still exit 0).
+
+### Final verdict rationale
+
+The D1 fix implements the exact semantics required (silent no-op on stale pair, both windows covered, UI-level race closure with verified re-enable), adds a real end-to-end regression test over the actual pipeline, introduces no scope creep and no regressions, and all gates are green. Retry budget: 2/2 consumed — this QA round accepts the branch at head `1eabbd8` subject solely to the outstanding AC-NLM-15..18 device checklist.

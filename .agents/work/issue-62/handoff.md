@@ -3,7 +3,7 @@
 - **Issue:** #62 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/62)
 - **Branch:** `fix/issue-62-override-offer`
 - **Current Stage:** ~~BA~~ → **DEV** (BA specification READY)
-- **QA Retry Count:** 2 / 2 (rounds 1–3 all FAIL — **ESCALATED TO HUMAN**; see `## QA Verification`)
+- **QA Retry Count:** rounds 1–3 FAIL (budget exhausted, escalated to human) → fresh dev5 agent, round 4 **PASS** (60ddd2a) — see `## QA Verification`.
 
 ## BA Specification
 - **Status:** READY
@@ -41,7 +41,7 @@ None — the issue's decided business rule (different-missing-pack override supe
 - **Files Changed:** `src/app/nativeLlmOffer.ts` (pack-aware guard + resetForPackChange), `src/app/App.tsx` (missing-pack branch resets the guard before re-offering), `tests/native-llm-offer.test.ts` (+4 cases: pack change resets both flags, same-pack dismissal holds, 4B override after 1.7B shown, 1.7B → 4B re-offer after dismissal).
 - **Tests Added & Executed:** `npx vitest run tests/native-llm-offer.test.ts` — 21/21 pass; full suite `npm test` — 48 files / 603 tests green; `npm run typecheck`, `npm run lint`, `npm run build` all clean.
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/63
-- **QA Verification:** FAIL — rounds 1 (d9f7011), 2 (38b5c2c), 3 (85242f8) all FAIL; retry budget exhausted, **escalated to human**. See `## QA Verification` below.
+- **QA Verification:** rounds 1–3 FAIL (escalated); round 4 (dev5, 60ddd2a) **PASS** — **PR #63 ready for merge**. See `## QA Verification` below.
 
 ### Round 4 / one-shot (post-escalation human-directed fix, commit 60ddd2a)
 
@@ -178,3 +178,38 @@ Three QA rounds, three FAILs, and each rework fixed one half of the two-part fix
 
 ### Verdict (round 3, final)
 **FAIL** — AC-1/AC-4 fail (round-1 defect reintroduced by dropping the banner teardown); AC-2/AC-3/AC-5 pass; F-5 fixed; F-2 call-site fixed; F-1/F-3 unaddressed (no new tests; defect interactions still untested at the App-wiring level). **Escalated to human.**
+
+---
+
+## QA Verification — Round 4, dev5 rework (commit 60ddd2a)
+- **Status:** **PASS — PR #63 ready for merge.**
+- **Reviewed:** `60ddd2a` ("one-shot rework — banner teardown + guard reset TOGETHER") + handoff note `3b83085`; diff `dc1b3cf..60ddd2a` = `src/app/App.tsx` (12+/5−) + `tests/llm-offer-banner.test.tsx` (267+, new). Cumulative base `origin/main` re-derived; scope ✅ limited to the offer subsystem + the new test + docs.
+
+### Point-by-point verification of the round-4 claims
+1. **Missing-pack branch — the three lines are exactly right and ordered** (`src/app/App.tsx:409-416`): `setNativeLlmOffer(null)` → `nativeLlmOfferRef.current = null` → `resetForPackChange(requiredLlmMtPackId())` → `void maybeOfferNativeLlm(currentPair)`. Same-tick unblocking verified: the ref mutation is synchronous and `maybeOfferNativeLlm` reads `nativeLlmOfferRef.current` synchronously at entry (`App.tsx:352`), so the immediately-following call observes `null`; even if a preact flush interleaved, the `nativeLlmOffer` state is now `null`, so the render-synced ref stays `null`. Both failure gates (banner ref AND guard memo) are cleared before the re-offer — the two halves from rounds 2 and 3 finally ship together.
+2. **`!download` render gate still absent; F-5 guard intact** — `{nativeLlmOffer && (` unchanged from round 2; `installNativeLlm` still opens with `if (downloadRef.current) return;` (`App.tsx:426-428`).
+3. **Pre-fix-fails / post-fix-passes proof — independently reproduced** via `git worktree` at `dc1b3cf` (node_modules symlinked; the new test file copied in): `npx vitest run tests/llm-offer-banner.test.tsx` → **1 failed** on `dc1b3cf` (timeout waiting for the single 4B banner — the stale 1.7B banner persists, exactly the QA-traced defect), **1 passed** on `60ddd2a`. Not taken on trust.
+
+### Round-4 Acceptance Criteria Matrix (cumulative diff vs origin/main)
+| AC | R1 | R2 | R3 | R4 | Evidence |
+|----|----|----|----|----|----------|
+| AC-1 (shown-1.7B → override 4B) | FAIL | FAIL | FAIL | ✅ **PASS** | Teardown unblocks the banner ref, reset clears the offered memo → `maybeOfferNativeLlm` proceeds → `markOffered('llm-qwen3-4b-q4')` → single 4B banner with manifest bytes. Asserted end-to-end by the new App-level test. |
+| AC-2 (dismissed-1.7B → override 4B) | PASS | FAIL | PASS | ✅ **PASS** | Same code path: `resetForPackChange` clears the dismissed flag; banner ref already null → 4B offer fires. Guard-level unit tests (round 1) + shared path now exercised at App level. |
+| AC-3 (override back to installed default) | PASS | PASS | PASS | ✅ **PASS** | Pack-available branch untouched across all rounds; no offer path involved; badge/engine chain unchanged. |
+| AC-4 (stale banner replaced, exactly one) | FAIL | FAIL | FAIL | ✅ **PASS** | The new App-level test asserts `llmOfferBanners(container)).toHaveLength(1)`, the single banner contains the manifest-derived 4B size label and NOT the 1.7B label — after clicking `Qwen3 4B` while the 1.7B banner is visible in a live session. |
+| AC-5 (#49 non-regression, no override) | PASS | PASS | PASS | ✅ **PASS** | Session-start (`App.tsx:748`) / pair-switch (`App.tsx:828`) offer paths unchanged; `shouldOfferNativeLlm` / `dismiss` / `resetForRetry` untouched; `installNativeLlm`'s in-flight guard is additive (fresh-accept and failed-install→resetForRetry paths unchanged). Full suite green including all #49 suites. |
+
+Same-pack no-re-offer: ✅ (resolution-unchanged early return `App.tsx:397` + `resetForPackChange` same-id no-op — unreachable branch for same-pack selections). Dismissal-only-same-pack: ✅ at guard level and no longer violated end-to-end.
+
+### Test audit (honest)
+- Exactly **1 new test file** (`tests/llm-offer-banner.test.tsx`), **1 test** — matches the claim; no padding.
+- It is a genuine **App-wiring** test: real `App` component (happy-dom), real model-picker → `applyLlmPackOverride` wiring, real override seam, live session via the real consent/start flow, and it drives the EXACT defect scenario (1.7B banner visible → select 4B). This is the level DEFECT-1/2/4 lived at — covered now.
+- Bytes are derived from the committed `public/models/manifest.json` at runtime (`readManifest()`); `grep -rn 2497280256 src/` → no hits (the constant appears only in pre-existing test files, untouched). No hardcoding in `src/`.
+- Pre-fix failure independence: the test's final assertion fails on `dc1b3cf` (verified in the worktree), so it genuinely pins the fix, not an incidental pass.
+
+### Regression Check (fresh gates, round 4)
+- `npm test` — **PASS**: 49 files / 604 tests, 0 failures (~2.6 s) — was 48/603, +1 file / +1 test, all pre-existing suites green.
+- `npm run lint` — **PASS** (exit 0). `npm run typecheck` — **PASS** (exit 0). `npm run build` — **PASS** (vite, exit 0, ~13 s).
+
+### Verdict (round 4)
+**PASS** — the two-part fix finally ships together and is pinned by an App-level regression test that was independently proven to fail on the pre-fix head. All five ACs pass on the cumulative diff; fresh gates green; scope clean. **PR #63 is ready for merge.** (Issue #64 — picker-disabled during downloads follow-up — remains tracked separately; non-blocking.)

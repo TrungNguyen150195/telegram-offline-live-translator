@@ -10,6 +10,7 @@
 import { registerPlugin } from '@capacitor/core';
 import type { Lang } from '../../shared/types';
 import { diagLog } from '../../shared/diag';
+import { toSentenceLine } from '../context';
 
 interface TranslationBridgePlugin {
   isSupported(): Promise<{ supported: boolean }>;
@@ -26,6 +27,15 @@ function getBridge(): TranslationBridgePlugin | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Tests only: injects a bridge fake (or null = "no native shell") /
+ * undefined resets to the real bridge — same pattern as
+ * setLlamaCppBridgeForTests (issue #49 rework round 1, device-QA fix 1).
+ */
+export function setNativeBridgeForTests(bridge: TranslationBridgePlugin | null | undefined): void {
+  cachedBridge = bridge;
 }
 
 export class NativeMtEngine {
@@ -46,7 +56,14 @@ export class NativeMtEngine {
     const sentence = lines[lines.length - 1];
     const context = lines.slice(0, -1);
     const res = await bridge.translate({ text: sentence, from, to });
-    return context.length > 0 ? [...context, res.text].join('\n') : res.text;
+    // Device-QA fix 1 (issue #49): Apple's Translation framework can return
+    // MULTI-LINE output (sentence splitting). The stripContextTranslation
+    // contract needs exactly ONE line per engine hop — collapse ALL whitespace
+    // runs to single spaces + trim (same line-contract as sanitizeLlmOutput).
+    // The echoed context lines are input lines (already single-line) and are
+    // never touched.
+    const translated = toSentenceLine(res.text);
+    return context.length > 0 ? [...context, translated].join('\n') : translated;
   }
 
   /** The system engine needs no preload — availability check only. */

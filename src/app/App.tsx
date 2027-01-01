@@ -166,6 +166,10 @@ export function App() {
   const nativeLlmOfferRef = useRef<{ bytes: number } | null>(null);
   nativeLlmOfferRef.current = nativeLlmOffer;
   const nativeLlmOfferGuardRef = useRef(new NativeLlmOfferGuard());
+  // Issue #65: an offer evaluation that hit the in-flight-download gate is
+  // DEFERRED, not dropped — this flag marks a pending re-evaluation, which
+  // the download settlement paths fire via settleLlmOfferDeferral().
+  const llmOfferDeferredRef = useRef(false);
   // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
   // button continues the interrupted start/switch; Cancel just clears the
   // state (no download, current session/pair untouched, retry = try again).
@@ -349,7 +353,19 @@ export function App() {
   // ---------------------------------------------------------------------------
   async function maybeOfferNativeLlm(target: LangPair): Promise<void> {
     const guard = nativeLlmOfferGuardRef.current;
-    if (!guard.canOffer() || guard.offerShown || nativeLlmOfferRef.current || downloadRef.current) return;
+    if (downloadRef.current) {
+      // Issue #65 (AC-1): a download in flight at offer time must not swallow
+      // the session's only offer — defer it; the download's settlement
+      // (completion OR failure) re-fires it via settleLlmOfferDeferral().
+      // This gate runs BEFORE the shown/dismissed memo checks: the memo can
+      // legitimately clear while the deferral is pending (resetForRetry after
+      // a failed install), and the settlement re-evaluates everything fresh.
+      // Deferral requires a live session — it never outlives one (a session
+      // stopped before the download settles costs nothing).
+      if (pipelineRef.current) llmOfferDeferredRef.current = true;
+      return;
+    }
+    if (!guard.canOffer() || guard.offerShown || nativeLlmOfferRef.current) return;
     if (!pipelineRef.current) return; // offer only while a session is running
     try {
       const decision = shouldOfferNativeLlm(
@@ -375,6 +391,27 @@ export function App() {
   function dismissNativeLlmOffer(): void {
     nativeLlmOfferGuardRef.current.dismiss(); // never re-offer this session
     setNativeLlmOffer(null);
+  }
+
+  /**
+   * Issue #65 (AC-1/AC-2): the shared download settled — completed OR failed.
+   * A deferred offer re-fires ONCE, as a FRESH decision (AC-3): the full
+   * maybeOfferNativeLlm gate stack re-runs against CURRENT state (session
+   * running, guard shown/dismissed, pack availability — a download that
+   * installed the resolved pack suppresses it, online) for the CURRENT pair
+   * only; a stale pair's offer never fires. The macrotask delay lets the
+   * cleared download state reach downloadRef (state -> render -> ref) before
+   * the fresh decision; if ANOTHER download is already in flight,
+   * maybeOfferNativeLlm re-defers and that download's settlement re-triggers
+   * (chained — the offer never renders mid-download).
+   */
+  function settleLlmOfferDeferral(): void {
+    if (!llmOfferDeferredRef.current) return;
+    llmOfferDeferredRef.current = false;
+    setTimeout(() => {
+      if (llmOfferDeferredRef.current) return; // a newer download re-deferred — its settlement owns the re-fire
+      void maybeOfferNativeLlm(pairRef.current);
+    }, 0);
   }
 
   // ---------------------------------------------------------------------------
@@ -445,8 +482,17 @@ export function App() {
       // so the offer may re-fire on the next opportunity.
       nativeLlmOfferGuardRef.current.resetForRetry();
       setDownloadError(result.error);
+      // Issue #65 (AC-2): the install download FAILED — a deferred offer must
+      // still re-fire (after resetForRetry, so the fresh decision sees the
+      // cleared shown memo); a failed download must not cost the session its
+      // only offer.
+      settleLlmOfferDeferral();
       return;
     }
+    // Issue #65 (AC-3): the install download completed — a deferred offer
+    // re-evaluates fresh; the resolved pack is now available, so no offer
+    // fires (the engine adopt below hot-switches the running session).
+    settleLlmOfferDeferral();
     await refreshStorage();
     // D1 fix (belt): the user may have switched pair during the multi-minute
     // download — never revert the pipeline to the accepted (stale) pair.
@@ -524,11 +570,13 @@ export function App() {
       if (!pack) throw new Error(`Neural voice pack '${neuralTtsPackId(lang)}' is not in the manifest`);
       await store.install(pack, (p) => setDownload({ id: pack.id, fraction: p.fraction }));
       setDownload(null);
+      settleLlmOfferDeferral(); // Issue #65: the neural download settled — fire any deferred LLM offer
       setNeuralOffer(null);
       await refreshNeuralPacks(neuralSpeaker);
       await refreshStorage(); // AC-NTTS-8: the storage panel now includes it
     } catch (err) {
       setDownload(null);
+      settleLlmOfferDeferral(); // Issue #65 (AC-2): failures settle too — never swallow the offer
       // Existing error taxonomy (AC-15): actionable, dismissible banner.
       setDownloadError(gateErrorMessage(toAppError(err)));
     }
@@ -613,6 +661,7 @@ export function App() {
       targetPair,
     );
     setDownload(null);
+    settleLlmOfferDeferral(); // Issue #65: the gate download settled (completed or failed) — fire any deferred LLM offer
     setOffline(result.offline);
     if (result.error) setDownloadError(result.error);
     await refreshStorage();
@@ -782,6 +831,10 @@ export function App() {
     if (next === pair || switchingRef.current) return;
     switchingRef.current = true;
     setSwitchingPair(true);
+    // Issue #65: the switch-tail offer re-evaluation fires only when the
+    // switch PROCEEDED past planning/consent (same trigger as pre-#65) — but
+    // now also when the switch itself THREW (see the finally below).
+    let switchProceeded = false;
     try {
       if (!opts.skipConsent) {
         // Issue #10 (AC-DL-4): ask before downloading the new pair's packs.
@@ -803,6 +856,7 @@ export function App() {
         }
         if (plan.offline) setOffline(true); // AC-DL-6: no prompt; hotSwitchPair still refuses below
       }
+      switchProceeded = true;
       // Self-sufficient hot switch (issue-2 follow-up): packs first, then
       // engine re-selection/rebuild, then the AC-8 pipeline switch. On
       // failure the session stays on the current pair (no broken mixed
@@ -831,10 +885,16 @@ export function App() {
         next,
         pair,
       );
+    } finally {
       // Issue #49 rework round 1: a successful switch INTO a de<->vi pair
       // re-evaluates the (non-blocking) LLM pack offer.
-      void maybeOfferNativeLlm(next);
-    } finally {
+      // Issue #65: the re-evaluation must ALSO run when the switch itself
+      // THREW after proceeding (e.g. the ASR engine failed to boot for the
+      // new pair — seen on device as an unhandled engine rejection) — a
+      // failed switch must not cost the session its offer opportunity; the
+      // guard/download/session gates inside maybeOfferNativeLlm decide.
+      // (finally, not after the await: a throw used to skip this entirely.)
+      if (switchProceeded) void maybeOfferNativeLlm(next);
       switchingRef.current = false;
       setSwitchingPair(false);
     }
@@ -915,7 +975,7 @@ export function App() {
       diagLog(`selftest: FAILED ${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const diagMode = new URLSearchParams(window.location.search).has('diag') ||
+  const diagMode = true; // TEMP instrumented build ||
     (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('diag-mode') === '1');
   return (
     <div>

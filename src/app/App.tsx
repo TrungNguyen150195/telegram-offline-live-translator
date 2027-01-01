@@ -219,6 +219,10 @@ export function App() {
   const effectiveSpeakOn = speakOn ?? speaker.enabled;
   const [mtError, setMtError] = useState<string | null>(null);
   const engineRef = useRef<EngineContext | null>(null);
+  // D1 fix (QA rework round 2): live pair reference — installNativeLlm's
+  // adopt continuation must never apply a pair the user already left.
+  const pairRef = useRef<LangPair>(pair);
+  pairRef.current = pair;
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
   const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
 
@@ -386,8 +390,15 @@ export function App() {
       return;
     }
     await refreshStorage();
+    // D1 fix (belt): the user may have switched pair during the multi-minute
+    // download — never revert the pipeline to the accepted (stale) pair.
+    if (pairRef.current !== pair) {
+      diagLog('native-llm offer: pair changed during the download — engine switch skipped');
+      return;
+    }
     await adoptNativeLlmEngine({
       pair,
+      currentPair: () => pairRef.current, // D1 fix (suspenders): re-checked inside adopt
       selectMode: (p) => selectEngines(new ModelStore(new IndexedDbPackCache()), p),
       rebuildContext: (mode, selection) => rebuildEngineContext(mode, selection, pair),
       applyEngineRebuild: async (p) => {
@@ -935,9 +946,13 @@ export function App() {
         />
       )}
       <div class="row">
+        {/* D1 fix: switching pair during an active download (the consent flow
+            or the #49 LLM offer) raced the download continuations — the
+            selector stays disabled while a download is active, same as the
+            consent modal. */}
         <LanguageSelector
           pair={pair}
-          enabled={!switchingPair && !pendingConsent}
+          enabled={!switchingPair && !pendingConsent && !download}
           onSelect={(p) => void switchPair(p)}
         />
         <SpeechToggle

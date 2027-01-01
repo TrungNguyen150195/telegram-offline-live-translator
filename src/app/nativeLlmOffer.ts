@@ -142,6 +142,14 @@ export async function installNativeLlmPack(deps: NativeLlmInstallDeps): Promise<
 
 export interface NativeLlmAdoptDeps {
   pair: LangPair;
+  /**
+   * D1 fix (QA rework round 2): live session-pair getter. When provided and
+   * the session pair CHANGED since the offer was accepted (user switched pair
+   * during the multi-minute download), the adopt is a SILENT no-op — never a
+   * stale-pair pipeline revert. The pack stays installed + persisted; the
+   * next selection/pair switch picks it up naturally.
+   */
+  currentPair?: () => LangPair;
   /** Capability-based re-selection (the App's selectEngines). */
   selectMode: (pair: LangPair) => Promise<SelectionResult>;
   /**
@@ -165,6 +173,14 @@ export interface NativeLlmAdoptDeps {
  */
 export async function adoptNativeLlmEngine(deps: NativeLlmAdoptDeps): Promise<boolean> {
   try {
+    // D1 fix: the session may have moved to another pair during the download.
+    // Reverting the pipeline to the accepted (stale) pair would silently
+    // translate in the wrong direction — skip instead (silent: the session
+    // legitimately moved on; the pack remains available for the next start).
+    if (deps.currentPair && deps.currentPair() !== deps.pair) {
+      diagLog('native-llm adopt: session pair changed during the download — engine switch skipped');
+      return false;
+    }
     const selection = await deps.selectMode(deps.pair);
     if (selection.mtEngine !== 'llm-native') {
       deps.reportError(

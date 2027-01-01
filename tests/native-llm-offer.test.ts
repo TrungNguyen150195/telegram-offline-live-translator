@@ -220,6 +220,44 @@ describe('adoptNativeLlmEngine — hot-switch wiring', () => {
     expect(errors[0]).toContain('not available after the download');
   });
 
+  it('D1: session pair changed during the download -> SILENT no-op (stale pair never applied)', async () => {
+    const rebuilt: unknown[] = [];
+    const applied: LangPair[] = [];
+    const errors: string[] = [];
+    const livePair = { current: 'en->de' as LangPair }; // the session moved on mid-download
+    const ok = await adoptNativeLlmEngine({
+      pair: 'de->vi', // the pair captured at ACCEPT time (stale)
+      currentPair: () => livePair.current,
+      selectMode: async () => selectionOf('llm-native'), // would succeed — but must never run
+      rebuildContext: (mode, selection) => rebuilt.push([mode, selection]),
+      applyEngineRebuild: async (p) => {
+        applied.push(p);
+      },
+      reportError: (m) => errors.push(m),
+    });
+    expect(ok).toBe(false);
+    expect(rebuilt).toEqual([]); // context NOT rebuilt for the stale pair
+    expect(applied).toEqual([]); // pipeline.switchPair('de->vi') NEVER fired
+    expect(errors).toEqual([]); // silent skip — the session legitimately moved on
+  });
+
+  it('D1: pair unchanged -> adopt proceeds (the guard never blocks the happy path)', async () => {
+    const applied: LangPair[] = [];
+    const livePair = { current: 'de->vi' as LangPair };
+    const ok = await adoptNativeLlmEngine({
+      pair: 'de->vi',
+      currentPair: () => livePair.current,
+      selectMode: async () => selectionOf('llm-native'),
+      rebuildContext: () => undefined,
+      applyEngineRebuild: async (p) => {
+        applied.push(p);
+      },
+      reportError: () => undefined,
+    });
+    expect(ok).toBe(true);
+    expect(applied).toEqual(['de->vi']);
+  });
+
   it('selection failure -> reported through the taxonomy, never an unhandled rejection', async () => {
     const errors: string[] = [];
     const ok = await adoptNativeLlmEngine({
@@ -329,6 +367,76 @@ describe('accept flow over a real pipeline (stale-drop, no double-fire)', () => 
     await flush();
     expect(translated).toHaveLength(1);
     expect(translated[0].text).toBe('de>vi:xin chào');
+    pipeline.dispose();
+  });
+});
+
+describe('D1 regression — accept, switch pair mid-download, adopt must not disturb the new pair', () => {
+  it('stale adopt is a no-op; the in-flight translation of the NEW pair completes exactly once', async () => {
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const translated: Array<{ id: string; pair: LangPair; text: string }> = [];
+    const pending: Array<{ resolve: (v: string) => void; pair: LangPair }> = [];
+    const makeMt = (p: LangPair): MtEngine => {
+      const translate = (_text: string, from: Lang, to: Lang): Promise<string> =>
+        new Promise<string>((resolve) => {
+          pending.push({ resolve: (v) => resolve(`${from}>${to}:${v}`), pair: p });
+        });
+      return {
+        async loadPair() {},
+        translate,
+        translateWithTimings: async (text, from, to) => ({
+          text: await translate(text, from, to),
+          passes: [{ from, to, ms: 0 }],
+        }),
+      };
+    };
+    const getMtEngine = async (p: LangPair): Promise<MtEngine> => makeMt(p);
+
+    const engines: ScriptedAsrEngine[] = [];
+    const pipeline = new AsrPipeline({
+      getAsrEngine: (p, _generation, cb) => {
+        const engine = new ScriptedAsrEngine(p.split('->')[0] as Lang);
+        engine.cb = cb;
+        engines.push(engine);
+        return engine;
+      },
+      getMtEngine,
+      latency: new LatencyRecorder(() => 0),
+      onState: () => undefined,
+      onTranslated: (segmentId, translatedText, translatedPair) =>
+        translated.push({ id: segmentId, pair: translatedPair, text: translatedText }),
+    });
+    // Session started on de->vi; the user accepted the offer (download began),
+    // then switched to en->de mid-download (the new, LIVE pair).
+    await pipeline.start();
+    await pipeline.switchPair('en->de');
+    engines[1].emitFinal('s1', 'hello world');
+    await flush();
+    expect(pending).toHaveLength(1); // the NEW pair's translation is in flight
+    expect(pending[0].pair).toBe('en->de');
+
+    // The download finishes; the stale adopt continuation must be a NO-OP.
+    const livePair = { current: 'en->de' as LangPair };
+    const ok = await adoptNativeLlmEngine({
+      pair: 'de->vi', // accepted at offer time (stale)
+      currentPair: () => livePair.current,
+      selectMode: async () => ({ mode: 'real' as EngineMode, missingPacks: [], mtEngine: 'llm-native' }),
+      rebuildContext: () => {
+        throw new Error('must never rebuild for the stale pair');
+      },
+      applyEngineRebuild: async () => {
+        throw new Error('must never switchPair back to de->vi');
+      },
+      reportError: () => undefined,
+    });
+    expect(ok).toBe(false);
+    expect(livePair.current).toBe('en->de'); // pipeline stays on the new pair
+
+    // In-flight segments of the NEW pair are never disturbed: the pending
+    // en->de translation completes and fires onTranslated exactly once.
+    pending[0].resolve('hallo welt');
+    await flush();
+    expect(translated).toEqual([{ id: 's1', pair: 'en->de', text: 'en>de:hallo welt' }]);
     pipeline.dispose();
   });
 });

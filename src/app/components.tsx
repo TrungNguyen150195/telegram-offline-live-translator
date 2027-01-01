@@ -1,5 +1,6 @@
 /** Presentational components (AC-5..AC-10 UI surfaces). */
 import type { Caption, LangPair } from '../shared/types';
+import { LLM_MT_PACK_ID_4B } from '../models/packIds';
 import { SUPPORTED_PAIRS } from '../shared/languages';
 import { MAX_SPEAK_RATE, MIN_SPEAK_RATE, SPEAK_RATE_STEP, formatSpeechRate } from '../speech/speechRate';
 
@@ -151,6 +152,50 @@ export function LanguageSelector({
           {p}
         </button>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Issue #60 (AC-60-1): the de<->vi model picker — the user-facing opt-in for
+ * the Qwen3 4B LLM pack (#57). Pure presentation like LanguageSelector: the
+ * `onSelect(null)` entry re-resolves the #57 default, the `Qwen3 4B` entry
+ * activates the override; App owns the exactly-once setLlmMtPackOverride call.
+ */
+export function ModelPicker({
+  defaultLabel,
+  overridePackId,
+  enabled,
+  onSelect,
+}: {
+  /** Label of the no-override entry (the #57 resolved default, e.g. "Qwen3 1.7B"). */
+  defaultLabel: string;
+  /** Current override pack id (null = the default entry is active). */
+  overridePackId: string | null;
+  enabled: boolean;
+  /** Called EXACTLY ONCE per activation; null = clear the override. */
+  onSelect: (packId: string | null) => void;
+}) {
+  return (
+    <div class="selector" role="radiogroup" aria-label="Translation model">
+      <button
+        role="radio"
+        aria-checked={overridePackId === null}
+        class={overridePackId === null ? 'active' : ''}
+        disabled={!enabled}
+        onClick={() => onSelect(null)}
+      >
+        {defaultLabel}
+      </button>
+      <button
+        role="radio"
+        aria-checked={overridePackId === LLM_MT_PACK_ID_4B}
+        class={overridePackId === LLM_MT_PACK_ID_4B ? 'active' : ''}
+        disabled={!enabled}
+        onClick={() => onSelect(LLM_MT_PACK_ID_4B)}
+      >
+        Qwen3 4B
+      </button>
     </div>
   );
 }

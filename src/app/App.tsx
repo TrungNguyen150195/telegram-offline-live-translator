@@ -30,7 +30,7 @@ import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DownloadConsent, LanguageSelector, NativeLlmOffer, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
+import { CaptionsView, DownloadConsent, LanguageSelector, ModelPicker, NativeLlmOffer, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
 import {
@@ -47,9 +47,9 @@ import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { fetchManifestWithLocalOverride } from '../models/planner';
-import { isLlmPair, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm, requiredLlmMtPackId } from '../models/packIds';
+import { isLlmPair, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm, requiredLlmMtPackId, resolveLlmMtPackId, getLlmMtPackOverride, setLlmMtPackOverride } from '../models/packIds';
 import { llmMtForPair } from '../mt/llm/llmFlag';
-import { llmEngineLabel } from '../engines/context';
+import { llmEngineLabel, llmModelLabel } from '../engines/context';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
 import { subscribeDiag, getDiagLines, getLastDiagLine, diagLog } from '../shared/diag';
 import { TranscriptsStore, transcriptToCaption } from '../session/transcripts';
@@ -122,6 +122,11 @@ export function App() {
   const [resumedBanner, setResumedBanner] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>('mock');
+  // Issue #60 (AC-60-1): the model picker's session-scoped override, mirrored
+  // from the packIds seam so the picker's active entry re-renders. null = no
+  // override — the #57 resolution (override -> rollout gate -> RAM threshold)
+  // applies unchanged (AC-60-4); NOT persisted (session scope, see handoff).
+  const [llmPackOverride, setLlmPackOverride] = useState<string | null>(() => getLlmMtPackOverride());
   // Issue #44: precise MT engine indicator — "LLM · WebGPU" / "LLM · CPU" /
   // "Bergamot" (LLM fallback) — falls back to the coarse mode when null.
   const [mtEngineLabel, setMtEngineLabel] = useState<string | null>(null);
@@ -370,6 +375,41 @@ export function App() {
   function dismissNativeLlmOffer(): void {
     nativeLlmOfferGuardRef.current.dismiss(); // never re-offer this session
     setNativeLlmOffer(null);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Issue #60: model picker wiring (AC-60-1..3). The 4B entry activates the
+  // session-scoped override via setLlmMtPackOverride — EXACTLY ONCE per
+  // selection; the default entry clears it (back to the #57 resolution:
+  // override -> rollout gate -> RAM threshold). With a live de<->vi session
+  // the engines are re-selected through the SAME rebuildContext + switchPair
+  // chain the native-LLM adopt path uses, so the badge (llmEngineLabel ->
+  // resolved pack) follows the override and reverts when it clears (AC-60-3).
+  // When the newly resolved pack is NOT yet available, the running engines
+  // stay untouched and the offer flow proposes the override-selected pack
+  // (AC-60-2, bytes/sha read from the manifest — never hardcoded).
+  // ---------------------------------------------------------------------------
+  async function applyLlmPackOverride(packId: string | null): Promise<void> {
+    const resolvedBefore = requiredLlmMtPackId();
+    setLlmMtPackOverride(packId); // AC-60-1: the seam, exactly once per selection
+    setLlmPackOverride(packId);
+    if (requiredLlmMtPackId() === resolvedBefore) return; // resolution unchanged
+    if (!pipelineRef.current) return; // no live session — the next start re-resolves
+    const currentPair = pairRef.current;
+    if (!isLlmPair(currentPair)) return;
+    try {
+      if (!(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))) {
+        void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
+        return;
+      }
+      const selection = await selectEngines(new ModelStore(new IndexedDbPackCache()), currentPair);
+      if (!selection.mtEngine) return; // nothing better resolved — keep the running engines
+      rebuildEngineContext(selection.mode, selection, currentPair);
+      speaker.reset(parsePair(currentPair).to);
+      await pipelineRef.current.switchPair(currentPair); // AC-8 stale drop, same pair
+    } catch (err) {
+      setDownloadError(gateErrorMessage(toAppError(err)));
+    }
   }
 
   /** Accept: stream-download -> native persist (OQ-2) -> hot-switch engine. */
@@ -961,6 +1001,18 @@ export function App() {
           enabled={!switchingPair && !pendingConsent && !download}
           onSelect={(p) => void switchPair(p)}
         />
+        {/* Issue #60 (AC-60-1): the de<->vi model picker — the Qwen3 4B opt-in.
+            Only rendered for LLM pairs; en/Bergamot pairs are untouched. */}
+        {isLlmPair(pair) && (
+          <ModelPicker
+            /* the NO-override entry: what the #57 resolution (gate + RAM rule)
+               yields WITHOUT the override — never the override itself */
+            defaultLabel={`Default · ${llmModelLabel(resolveLlmMtPackId({ overridePackId: null }))}`}
+            overridePackId={llmPackOverride}
+            enabled={!switchingPair && !pendingConsent && !download}
+            onSelect={(packId) => void applyLlmPackOverride(packId)}
+          />
+        )}
         <SpeechToggle
           on={effectiveSpeakOn}
           onToggle={(next) => {

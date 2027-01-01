@@ -106,6 +106,30 @@ describe('NativeLlmOfferGuard — session scoping', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Issue #62: an override to a DIFFERENT missing pack supersedes the
+// shown/dismissed memo (explicit user intent); same-pack stays suppressed.
+// ---------------------------------------------------------------------------
+describe('NativeLlmOfferGuard — override pack change (issue #62)', () => {
+  it('pack change resets both the shown memo and a prior dismissal', () => {
+    const guard = new NativeLlmOfferGuard();
+    guard.markOffered('llm-qwen3-1.7b-q4');
+    guard.dismiss();
+    expect(guard.canOffer()).toBe(false); // dismissed
+    guard.resetForPackChange('llm-qwen3-4b-q4'); // NEW pack -> re-offer allowed
+    expect(guard.canOffer()).toBe(true);
+    expect(guard.offerShown).toBe(false);
+  });
+
+  it('same-pack re-selection does NOT reset a dismissal (no re-offer spam)', () => {
+    const guard = new NativeLlmOfferGuard();
+    guard.markOffered('llm-qwen3-4b-q4');
+    guard.dismiss();
+    guard.resetForPackChange('llm-qwen3-4b-q4'); // same pack -> memo holds
+    expect(guard.canOffer()).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Accept path part 1: existing download pipeline -> native persist (OQ-2)
 // ---------------------------------------------------------------------------
 describe('installNativeLlmPack — accept path', () => {

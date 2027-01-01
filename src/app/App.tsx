@@ -365,7 +365,7 @@ export function App() {
       const manifest = await fetchManifestWithLocalOverride(fetch);
       const pack = manifest.find((p) => p.id === requiredLlmMtPackId());
       if (!pack) return; // not in the release manifest — nothing to offer
-      guard.markOffered();
+      guard.markOffered(requiredLlmMtPackId());
       setNativeLlmOffer({ bytes: pack.bytes });
     } catch {
       /* manifest failure (offline) — no offer, session continues */
@@ -398,7 +398,22 @@ export function App() {
     const currentPair = pairRef.current;
     if (!isLlmPair(currentPair)) return;
     try {
-      if (!(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))) {
+      if (
+        !(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))
+      ) {
+        // Issue #62 (QA round-4 one-shot): BOTH halves ship TOGETHER —
+        // (a) tear down the stale visible banner: without this the re-offer
+        // below early-returns at the top of maybeOfferNativeLlm on the truthy
+        // nativeLlmOfferRef and the 1.7B banner blocks the 4B offer forever;
+        // (b) reset the guard's shown/dismissed memo for the pack change —
+        // explicit user intent supersedes the prior offer state, and the
+        // offer re-fires for the NEW pack. Same-pack selections keep the
+        // session-scoped no-spam rule (the guard compares its
+        // lastOfferedPackId internally; the resolution-unchanged early
+        // return above already short-circuits same-pack selections).
+        setNativeLlmOffer(null);
+        nativeLlmOfferRef.current = null;
+        nativeLlmOfferGuardRef.current.resetForPackChange(requiredLlmMtPackId());
         void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
         return;
       }
@@ -414,6 +429,9 @@ export function App() {
 
   /** Accept: stream-download -> native persist (OQ-2) -> hot-switch engine. */
   async function installNativeLlm(): Promise<void> {
+    // F-5 (QA round 2): a second concurrent install would clobber the shared
+    // download progress state — one install at a time.
+    if (downloadRef.current) return;
     if (!nativeLlmOfferRef.current) return;
     setNativeLlmOffer(null); // the banner switches to the progress display
     const store = new ModelStore(new IndexedDbPackCache(), new Downloader());
@@ -982,9 +1000,11 @@ export function App() {
       {effectiveSpeakOn && neuralOffer && !download && (
         <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
       )}
-      {/* Issue #49 rework round 1: non-blocking LLM pack offer (dismissible,
-          session-scoped; never blocks the running session). */}
-      {nativeLlmOffer && !download && (
+      {/* Issue #49 rework round 1 + issue #62 root-cause fix (QA d9f7011):
+          the offer banner is NOT gated on download state — the download
+          progress banner and the offer banner are separate elements, so an
+          in-flight pack download no longer suppresses the offer. */}
+      {nativeLlmOffer && (
         <NativeLlmOffer
           bytes={nativeLlmOffer.bytes}
           onDownload={() => void installNativeLlm()}

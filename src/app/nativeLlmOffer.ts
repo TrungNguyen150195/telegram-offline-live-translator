@@ -65,10 +65,15 @@ export function shouldOfferNativeLlm(
  * pattern): dismissal lives for the rest of the session; a FAILED install
  * resets the offered memo so the offer may fire again (dismissal still wins
  * — the user said no).
+ *
+ * Issue #62: the guard also tracks WHICH pack was last offered so a
+ * model-picker override to a DIFFERENT missing pack supersedes the
+ * shown/dismissed memo (explicit user intent) — `resetForPackChange`.
  */
 export class NativeLlmOfferGuard {
   private dismissed = false;
   private offered = false;
+  private lastOfferedPackId: string | null = null;
 
   canOffer(): boolean {
     return !this.dismissed;
@@ -78,8 +83,9 @@ export class NativeLlmOfferGuard {
     return this.offered;
   }
 
-  markOffered(): void {
+  markOffered(packId?: string): void {
     this.offered = true;
+    if (packId !== undefined) this.lastOfferedPackId = packId;
   }
 
   dismiss(): void {
@@ -89,6 +95,19 @@ export class NativeLlmOfferGuard {
   /** Install failed -> clear the shown memo; the offer may re-fire. */
   resetForRetry(): void {
     this.offered = false;
+  }
+
+  /**
+   * Issue #62: the override resolved to a DIFFERENT pack than the one this
+   * guard already offered/dismissed — explicit user intent, so BOTH the
+   * offered memo and the dismissal are cleared and the offer fires for the
+   * new pack. Same-pack selections keep the session-scoped no-re-offer rule.
+   */
+  resetForPackChange(packId: string | null): void {
+    if (this.lastOfferedPackId === packId) return;
+    this.offered = false;
+    this.dismissed = false;
+    this.lastOfferedPackId = packId;
   }
 }
 

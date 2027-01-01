@@ -1,0 +1,119 @@
+{
+  "harness": "harness_v6_prod (de->vi) / harness_v5_fewshot (vi->de), Qwen3-1.7B-Q4, temp 0.1",
+  "rows": [
+    {
+      "id": "de-fleurs-03",
+      "lang": "de",
+      "reference": "Leider fällt das Studium von Verkehrsflüssen schwer, da man Fahrerverhalten nicht mit hundertprozentiger Sicherheit voraussagen kann.",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Leider fällt das Studium von Verkehrsflüssen schwer, da man Fahrerverhalten nicht mit hundertprozentiger Sicherheit voraussagen kann.",
+          "translation": "Vâng, việc học tập về các dòng đường bộ là khó khăn vì không thể dự đoán hành vi lái xe một cách chắc chắn 100%."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Leider fällt das Studium von Verkehrsflüssen schwer, da man Fahrerverhalten nicht mit hundertprozentiger Sicherheit voraussagen kann.",
+          "translation": "Vâng, việc học tập về các dòng đường bộ là khó khăn vì không thể dự đoán hành vi lái xe một cách chắc chắn 100%."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Leider fällt der Studium von Verkehrsflößen schwer, da man Fahrerverhalten nicht mit hundertprozentiger Sicherheit voraussagen kann.",
+          "translation": "Vâng, việc học tập về các loại nhạc cụ có thể khó khăn vì không thể dự đoán hành vi lái xe một cách chắc chắn."
+        }
+      }
+    },
+    {
+      "id": "de-fleurs-07",
+      "lang": "de",
+      "reference": "Sein Ruhm als Epizentrum des Luxus begann ungefähr um 400 n. Chr. und dauerte bis ungefähr 1100 n. Chr. an.",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Sein Ruhm als Epizentrum des Luxus begann ungefähr um 400 n. Chr. und dauerte bis ungefähr 1100 n. Chr. an.",
+          "translation": "Nhà sáng danh tiếng của ông bắt đầu khoảng năm 400 trước Công nguyên và kéo dài đến khoảng năm 1100 trước Công nguyên."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Sein Ruhm als Epiczentrum des Luxus begann ungefähr um 400 nach Christus und dauerte bis ungefähr 1100 nach Christus an.",
+          "translation": "Vai trò của ông như một trung tâm của sự sang trọng bắt đầu khoảng năm 400 sau Công nguyên và kéo dài đến khoảng năm 1100 sau Công nguyên."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Sein Ruhm als Epizentrum des Luxus begann ungefähr 400 nach Christus und dauerte bis ungefähr 1100 nach Christus an.",
+          "translation": "Vai trò nổi bật của ông như một trung tâm của xa lộ bắt đầu khoảng 400 sau Công nguyên và kéo dài đến khoảng 1100 sau Công nguyên."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-01",
+      "lang": "de",
+      "reference": "Scaffolding ist keine Lernmethode, sondern vielmehr eine Hilfe, die Individuen in einer neuartigen Lernsituation unterstützt wie beispielsweise beim Benutzen eines neuen Computerprogramms oder beim Be",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Scaffolding ist keine Lernmethode, sondern vielmehr eine Hilfe, die Individuen in einer neuartigen Lernsituation unterstützt wie beispielsweise beim Benutzen eines neuen Computerprogramms oder beim Be",
+          "translation": "Công cụ hỗ trợ là một phương pháp học tập chứ không phải là phương pháp học tập, hỗ trợ các cá nhân trong một tình huống học tập mới như ví dụ như việc sử dụng một phần mềm máy tính mới hoặc bắt đầu một dự án mới."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Scarefolding ist keine Lernmethode, sondern vielmehr eine Hilfe, die Individuen in einer neuenartigen Lernsituation unterstützt, wie beispielsweise beim Benutzen eines neuen Computerprogramms oder bei",
+          "translation": "Scarefolding là một phương pháp học không phải là phương pháp học, mà là một hỗ trợ giúp cá nhân trong một tình huống học mới lạ, ví dụ như khi sử dụng một phần mềm máy tính mới hoặc khi bắt đầu một dự án mới."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Scaffolding ist keine Lernmethodes und vielmehr eine Hilfe, die Individuen in einer neuen, artigen Lernsituation unterstützt, wie beispielsweise beim Benutzen eines neuen Computerprogramms oder beim B",
+          "translation": "Công cụ hỗ trợ là một phương pháp học tập và hơn là một phương pháp học tập, hỗ trợ các cá nhân trong một tình huống học tập mới, như việc sử dụng một phần mềm máy tính mới hoặc bắt đầu một dự án mới."
+        }
+      }
+    },
+    {
+      "id": "de-podcast-02",
+      "lang": "de",
+      "reference": "Auf einigen Routen setzen die größeren Firmen ihre eigenen Flugzeuge ein, aber auf anderen Routen und bei kleineren Firmen traten Schwierigkeiten auf.",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Auf einigen Routen setzen die größeren Firmen ihre eigenen Flugzeuge ein, aber auf anderen Routen und bei kleineren Firmen traten Schwierigkeiten auf.",
+          "translation": "Trên một số tuyến đường, các công ty lớn sử dụng các máy bay của mình, nhưng trên các tuyến đường khác và tại các công ty nhỏ hơn, gặp phải khó khăn."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Auf einigen Routen setzen die größeren Firmen ihre eigenen Flugzeuge ein, aber auf anderen Routen, und bei kleineren Firmen traten Schwierigkeiten auf.",
+          "translation": "Trên một số tuyến đường, các công ty lớn sử dụng các máy bay của mình, nhưng trên những tuyến đường khác, và tại các công ty nhỏ, gặp khó khăn."
+        },
+        "whisper-small-q5_1": {
+          "asrText": "Auf einigen Routen setzen die größeren Firmen ihre eigenen Flugzeuge ein, aber auf anderen Routen und bei kleineren Firmen traten Schwierigkeiten auf.",
+          "translation": "Trên một số tuyến đường, các công ty lớn sử dụng các máy bay của mình, nhưng trên các tuyến đường khác và tại các công ty nhỏ hơn, gặp phải khó khăn."
+        }
+      }
+    },
+    {
+      "id": "vi-fleurs-03",
+      "lang": "vi",
+      "reference": "Công viên quốc gia Plitvice Lakes có khu rừng rậm rạp, chủ yếu là cây sồi, cây vân sam và cây linh sam và cùng với sự pha trộn thảm thực vật của vùng Alps và Địa Trung Hải.",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Công viên quốc gia Plitvice Lakes có khu rừng rậm rạp, chủ yếu là cây sồi, cây vân sam và cây linh sam và cùng với sự pha trộn thảm thực vật của vùng Alps và Địa Trung Hải.",
+          "translation": "Der Nationalpark Plitvice Lakes hat dichte Waldgebiete, die vorwiegend mit Eichen, Buchen und Linde bewachsen sind, und kombiniert die blühenden Pflanzen der Alpen mit den mediterranen Vegetationen."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Công viên quốc gia. Lít. Ve. Lake có khu rừng rậm gạo, chủ yếu là cây sồi, cây vân sam, cây linh sam và cùng với sự pha trộn thẫm thực vật của vùng áp và địa trung hải.",
+          "translation": "National Park. Lit. Ve. Lake. Has dense rice forest, mainly willow, sycamore, lime tree and together with the shade of the region's and Mediterranean climate."
+        },
+        "whisper-base-q5_1": {
+          "asrText": "Công viên bút da, lýt, vì kè, là kết có khô vườn gắm, cát. Chủ yếu là cái sợi, cái văn xam, cái linh xam và cùng vấn sử và trộn thẩm tức vọng của vùng, áp, và lấy chung hẻn.",
+          "translation": "Der Park der Pfeilspitzen, der Lýt, der Vinken, der Käse, ist der trockene Garten der Gmück, des Käse, des Cäts. Die Hauptartikel sind die Fäden, die Vänten, die Linien, die Linien, die Vänten und die Vänten und die Vänten und die Vänten und die Vänten und die Vänten und die Vänten und die Vänten un"
+        }
+      }
+    },
+    {
+      "id": "vi-fleurs-07",
+      "lang": "vi",
+      "reference": "Quân đoàn Công binh Hoa Kỳ ước tính 6 inch nước mưa có thể làm vỡ những đoạn đê đã bị hư tổn từ trước.",
+      "inputs": {
+        "asr-reference": {
+          "asrText": "Quân đoàn Công binh Hoa Kỳ ước tính 6 inch nước mưa có thể làm vỡ những đoạn đê đã bị hư tổn từ trước.",
+          "translation": "Die Amerikanische Infanterie räumt an, dass 6 Zoll Regen Wasser die bereits beschädigten Dächer zerstören könnten."
+        },
+        "tinyasr-beam1": {
+          "asrText": "Quân đoàn công binh Hoa Kỳ ước tính sáu in nước mưa có thể làm vỡ những đoạn đê đã bị hư tổn từ chức.",
+          "translation": "Die Amerikanische Infanterie besagt, dass sechs Zentimeter Regen die bereits beschädigten Dächer zerstören könnten."
+        },
+        "whisper-base-q5_1": {
+          "asrText": "Quân đoàn công bân Hoa Kỳ ước tính sáo ấn nước mưa có thể làm vỡ những đoàn đê đã bị hơi tổn từ trước.",
+          "translation": "Die Amerikanische Armee schätzt die Wahrscheinlichkeit, dass die Regenbrüche beschädigt werden, bei der Wetterbedingungen, die vorher existierten."
+        }
+      }
+    }
+  ]
+}

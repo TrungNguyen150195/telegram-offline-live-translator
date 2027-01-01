@@ -401,16 +401,14 @@ export function App() {
       if (
         !(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))
       ) {
-        // Issue #62: the override resolved to a DIFFERENT pack than the one
-        // this session already offered (shown/dismissed). Reset the guard —
-        // an explicit override is user intent, so the prior shown/dismissed
-        // memo is superseded — and re-fire the offer for the new pack. If the
-        // override resolves to the SAME pack, the memo holds (no re-spam).
-        if (nativeLlmOfferGuardRef.current.offerShown) {
-          nativeLlmOfferGuardRef.current.resetForPackChange(packId);
-          void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
-          return;
-        }
+        // Issue #62 (QA d9f7011): the override resolved to a DIFFERENT pack —
+        // explicit user intent, so the prior shown/dismissed memo is
+        // superseded and the offer re-fires for the new pack. Clear the stale
+        // banner state first: maybeOfferNativeLlm early-returns while a stale
+        // offer is visible (nativeLlmOfferRef.current truthy), so without
+        // this reset the 4B offer could never replace the stale 1.7B banner.
+        setNativeLlmOffer(null);
+        nativeLlmOfferRef.current = null;
         void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
         return;
       }
@@ -994,9 +992,11 @@ export function App() {
       {effectiveSpeakOn && neuralOffer && !download && (
         <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
       )}
-      {/* Issue #49 rework round 1: non-blocking LLM pack offer (dismissible,
-          session-scoped; never blocks the running session). */}
-      {nativeLlmOffer && !download && (
+      {/* Issue #49 rework round 1 + issue #62 root-cause fix (QA d9f7011):
+          the offer banner is NOT gated on download state — the download
+          progress banner and the offer banner are separate elements, so an
+          in-flight pack download no longer suppresses the offer. */}
+      {nativeLlmOffer && (
         <NativeLlmOffer
           bytes={nativeLlmOffer.bytes}
           onDownload={() => void installNativeLlm()}

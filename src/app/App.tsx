@@ -401,11 +401,18 @@ export function App() {
       if (
         !(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))
       ) {
-        // Issue #62 (QA round-2 rework): the override resolved to a DIFFERENT
-        // pack than the one the guard last offered — explicit user intent, so
-        // the prior shown/dismissed memo is superseded and the offer re-fires
-        // for the NEW pack. Same-pack selections keep the session-scoped
-        // no-spam rule (the guard compares its lastOfferedPackId internally).
+        // Issue #62 (QA round-4 one-shot): BOTH halves ship TOGETHER —
+        // (a) tear down the stale visible banner: without this the re-offer
+        // below early-returns at the top of maybeOfferNativeLlm on the truthy
+        // nativeLlmOfferRef and the 1.7B banner blocks the 4B offer forever;
+        // (b) reset the guard's shown/dismissed memo for the pack change —
+        // explicit user intent supersedes the prior offer state, and the
+        // offer re-fires for the NEW pack. Same-pack selections keep the
+        // session-scoped no-spam rule (the guard compares its
+        // lastOfferedPackId internally; the resolution-unchanged early
+        // return above already short-circuits same-pack selections).
+        setNativeLlmOffer(null);
+        nativeLlmOfferRef.current = null;
         nativeLlmOfferGuardRef.current.resetForPackChange(requiredLlmMtPackId());
         void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
         return;

@@ -144,3 +144,60 @@ Hard gates re-verified by byte comparison against merge-base `7d96e42`: `src/asr
 ### Failure Details (if FAIL)
 
 Not applicable — verdict PASS (headless scope). Blocking precondition for merge: device QA AC-NLM-15..18 after vendoring the llama.cpp SwiftPM product (so `isSupported()` reports `llama.cpp`, not `llama.cpp-stub`).
+
+---
+
+## QA Verification — Rework Round 1 (device-QA fixes 1+2)
+
+**Scope verified:** commits `202d765` (Apple-bridge strip fix), `2452989` (non-blocking LLM offer + hot-switch adopt), `4b81226` (handoff). Diff base: previous QA head `fd2363c` → `4b81226`. Everything re-derived from the actual diff; prose not trusted.
+
+### Verdict (Rework Round 1): **FAIL** — 1 new defect (D1, stale-pair adoption race, new code). Both rework fixes themselves verified correct; no regressions found; AC-NLM-1..14 still hold.
+
+### AC-NLM-19 (proposed ID — Apple bridge strip fix, `202d652`/`202d765`): **PASS**
+
+- `NativeMtEngine.translate` now applies `toSentenceLine` (`/\s+/g → ' '` + trim, from `src/mt/context.ts` — the same line-contract `buildContext` uses) to `res.text` BEFORE the `[...context, translated].join('\n')` echo; context echo lines untouched (they are input lines, already single-lined by `buildContext`).
+- Verified against the real contract: round-trip through `stripContextTranslation` (2 context + 1 = exactly 3 lines) covered in the new `tests/native-bridge-engine.test.ts` (9 tests, count verified) — multiline collapse, whitespace-run collapse (tabs/blank lines), single-line byte-identical behavior, empty output, only-final-sentence-to-bridge, no-bridge/unsupported throws, probe via the new `setNativeBridgeForTests` seam (same injection pattern as `setLlamaCppBridgeForTests`). The reported device failure mode ("expected 3 sentence(s), got 5") is exactly what the round-trip test now prevents.
+- Bergamot and LLM paths untouched by this change (diff scope: only `nativeEngine.ts` + tests).
+
+### AC-NLM-20 (proposed ID — non-blocking LLM pack offer + adopt): **FAIL (D1)** — core flows PASS, one edge defect
+
+Verified PASS sub-parts:
+- `shouldOfferNativeLlm` (pure) decision matrix correct: de↔vi only, flag on, plugin probed, pack NOT available (native OR web), online → offer; every negative branch tested (6 tests).
+- `NativeLlmOfferGuard` session scoping correct (dismissal wins over failed-install retry; re-offer next session).
+- Accept part 1 (`installNativeLlmPack`): uses the EXISTING #46 streaming install (`store.install`), then `persistLlmPackToNative` (OQ-2: web bytes deleted after verified persist, meta kept); failures mapped through `gateErrorMessage` (AC taxonomy); persist-failure keeps the web copy (wllama path) and still reports ok.
+- Accept part 2 (`adoptNativeLlmEngine`) core semantics: requires `llm-native` selection, rebuilds via the SHARED `rebuildEngineContext` (extracted from switchPair's closure — the refactor is behavior-preserving for `hotSwitchPair`: `next` becomes the `fallbackPair` parameter, same wiring), same-pair `pipeline.switchPair` generation bump; the real-pipeline test proves the in-flight OLD-engine translation never fires `onTranslated` and the new engine handles the next segment (no double-fire, AC-8 stale drop preserved).
+- CRITICAL scope guard verified: `packIdsForPair` consent behavior UNCHANGED (not in the diff; de↔vi still requires only the ASR pack; instant start intact; offer is purely additive, non-blocking banner — not the consent modal). `src/asr/pipeline.ts` and all #46 files (`downloader/checksum/installer/sha256.ts`) byte-identical vs both origin-main merge-base and the previous QA head. `src/mt/context.ts`, `src/mt/llm/*`, `src/engines/*`, `src/models/*` (store.ts `deletePackBytes` excepted, previously reviewed) untouched in this round.
+- Banner `NativeLlmOffer` mirrors NeuralVoiceOffer (info banner + Download/Not-now, `role=status`); hidden while a download is in progress.
+- Fires only while a session runs (`pipelineRef` set), after start and after successful pair-switch into de↔vi; suppressed while a download is active.
+
+### DEFECT D1 (FAIL): stale-pair adoption race — accepting the offer and switching pair during the download reverts the pipeline to the OLD pair
+
+- **Repro:**
+  1. Device/browser with the native plugin; start a de→vi session (offer condition met: LLM pack not available, online).
+  2. Accept the offer → 484 MB streaming download starts (takes minutes on device; progress UI shown, banner hidden).
+  3. While the download is in progress, switch the language pair (e.g. de→vi ⇒ en→de). The `LanguageSelector` is enabled during a download (`enabled={!switchingPair && !pendingConsent}` — `download` is not part of the guard) and `switchPair` is not blocked by `downloadRef`; the switch completes normally.
+  4. Download finishes → `installNativeLlm`'s continuation runs `adoptNativeLlmEngine({ pair })` with `pair` captured from the render at accept time (stale `de->vi`).
+- **Expected:** the adopt step must be a no-op (or surface an actionable message) when the session pair changed during the download; the en→de session must stay on Bergamot.
+- **Actual:** `selectMode('de->vi')` returns `llm-native` (pack is now available), the engine context is rebuilt to `llm-native`, and `applyEngineRebuild('de->vi')` calls `speaker.reset('vi')` and `pipeline.switchPair('de->vi')` — the pipeline (ASR source language, MT direction, TTS target) silently reverts to de→vi while the UI selector shows en→de, with no error. Live captions are then translated in the wrong direction. No corruption of stored data, and en pairs are still routed to Bergamot by `getMt`'s `isLlmPair` check only for subsequent `getMt` calls — the pipeline/pair mismatch persists until the next manual switch.
+- **Root cause:** `installNativeLlm` closes over `pair` (render-time value) and `applyEngineRebuild`/`adoptNativeLlmEngine` have no "session pair unchanged" guard; `adoptNativeLlmEngine`'s `deps.pair` is used unconditionally.
+- **Suggested fix (dev's choice, any one suffices):** capture a `pairRef` and bail out of `installNativeLlm`'s continuation if `pairRef.current !== acceptedPair` (with a no-op or a silent skip); or pass the accepted pair through and have `adoptNativeLlmEngine` compare; or disable the pair selector while `download` is set (matches the consent-modal UX).
+- Headless test to add with the fix: accept → pair switch mid-download → adopt is a no-op (pipeline direction unchanged).
+
+### Regression Suite Status (fresh runs this session)
+
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — 44 files / 520 tests green (495 + 9 native-bridge + 16 offer; matches expectation exactly; native-llm suite still 35 tests after the FakeLlamaBridge extraction to `tests/fakeLlamaBridge.ts`) |
+| `npm run lint` | PASS (exit 0) |
+| `npm run typecheck` | PASS (exit 0) |
+| `npm run build` | PASS (~12 s) |
+
+### Hygiene checks
+
+- TEMP debug edits (forced `diagMode = true` + extended LLM selftest probe in App.tsx) verified UNCOMMITTED in the working tree (`git status`/`git diff src/app/App.tsx`) — intentionally not part of the branch; note lint/typecheck/test gates in this session ran with those TEMP edits present in the working tree (both are inert in tests/build; lint still exits 0).
+- Committed App.tsx diff (fd2363c..4b81226) reviewed line-by-line: only offer-flow wiring, the shared `rebuildEngineContext` extraction (behavior-preserving), imports, and the banner render — no unrelated changes.
+- PR #50 metadata: title still `[#49] …`; AC-NLM-15..18 checklist boxes remain UNCHECKED (not faked) after the rework. NOTE: the PR has been marked Ready-for-review (isDraft: false) — device QA for AC-NLM-15..18 is still outstanding; recommend returning it to Draft or merging only after the checklist is completed.
+
+### Round-1 verdict rationale
+
+Both device-QA fixes are correctly implemented and fully regression-clean, but the new offer/adopt flow introduces one reachable functional defect (D1) with user-visible wrong-direction translation. One focused fix + test expected; QA retry budget: this consumes the round-1 QA pass (retry count 1/2 recorded by dev).

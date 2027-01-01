@@ -23,6 +23,22 @@ export interface Caption {
   pair: LangPair;
   /** Session state generation at creation time (language switches bump it, AC-8). */
   generation: number;
+  /**
+   * Issue #71 (AC-CM, RENDER-STATE-ONLY): this caption is a NON-ANCHOR
+   * member of a resolved fragment chain whose ONE joined row renders at the
+   * anchor caption with this id. The view hides the row while its anchor is
+   * still in the render window (standalone fallback when the anchor is
+   * gone). NEVER persisted — `StoredTranscript` is untouched, and captions
+   * restored from storage carry no marker.
+   */
+  mergedInto?: string;
+  /**
+   * Issue #71 (AC-CM, RENDER-STATE-ONLY): on the ANCHOR row of a resolved
+   * fragment chain — the JOINED source text (the exact merged unit that was
+   * translated). Carried by the anchor itself so the joined row does not
+   * depend on member rows still being present. Never persisted.
+   */
+  mergedSource?: string;
 }
 
 export type SessionPhase =

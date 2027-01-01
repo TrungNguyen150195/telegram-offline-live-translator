@@ -1,16 +1,20 @@
 /** Presentational components (AC-5..AC-10 UI surfaces). */
 import type { Caption, LangPair } from '../shared/types';
+import { renderCaptions } from '../session/sessionStore';
 import { LLM_MT_PACK_ID_4B } from '../models/packIds';
 import { SUPPORTED_PAIRS } from '../shared/languages';
 import { MAX_SPEAK_RATE, MIN_SPEAK_RATE, SPEAK_RATE_STEP, formatSpeechRate } from '../speech/speechRate';
 
 export function CaptionsView({ captions }: { captions: Caption[] }) {
-  if (captions.length === 0) {
+  // Issue #71 (AC-CM): resolved fragment chains render as ONE joined row —
+  // pure id-keyed derivation; identity (byte-identical) without markers.
+  const rendered = renderCaptions(captions);
+  if (rendered.length === 0) {
     return <p class="hint">Speak to see live captions…</p>;
   }
   return (
     <ul class="captions">
-      {captions.map((c) => (
+      {rendered.map((c) => (
         <li key={c.id} class={c.isPartial ? 'partial' : ''}>
           {c.sourceText}
           {/* Provisional (streaming) translation of the still-partial text

@@ -472,6 +472,12 @@ export class AsrPipeline {
       ? toSentenceLine(fragmentChain.map((f) => f.text).join(' '))
       : null;
     const mergedText = chainText ? toSentenceLine(`${chainText} ${text}`) : null;
+    if (mergedText && fragmentChain) {
+      // Issue #71 (AC-CM-2, additive render-state marker): stamp the chain
+      // collapse BEFORE the merged translation lands — the anchor row shows
+      // the joined source while MT is in flight; members hide immediately.
+      this.dispatchMergeMarkers(segmentId, fragmentChain, mergedText, pair, generation);
+    }
     await this.translateFinalUnit(
       segmentId,
       mergedText ?? text,
@@ -480,6 +486,31 @@ export class AsrPipeline {
       pair,
       generation,
     );
+  }
+
+  /**
+   * Issue #71 (AC-CM): stamp the RENDER-STATE-ONLY merge markers for a
+   * resolved fragment chain — the anchor row carries `mergedSource` (the
+   * exact joined text that was translated), every non-anchor member
+   * `mergedInto: anchorId`. Dispatches through the reducer, which skips
+   * evicted/unknown ids (no phantom rows). NO storage effect: transcripts
+   * keep receiving exactly today's per-segment rows (AC-CM-9).
+   */
+  private dispatchMergeMarkers(
+    anchorId: string,
+    chain: Array<{ id: string; text: string }>,
+    mergedSource: string,
+    pair: LangPair,
+    generation: number,
+  ): void {
+    this.dispatch({
+      type: 'MERGE_CAPTIONS',
+      anchorId,
+      memberIds: chain.filter((f) => f.id !== anchorId).map((f) => f.id),
+      mergedSource,
+      pair,
+      generation,
+    });
   }
 
   /** Kill-switch + explicit dep override (AC-FRAG-11). */
@@ -644,6 +675,11 @@ export class AsrPipeline {
     const merged = toSentenceLine(buffered.map((f) => f.text).join(' '));
     if (!merged) return Promise.resolve();
     console.debug(`pipeline: fragment buffer flushed (${reason})`);
+    // Issue #71 (AC-CM-1, additive render-state marker): collapse the chain's
+    // caption rows BEFORE the merged translation lands — the anchor (the
+    // FIRST fragment's caption, already in render state) shows the joined
+    // source; the member rows hide. Render-state only, no storage change.
+    this.dispatchMergeMarkers(buffered[0].id, buffered, merged, pair, generation);
     return this.translateFinalUnit(buffered[0].id, merged, merged, merged, pair, generation).catch(
       () => undefined, // best-effort — the guarded path already reports errors
     );

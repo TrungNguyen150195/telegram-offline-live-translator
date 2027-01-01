@@ -12,7 +12,7 @@
  */
 import { AppError, ErrorCode } from '../shared/errors';
 import { diagLog } from '../shared/diag';
-import { LLM_MT_PACK_ID } from './packIds';
+import { requiredLlmMtPackId } from './packIds';
 import type { ModelStore } from './store';
 import { getLlamaCppBridge, nativeLlamaSupported, type LlamaCppPluginShape } from '../mt/llm/nativeLlama';
 import type { LlmModelHandle } from '../mt/llm/runtime';
@@ -151,7 +151,7 @@ export async function deleteNativeModel(packId: string): Promise<void> {
  * is available — either already persisted natively (offline cold start) or
  * still present as the verified web cache copy (first load persists it).
  */
-export async function nativeLlmPackAvailable(store: ModelStore, packId: string = LLM_MT_PACK_ID): Promise<boolean> {
+export async function nativeLlmPackAvailable(store: ModelStore, packId: string = requiredLlmMtPackId()): Promise<boolean> {
   if (!(await nativeLlamaSupported())) return false;
   const meta = await store.getMeta(packId);
   if (!meta) return false;
@@ -177,9 +177,9 @@ export async function nativeLlmPackAvailable(store: ModelStore, packId: string =
  * ("Real ASR unavailable" + the native LLM tier refusing for the missing
  * ASR pack). Non-LLM ids are rejected before ANY side effect.
  */
-export async function persistLlmPackToNative(store: ModelStore, packId: string = LLM_MT_PACK_ID): Promise<boolean> {
+export async function persistLlmPackToNative(store: ModelStore, packId: string = requiredLlmMtPackId()): Promise<boolean> {
   try {
-    if (packId !== LLM_MT_PACK_ID) {
+    if (packId !== requiredLlmMtPackId()) {
       diagLog(`native persist: ${packId} is not the LLM pack — skipped (web-cache-only pack)`);
       return false;
     }

@@ -20,7 +20,7 @@ import { createWllamaLlmRuntime } from '../mt/llm/wllamaRuntime';
 import { createNativeLlamaRuntime } from '../mt/llm/nativeLlama';
 import { deleteNativeModel, getNativeModelHandle } from '../models/nativePersist';
 import type { LlmModelHandle, LlmRuntimeFactory } from '../mt/llm/runtime';
-import { isLlmPair, LLM_MT_PACK_ID } from '../models/packIds';
+import { isLlmPair, LLM_MT_PACK_ID_4B, resolveLlmMtPackId } from '../models/packIds';
 import type { ModelStore } from '../models/store';
 import { parsePair } from '../shared/languages';
 import { defaultRuntimeAssets, type EngineMode, type LlmEngineKind, type RuntimeAssets } from './selection';
@@ -34,6 +34,24 @@ export const LLM_ENGINE_LABELS: Record<LlmEngineKind, string> = {
   'llm-webgpu': 'LLM · WebGPU',
   'llm-cpu': 'LLM · CPU',
 };
+
+/** AC-57-3f: short human label for the ACTIVE LLM model pack. */
+export function llmModelLabel(packId: string): string {
+  return packId === LLM_MT_PACK_ID_4B ? 'Qwen3 4B' : 'Qwen3 1.7B';
+}
+
+/**
+ * AC-57-3f: the badge label EXTENDED to a model-level indicator — LLM engine
+ * kinds report which model pack is active (the #44 engine-indicator pattern,
+ * one level deeper). The model-agnostic Apple bridge keeps its bare label,
+ * and the FALLBACK labels (onMtEngineChange fires with these exact strings,
+ * e.g. 'Bergamot') stay byte-identical.
+ */
+export function llmEngineLabel(kind: LlmEngineKind): string {
+  const base = LLM_ENGINE_LABELS[kind];
+  if (kind === 'native') return base;
+  return `${base} · ${llmModelLabel(resolveLlmMtPackId())}`;
+}
 
 export interface EngineContextOptions {
   mode: EngineMode;
@@ -97,6 +115,10 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   // Bergamot fallback; en pairs keep Bergamot exactly as before.
   // ---------------------------------------------------------------------------
   const mtEngineKind = opts.mtEngineKind;
+  // Issue #57 (AC-57-3): the LLM pack id is RESOLVED once per context build
+  // (deviceMemory RAM threshold + rollout gate + override); every LLM tier
+  // (native, WebGPU, CPU) and the Bergamot fallback chain use the SAME pack.
+  const llmPackId = resolveLlmMtPackId();
   const createBergamot = (): BergamotMtEngine =>
     new BergamotMtEngine({
       createWorker:
@@ -115,6 +137,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   const createLlmRuntimeEngine = (): FallbackMtEngine =>
     new FallbackMtEngine({
       primary: new LlmMtEngine({
+        packId: llmPackId,
         createRuntime:
           opts.createLlmRuntime ??
           (() =>
@@ -162,7 +185,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   const nativeLlmKind = mtEngineKind === 'llm-native';
 
   /** Expected GGUF sha256 from the pack meta (integrity checks + persist). */
-  const nativeMetaSha = async (): Promise<string | undefined> => (await opts.store.getMeta(LLM_MT_PACK_ID))?.sha256;
+  const nativeMetaSha = async (): Promise<string | undefined> => (await opts.store.getMeta(llmPackId))?.sha256;
 
   /**
    * AC-NLM-2: path reference for the persisted native GGUF (NO bytes over the
@@ -199,6 +222,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   const createWllamaWebEngine = (): FallbackMtEngine =>
     new FallbackMtEngine({
       primary: new LlmMtEngine({
+        packId: llmPackId,
         createRuntime:
           opts.createLlmRuntime ??
           (() =>
@@ -217,6 +241,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   const createWllamaCpuEngine = (): FallbackMtEngine =>
     new FallbackMtEngine({
       primary: new LlmMtEngine({
+        packId: llmPackId,
         createRuntime:
           opts.createLlmRuntime ??
           (() =>
@@ -248,11 +273,12 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   const createLlamaNativeEngine = (): FallbackMtEngine =>
     new FallbackMtEngine({
       primary: new LlmMtEngine({
+        packId: llmPackId,
         createRuntime:
           opts.createLlmRuntime ??
           (async () =>
             createNativeLlamaRuntime({
-              packId: LLM_MT_PACK_ID,
+              packId: llmPackId,
               expectedSha256: await nativeMetaSha(),
             })),
         loadPackBytes: loadPackBytesWithNativeEviction,

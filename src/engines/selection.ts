@@ -10,7 +10,7 @@
  */
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
-import { isLlmPair, LLM_MT_PACK_ID, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
+import { isLlmPair, requiredPackIds, requiredPackIdsForLlm, requiredLlmMtPackId } from '../models/packIds';
 import { assetUrl } from '../shared/assetUrl';
 import { nativeBridgeSupported } from '../mt/native/nativeEngine';
 import { nativeLlmPackAvailable } from '../models/nativePersist';
@@ -154,8 +154,11 @@ async function selectNativeLlamaEngine(
 ): Promise<SelectionResult | null> {
   const probeLlamaNative = opts.probeLlamaNative ?? nativeLlamaSupported;
   if (!(await probeLlamaNative())) return null;
-  if (!(await nativeLlmPackAvailable(store, LLM_MT_PACK_ID))) return null;
-  const asrId = requiredPackIdsForLlm(pair).find((id) => id !== LLM_MT_PACK_ID);
+  // Issue #57 (AC-57-3): the native tier serves the RESOLVED LLM pack
+  // (deviceMemory RAM threshold + rollout gate + override), not a constant.
+  const llmPackId = requiredLlmMtPackId();
+  if (!(await nativeLlmPackAvailable(store, llmPackId))) return null;
+  const asrId = requiredPackIdsForLlm(pair).find((id) => id !== llmPackId);
   try {
     if (!asrId || !(await store.load(asrId))) return null; // ASR gap -> consent flow
   } catch {

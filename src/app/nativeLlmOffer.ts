@@ -22,7 +22,7 @@ import { diagLog } from '../shared/diag';
 import { gateErrorMessage } from './modelGate';
 import { fetchManifestWithLocalOverride } from '../models/planner';
 import { persistLlmPackToNative } from '../models/nativePersist';
-import { LLM_MT_PACK_ID } from '../models/packIds';
+import { requiredLlmMtPackId } from '../models/packIds';
 import type { ModelStore } from '../models/store';
 import type { DownloadProgress } from '../models/downloader';
 import type { EngineMode, LlmEngineKind, SelectionResult } from '../engines/selection';
@@ -121,7 +121,7 @@ export interface NativeLlmInstallResult {
  * error so the caller can use the existing banner taxonomy.
  */
 export async function installNativeLlmPack(deps: NativeLlmInstallDeps): Promise<NativeLlmInstallResult> {
-  const packId = deps.packId ?? LLM_MT_PACK_ID;
+  const packId = deps.packId ?? requiredLlmMtPackId();
   try {
     const manifest = await (deps.fetchManifest ?? (async () => fetchManifestWithLocalOverride(fetch)))();
     const pack = manifest.find((p) => p.id === packId);

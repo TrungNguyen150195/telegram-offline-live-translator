@@ -17,7 +17,7 @@ import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { ensurePairModels, fetchManifestWithLocalOverride, requiredPackIds } from '../models/planner';
 import { isNativeModelPersisted, nativeLlmPackAvailable } from '../models/nativePersist';
-import { LLM_MT_PACK_ID } from '../models/packIds';
+import { requiredLlmMtPackId } from '../models/packIds';
 import type { DownloadProgress } from '../models/downloader';
 import { diagLog } from '../shared/diag';
 
@@ -148,7 +148,7 @@ export async function planModelsForPair(
       // Issue #49: the LLM pack is "installed" for planning when it is
       // web-cached OR already persisted as the native sandbox file.
       const webCached = await deps.store.load(id);
-      const nativeAvailable = !webCached && id === LLM_MT_PACK_ID && (await nativeLlmPackAvailable(deps.store, id));
+      const nativeAvailable = !webCached && id === requiredLlmMtPackId() && (await nativeLlmPackAvailable(deps.store, id));
       if (!webCached && !nativeAvailable) missingIds.push(id);
       // Device-QA defect #3 cleanup (issue #49): when the LLM pack is BOTH
       // web-cached AND natively persisted, the web copy is redundant (OQ-2 —
@@ -158,7 +158,7 @@ export async function planModelsForPair(
       // failed on-device handoff left behind). Same semantics as
       // persistLlmPackToNative's early branch; best-effort — a failure only
       // means the copy is reclaimed on a later gate.
-      if (webCached && id === LLM_MT_PACK_ID) {
+      if (webCached && id === requiredLlmMtPackId()) {
         try {
           const meta = await deps.store.getMeta(id);
           if (meta && (await isNativeModelPersisted(id, meta.sha256))) {

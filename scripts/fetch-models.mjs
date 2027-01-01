@@ -283,30 +283,49 @@ async function main() {
   }
 
   // 4. Local manifest + checksum report -------------------------------------
-  // 3d. LLM translator pack (issue #44) — OPTIONAL ~1.3 GB download, opt in
-  // with LLM_PACK=1. The committed manifest.json already carries the official
-  // lmstudio-community Hugging Face URL + real sha256, so the app can fetch
-  // it directly through the normal ModelStore pipeline; this local copy just
-  // makes the dev/demo flow fully same-origin. (#49 rework: Qwen3-1.7B-Q4_K_M
-  // replaced Qwen3-0.6B-Q4_K_M — 10/10 vs 2/10 on the translation battery.)
-  if (process.env.LLM_PACK === '1') {
-    console.log('[3d/4] Qwen3-1.7B-Q4_K_M GGUF (HuggingFace: lmstudio-community, ~1.3 GB)');
-    const buf = await download(
-      'https://huggingface.co/lmstudio-community/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
-    );
-    checkSize(buf, 1_000_000_000, 'llm GGUF');
-    const file = 'llm-qwen3-1.7b-q4.bin';
-    writeFileSync(join(LOCAL_DIR, file), buf);
-    copyFileSync(join(LOCAL_DIR, file), join(PUBLIC_MODELS, file));
-    packs.push({
+  // 3d. LLM translator packs (issues #44 + #57) — OPTIONAL large downloads,
+  // opt in with LLM_PACK=1 (Qwen3-1.7B, ~1.3 GB) or LLM_PACK=4b (Qwen3-4B,
+  // ~2.33 GB, issue #57 — the >= 6 GB default post device-QA gate). The
+  // committed manifest.json already carries the official Hugging Face URLs +
+  // real sha256 pins, so the app can fetch either pack directly through the
+  // normal ModelStore pipeline (incremental sha256 + resume + consent, #46
+  // conventions unchanged); this local copy just makes the dev/demo flow
+  // fully same-origin. (#49 rework: Qwen3-1.7B-Q4_K_M replaced
+  // Qwen3-0.6B-Q4_K_M — 10/10 vs 2/10 on the translation battery. #57:
+  // Qwen3-4B-Q4_K_M from the OFFICIAL Qwen/Qwen3-4B-GGUF repo — measured
+  // de->vi ~9/10 vs 1.7B ~6/10 on the same battery.)
+  const LLM_PACK_VARIANTS = {
+    '1': {
       id: 'llm-qwen3-1.7b-q4',
+      file: 'llm-qwen3-1.7b-q4.bin',
+      url: 'https://huggingface.co/lmstudio-community/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+      minBytes: 1_000_000_000,
+      label: 'Qwen3-1.7B-Q4_K_M GGUF (HuggingFace: lmstudio-community, ~1.3 GB)',
+    },
+    '4b': {
+      id: 'llm-qwen3-4b-q4',
+      file: 'llm-qwen3-4b-q4.bin',
+      url: 'https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf',
+      minBytes: 2_000_000_000,
+      label: 'Qwen3-4B-Q4_K_M GGUF (HuggingFace: official Qwen repo, ~2.33 GB)',
+    },
+  };
+  const llmVariant = LLM_PACK_VARIANTS[process.env.LLM_PACK];
+  if (llmVariant) {
+    console.log(`[3d/4] ${llmVariant.label}`);
+    const buf = await download(llmVariant.url);
+    checkSize(buf, llmVariant.minBytes, 'llm GGUF');
+    writeFileSync(join(LOCAL_DIR, llmVariant.file), buf);
+    copyFileSync(join(LOCAL_DIR, llmVariant.file), join(PUBLIC_MODELS, llmVariant.file));
+    packs.push({
+      id: llmVariant.id,
       kind: 'llm',
       langs: ['de', 'vi'],
-      url: `models/${file}`,
+      url: `models/${llmVariant.file}`,
       sha256: sha256(buf),
       bytes: buf.length,
     });
-    console.log(`  ok ${file}  ${(buf.length / 1e6).toFixed(1)} MB  sha256=${sha256(buf)}`);
+    console.log(`  ok ${llmVariant.file}  ${(buf.length / 1e6).toFixed(1)} MB  sha256=${sha256(buf)}`);
   }
 
   console.log('[4/4] writing manifest.local.json + checksum report');

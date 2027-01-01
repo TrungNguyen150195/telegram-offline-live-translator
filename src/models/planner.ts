@@ -12,7 +12,7 @@ import { AppError, ErrorCode } from '../shared/errors';
 import type { ModelStore } from './store';
 import type { DownloadProgress } from './downloader';
 import { assetUrl } from '../shared/assetUrl';
-import { requiredPackIds, requiredPackIdsForLlm, LLM_MT_PACK_ID } from './packIds';
+import { requiredPackIds, requiredPackIdsForLlm, requiredLlmMtPackId } from './packIds';
 import { nativeLlmPackAvailable } from './nativePersist';
 
 // packIds.ts is the single source of truth for the id convention; re-exported
@@ -24,10 +24,13 @@ export { requiredPackIds };
  * web-cached OR already persisted as the native sandbox file (after the
  * one-time persist handoff the web GGUF bytes are deleted and only the meta
  * entry stays — AC-NLM-4/OQ-2).
+ *
+ * Issue #57 (AC-57-3): the LLM pack is the RESOLVED id (RAM threshold via the
+ * deviceMemory seam + rollout gate + override), not a hardcoded constant.
  */
 async function isPackAvailable(store: ModelStore, id: string): Promise<boolean> {
   if (await store.load(id)) return true;
-  return id === LLM_MT_PACK_ID && (await nativeLlmPackAvailable(store, id));
+  return id === requiredLlmMtPackId() && (await nativeLlmPackAvailable(store, id));
 }
 
 /**
@@ -43,9 +46,13 @@ export async function packsReadyOrOffline(
   pair: LangPair,
   // Issue #44: `llm: true` checks the direct LLM MT path's pack set for
   // de<->vi pairs (tinyasr-<from> + llm pack; NO Bergamot pivot legs).
-  opts: { llm?: boolean } = {},
+  // Issue #57: `llm` may also carry the pack-selection options (RAM threshold
+  // via the deviceMemory seam, rollout gate, override) so post-gate readiness
+  // is testable headlessly; a plain `true` uses the module resolution.
+  opts: { llm?: boolean | import('./packIds').LlmPackSelectionOptions } = {},
 ): Promise<{ ready: boolean; missing: string[] }> {
-  const ids = opts.llm ? requiredPackIdsForLlm(pair) : requiredPackIds(pair);
+  const llmOpts = typeof opts.llm === 'object' ? opts.llm : {};
+  const ids = opts.llm ? requiredPackIdsForLlm(pair, llmOpts) : requiredPackIds(pair);
   const missing: string[] = [];
   for (const id of ids) {
     if (!(await isPackAvailable(store, id))) missing.push(id);

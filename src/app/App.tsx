@@ -47,9 +47,9 @@ import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { fetchManifestWithLocalOverride } from '../models/planner';
-import { isLlmPair, LLM_MT_PACK_ID, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
+import { isLlmPair, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm, requiredLlmMtPackId } from '../models/packIds';
 import { llmMtForPair } from '../mt/llm/llmFlag';
-import { LLM_ENGINE_LABELS } from '../engines/context';
+import { llmEngineLabel } from '../engines/context';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
 import { subscribeDiag, getDiagLines, getLastDiagLine, diagLog } from '../shared/diag';
 import { TranscriptsStore, transcriptToCaption } from '../session/transcripts';
@@ -351,14 +351,14 @@ export function App() {
         {
           llmEnabled: llmMtForPair(target),
           nativeSupported: await nativeLlamaSupported(),
-          packAvailable: await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), LLM_MT_PACK_ID),
+          packAvailable: await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()),
           online: typeof navigator === 'undefined' ? false : navigator.onLine !== false,
         },
         target,
       );
       if (decision !== 'offer') return;
       const manifest = await fetchManifestWithLocalOverride(fetch);
-      const pack = manifest.find((p) => p.id === LLM_MT_PACK_ID);
+      const pack = manifest.find((p) => p.id === requiredLlmMtPackId());
       if (!pack) return; // not in the release manifest — nothing to offer
       guard.markOffered();
       setNativeLlmOffer({ bytes: pack.bytes });
@@ -379,7 +379,7 @@ export function App() {
     const store = new ModelStore(new IndexedDbPackCache(), new Downloader());
     const result = await installNativeLlmPack({
       store,
-      onProgress: (p) => setDownload({ id: LLM_MT_PACK_ID, fraction: p.fraction }),
+      onProgress: (p) => setDownload({ id: requiredLlmMtPackId(), fraction: p.fraction }),
     });
     setDownload(null);
     if (!result.ok) {
@@ -418,7 +418,7 @@ export function App() {
    */
   function rebuildEngineContext(mode: EngineMode, selection: SelectionResult, fallbackPair: LangPair): void {
     setEngineMode(mode);
-    setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
+    setMtEngineLabel(selection.mtEngine ? llmEngineLabel(selection.mtEngine) : null); // AC-57-3f: model-level indicator
     engineRef.current?.dispose();
     engineRef.current = createEngineContext({
       mode,
@@ -548,7 +548,7 @@ export function App() {
           // bytes). ASR/MT/TTS packs are web-cache-only — persisting one
           // natively + deleting its web bytes killed the ASR engine on device.
           // (persistLlmPackToNative now also guards internally.)
-          if (packId !== LLM_MT_PACK_ID) return;
+          if (packId !== requiredLlmMtPackId()) return;
           await persistLlmPackToNative(store, packId);
         },
       },
@@ -608,7 +608,7 @@ export function App() {
     diagLog('session: engines selected, booting context…');
     const mode: EngineMode = selection.mode;
     setEngineMode(mode);
-    setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
+    setMtEngineLabel(selection.mtEngine ? llmEngineLabel(selection.mtEngine) : null); // AC-57-3f: model-level indicator
     setEngineError(null);
     setMtError(null);
     engineRef.current?.dispose();

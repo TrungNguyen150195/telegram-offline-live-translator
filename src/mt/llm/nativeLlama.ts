@@ -19,7 +19,7 @@
 import { registerPlugin } from '@capacitor/core';
 import { AppError, ErrorCode } from '../../shared/errors';
 import { diagLog } from '../../shared/diag';
-import { LLM_MT_PACK_ID } from '../../models/packIds';
+import { resolveLlmMtPackId } from '../../models/packIds';
 import type { LlmGenerateRequest, LlmModelHandle, LlmRuntime } from './runtime';
 import type { NativeModelPersistor } from '../../models/nativePersist';
 
@@ -112,7 +112,7 @@ function isModelHandle(model: unknown): model is LlmModelHandle {
  */
 export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions = {}): Promise<LlmRuntime> {
   const { NativeModelPersistor } = await import('../../models/nativePersist');
-  const packId = opts.packId ?? LLM_MT_PACK_ID;
+  const packId = opts.packId ?? resolveLlmMtPackId();
   const plugin = opts.plugin !== undefined ? opts.plugin : getLlamaCppBridge();
   const persistor = opts.persistor ?? new NativeModelPersistor(plugin);
   const nCtx = opts.nCtx ?? NATIVE_LLM_N_CTX;

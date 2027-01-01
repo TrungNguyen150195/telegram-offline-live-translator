@@ -15,7 +15,11 @@ import { resetNativeLlamaProbeForTests, setLlamaCppBridgeForTests } from '../src
 import { FakeLlamaBridge } from './fakeLlamaBridge';
 import { ModelStore } from '../src/models/store';
 import { FakePackCache, sha256Hex } from './helpers';
-import { LLM_MT_PACK_ID } from '../src/models/packIds';
+import { resolveLlmMtPackId } from '../src/models/packIds';
+// Issue #57: the runtime chain exercises the RESOLVED LLM pack (rollout
+// gate off -> llm-qwen3-1.7b-q4; the #57 RAM-threshold/override matrix
+// lives in llm-pack-selection.test.ts).
+const RESOLVED_LLM_MT_PACK_ID = resolveLlmMtPackId();
 import { AsrPipeline } from '../src/asr/pipeline';
 import { LatencyRecorder } from '../src/shared/latency';
 import type { AsrCallbacks, AsrEngine } from '../src/asr/engine';
@@ -25,16 +29,16 @@ import type { DownloadProgress } from '../src/models/downloader';
 import type { Lang, ModelPackDescriptor, LangPair } from '../src/shared/types';
 
 const bytesOf = (id: string) => new TextEncoder().encode(`bytes-of-${id}`);
-const llmSha = sha256Hex(bytesOf(LLM_MT_PACK_ID));
+const llmSha = sha256Hex(bytesOf(RESOLVED_LLM_MT_PACK_ID));
 
 function llmPackDescriptor(): ModelPackDescriptor {
   return {
-    id: LLM_MT_PACK_ID,
+    id: RESOLVED_LLM_MT_PACK_ID,
     kind: 'llm',
     langs: ['de', 'vi'],
-    url: `https://releases.test/${LLM_MT_PACK_ID}`,
+    url: `https://releases.test/${RESOLVED_LLM_MT_PACK_ID}`,
     sha256: llmSha,
-    bytes: bytesOf(LLM_MT_PACK_ID).byteLength,
+    bytes: bytesOf(RESOLVED_LLM_MT_PACK_ID).byteLength,
   };
 }
 
@@ -110,7 +114,7 @@ describe('installNativeLlmPack — accept path', () => {
     return {
       download: async (_url: string, opts: { onProgress?: (p: DownloadProgress) => void }) => {
         opts.onProgress?.({ receivedBytes: 1, totalBytes: 1, fraction: 1 });
-        return bytesOf(LLM_MT_PACK_ID);
+        return bytesOf(RESOLVED_LLM_MT_PACK_ID);
       },
     } as unknown as ConstructorParameters<typeof ModelStore>[1];
   }
@@ -134,10 +138,10 @@ describe('installNativeLlmPack — accept path', () => {
     expect(progress.length).toBeGreaterThan(0); // #46-style progress reports
     expect(result).toEqual({ ok: true, error: null });
     // streaming install happened (meta exists), then the native handoff:
-    expect(await store.getMeta(LLM_MT_PACK_ID)).toBeDefined();
+    expect(await store.getMeta(RESOLVED_LLM_MT_PACK_ID)).toBeDefined();
     // OQ-2: web GGUF bytes deleted after the VERIFIED persist, meta kept
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toBeUndefined();
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(bytesOf(LLM_MT_PACK_ID));
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toBeUndefined();
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(bytesOf(RESOLVED_LLM_MT_PACK_ID));
   });
 
   it('reports a missing manifest pack through the existing taxonomy', async () => {
@@ -168,7 +172,7 @@ describe('installNativeLlmPack — accept path', () => {
     const { cache, store } = await offerableStore();
     const result = await installNativeLlmPack({ store, fetchManifest: async () => [llmPackDescriptor()] });
     expect(result.ok).toBe(true); // the download itself succeeded
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(bytesOf(LLM_MT_PACK_ID)); // web copy kept
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toEqual(bytesOf(RESOLVED_LLM_MT_PACK_ID)); // web copy kept
   });
 });
 

@@ -18,7 +18,7 @@
  */
 import { AppError, ErrorCode } from '../../shared/errors';
 import type { Lang, LangPair } from '../../shared/types';
-import { isLlmPair, LLM_MT_PACK_ID } from '../../models/packIds';
+import { isLlmPair, resolveLlmMtPackId } from '../../models/packIds';
 import type { MtEngine, TranslationResult } from '../translator';
 import { buildLlmPrompt, LLM_MAX_TOKENS, LLM_TEMPERATURE, parseContextInput, sanitizeLlmOutput } from './prompt';
 import type { LlmRuntime, LlmRuntimeFactory, LlmModelHandle } from './runtime';
@@ -27,6 +27,13 @@ import { diagLog } from '../../shared/diag';
 export interface LlmMtEngineDeps {
   /** Builds the runtime (WebGPU or Wllama CPU); injectable for tests. */
   createRuntime: LlmRuntimeFactory;
+  /**
+   * Issue #57 (AC-57-3): the LLM pack id to load — defaults to the RESOLVED
+   * default (deviceMemory RAM threshold + rollout gate + override). The
+   * engine context pins the session's resolved id explicitly so every tier
+   * loads the SAME pack.
+   */
+  packId?: string;
   /** Loads the GGUF pack bytes from the ModelStore cache (SHA-verified). */
   loadPackBytes: (packId: string) => Promise<Uint8Array | undefined>;
   /**
@@ -60,10 +67,11 @@ export class LlmMtEngine implements MtEngine {
     }
     if (this.loadPromise) return this.loadPromise;
     this.loadPromise = (async () => {
+      const packId = this.deps.packId ?? resolveLlmMtPackId();
       diagLog('llm: reading model pack from store…');
       // Issue #49 (AC-NLM-2/6): natively persisted GGUF first — load by
       // reference (packId + sha256), the weights are mmap'd from disk.
-      const handle = await this.deps.loadPackHandle?.(LLM_MT_PACK_ID);
+      const handle = await this.deps.loadPackHandle?.(packId);
       if (handle) {
         diagLog(`llm: native persisted model (${handle.packId}), creating runtime…`);
         const runtime = await this.deps.createRuntime();
@@ -72,7 +80,7 @@ export class LlmMtEngine implements MtEngine {
         diagLog('llm: engine READY (native disk load)');
         return;
       }
-      const file = await this.deps.loadPackFile?.(LLM_MT_PACK_ID);
+      const file = await this.deps.loadPackFile?.(packId);
       if (file) {
         diagLog(`llm: file-backed pack (${(file.size / 1048576).toFixed(0)} MB), creating runtime…`);
         const runtime = await this.deps.createRuntime();
@@ -81,11 +89,11 @@ export class LlmMtEngine implements MtEngine {
         diagLog('llm: engine READY');
         return;
       }
-      const bytes = await this.deps.loadPackBytes(LLM_MT_PACK_ID);
+      const bytes = await this.deps.loadPackBytes(packId);
       if (!bytes) {
         throw new AppError(
           ErrorCode.ModelNotInstalled,
-          `LLM translation pack '${LLM_MT_PACK_ID}' is not installed. Reconnect once so it can download, or clear and reinstall the models.`,
+          `LLM translation pack '${packId}' is not installed. Reconnect once so it can download, or clear and reinstall the models.`,
           true,
         );
       }

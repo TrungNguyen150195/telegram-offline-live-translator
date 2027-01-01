@@ -30,7 +30,11 @@ import { selectEngineMode } from '../src/engines/selection';
 import { packsReadyOrOffline } from '../src/models/planner';
 import { ensureModelsForPair, planModelsForPair } from '../src/app/modelGate';
 import { ModelStore } from '../src/models/store';
-import { LLM_MT_PACK_ID, requiredPackIdsForLlm } from '../src/models/packIds';
+import { resolveLlmMtPackId, requiredPackIdsForLlm } from '../src/models/packIds';
+// Issue #57: the runtime chain exercises the RESOLVED LLM pack (rollout
+// gate off -> llm-qwen3-1.7b-q4; the #57 RAM-threshold/override matrix
+// lives in llm-pack-selection.test.ts).
+const RESOLVED_LLM_MT_PACK_ID = resolveLlmMtPackId();
 import { packFiles } from '../src/models/packArchive';
 import { translateWithTimings } from '../src/mt/translator';
 import type { MtWorkerLike, MtWorkerOutMsg } from '../src/mt/real';
@@ -57,7 +61,7 @@ async function storeWith(entries: Array<[string, Uint8Array, ModelPackDescriptor
 }
 
 const bytesOf = (id: string) => new TextEncoder().encode(`bytes-of-${id}`);
-const llmBytes = bytesOf(LLM_MT_PACK_ID);
+const llmBytes = bytesOf(RESOLVED_LLM_MT_PACK_ID);
 const llmSha = shaOf(llmBytes);
 
 /** Fake Bergamot worker (fallback tier). */
@@ -94,7 +98,7 @@ const bergamotPivotPacks = (): Array<[string, Uint8Array, ModelPackDescriptor['k
 ];
 const llmPacks = (): Array<[string, Uint8Array, ModelPackDescriptor['kind'], Lang[]]> => [
   ['tinyasr-de', bytesOf('tinyasr-de'), 'asr', ['de']],
-  [LLM_MT_PACK_ID, llmBytes, 'llm', ['de', 'vi']],
+  [RESOLVED_LLM_MT_PACK_ID, llmBytes, 'llm', ['de', 'vi']],
 ];
 
 beforeEach(() => {
@@ -108,11 +112,11 @@ beforeEach(() => {
 describe('NativeLlmRuntime — LlmRuntime contract (AC-NLM-1)', () => {
   it('kind is "native" and the runtime loads/generates/disposes through the plugin', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
-    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID });
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
+    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID });
     expect(runtime.kind).toBe('native');
-    await runtime.load({ packId: LLM_MT_PACK_ID, sha256: llmSha } satisfies LlmModelHandle);
+    await runtime.load({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha } satisfies LlmModelHandle);
     const out = await runtime.generate({ system: 'sys', user: 'Sentence to translate:\nGuten Tag.', maxTokens: 128, temperature: 0.1 });
     expect(out).toBe('vi translation:Guten Tag.');
     runtime.dispose();
@@ -122,12 +126,12 @@ describe('NativeLlmRuntime — LlmRuntime contract (AC-NLM-1)', () => {
 
   it('drives the UNCHANGED LlmMtEngine prompt/strip/sanitize contract end-to-end', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
     const engine = new LlmMtEngine({
-      createRuntime: () => createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID }),
+      createRuntime: () => createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID }),
       loadPackBytes: async () => undefined,
-      loadPackHandle: async () => ({ packId: LLM_MT_PACK_ID, sha256: llmSha }),
+      loadPackHandle: async () => ({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha }),
       now: () => 42,
     });
     await engine.loadPair('de->vi');
@@ -147,7 +151,7 @@ describe('NativeLlmRuntime — LlmRuntime contract (AC-NLM-1)', () => {
     const fallbacks: string[] = [];
     const engine = new FallbackMtEngine({
       primary: new LlmMtEngine({
-        createRuntime: () => createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID, expectedSha256: llmSha }),
+        createRuntime: () => createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID, expectedSha256: llmSha }),
         loadPackBytes: async () => llmBytes,
       }),
       createFallback: () => ({
@@ -170,11 +174,11 @@ describe('NativeLlmRuntime — LlmRuntime contract (AC-NLM-1)', () => {
 describe('native load: path reference only (AC-NLM-2)', () => {
   it('loadModel carries ONLY packId+sha256+nCtx; no GGUF bytes cross the bridge', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
-    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID });
-    await runtime.load({ packId: LLM_MT_PACK_ID, sha256: llmSha });
-    expect(bridge.loadModelCalls).toEqual([{ packId: LLM_MT_PACK_ID, sha256: llmSha, nCtx: 512 }]);
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
+    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID });
+    await runtime.load({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha });
+    expect(bridge.loadModelCalls).toEqual([{ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha, nCtx: 512 }]);
     // no persist handoff, no byte payload anywhere on the load path
     expect(bridge.methodCalls('persistBegin')).toBe(0);
     expect(bridge.methodCalls('persistChunk')).toBe(0);
@@ -183,10 +187,10 @@ describe('native load: path reference only (AC-NLM-2)', () => {
 
   it('native status mismatch -> never loaded (AC-NLM-5)', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, 'deadbeef'); // corrupt/mismatched
-    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID });
-    await expect(runtime.load({ packId: LLM_MT_PACK_ID, sha256: llmSha })).rejects.toThrow(/missing or corrupt/);
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, 'deadbeef'); // corrupt/mismatched
+    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID });
+    await expect(runtime.load({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha })).rejects.toThrow(/missing or corrupt/);
     expect(bridge.loadModelCalls).toHaveLength(0);
   });
 });
@@ -197,10 +201,10 @@ describe('native load: path reference only (AC-NLM-2)', () => {
 describe('generation lifecycle (AC-NLM-3/7)', () => {
   it('generate resolves asynchronously over the bridge with the bounded params', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
-    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID });
-    await runtime.load({ packId: LLM_MT_PACK_ID, sha256: llmSha });
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
+    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID });
+    await runtime.load({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha });
     const pending = runtime.generate({ system: 'sys', user: 'Sentence to translate:\nHallo.', maxTokens: 64, temperature: 0.2 });
     expect(pending).toBeInstanceOf(Promise); // off-thread contract: never blocks the caller
     expect(await pending).toBe('vi translation:Hallo.');
@@ -209,11 +213,11 @@ describe('generation lifecycle (AC-NLM-3/7)', () => {
 
   it('dispose during an in-flight generation: no result surfaces, native session released', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
     bridge.holdGenerate = true;
-    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID });
-    await runtime.load({ packId: LLM_MT_PACK_ID, sha256: llmSha });
+    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID });
+    await runtime.load({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha });
     const pending = runtime.generate({ system: 'sys', user: 'x', maxTokens: 8, temperature: 0.1 }).catch((e: Error) => e.message);
     runtime.dispose();
     await new Promise((r) => setTimeout(r, 0));
@@ -224,10 +228,10 @@ describe('generation lifecycle (AC-NLM-3/7)', () => {
 
   it('generation after dispose is refused (no callback can fire)', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
-    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: LLM_MT_PACK_ID });
-    await runtime.load({ packId: LLM_MT_PACK_ID, sha256: llmSha });
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
+    const runtime = await createNativeLlamaRuntime({ plugin: bridge, packId: RESOLVED_LLM_MT_PACK_ID });
+    await runtime.load({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha });
     runtime.dispose();
     await new Promise((r) => setTimeout(r, 0));
     await expect(runtime.generate({ system: 's', user: 'u' })).rejects.toThrow(/disposed/);
@@ -246,12 +250,12 @@ describe('NativeModelPersistor (AC-NLM-4/5, OQ-3 chunked handoff)', () => {
     const bridge = new FakeLlamaBridge();
     const fractions: number[] = [];
     await new NativeModelPersistor(bridge, 300).persistModel({
-      packId: LLM_MT_PACK_ID,
+      packId: RESOLVED_LLM_MT_PACK_ID,
       sha256: shaOf(small),
       source: small,
       onProgress: (f) => fractions.push(f),
     });
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(small);
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(small);
     expect(fractions[fractions.length - 1]).toBe(1);
     expect(bridge.methodCalls('persistChunk')).toBe(Math.ceil(1000 / 300));
     expect(bridge.methodCalls('persistCommit')).toBe(1);
@@ -260,15 +264,15 @@ describe('NativeModelPersistor (AC-NLM-4/5, OQ-3 chunked handoff)', () => {
   it('works from a file-backed Blob source (the OPFS copy path)', async () => {
     const bridge = new FakeLlamaBridge();
     const blob = new Blob([small.slice().buffer as ArrayBuffer]);
-    await new NativeModelPersistor(bridge, 400).persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: blob });
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(small);
+    await new NativeModelPersistor(bridge, 400).persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: blob });
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(small);
   });
 
   it('is idempotent: a matching native file means ZERO re-transfer', async () => {
     const bridge = new FakeLlamaBridge();
     const persistor = new NativeModelPersistor(bridge, 300);
-    await persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small });
-    await persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small });
+    await persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small });
+    await persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small });
     expect(bridge.methodCalls('persistBegin')).toBe(1);
     expect(bridge.methodCalls('persistCommit')).toBe(1); // second call = status check + skip
   });
@@ -276,29 +280,29 @@ describe('NativeModelPersistor (AC-NLM-4/5, OQ-3 chunked handoff)', () => {
   it('re-persists when the checksum mismatches; stale file replaced (pack update)', async () => {
     const bridge = new FakeLlamaBridge();
     const persistor = new NativeModelPersistor(bridge, 300);
-    await persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small });
+    await persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small });
     const updated = new TextEncoder().encode('updated-gguf-contents');
-    await persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(updated), source: updated });
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(updated);
-    expect(bridge.sidecar.get(LLM_MT_PACK_ID)).toBe(shaOf(updated));
+    await persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(updated), source: updated });
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(updated);
+    expect(bridge.sidecar.get(RESOLVED_LLM_MT_PACK_ID)).toBe(shaOf(updated));
   });
 
   it('interrupted mid-write: nothing published, commit never called, retryable', async () => {
     const bridge = new FakeLlamaBridge();
     bridge.failChunkAt = 1;
     await expect(
-      new NativeModelPersistor(bridge, 300).persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
+      new NativeModelPersistor(bridge, 300).persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
     ).rejects.toThrow(/mid-write failure/);
     expect(bridge.methodCalls('persistCommit')).toBe(0);
-    expect(bridge.files.has(LLM_MT_PACK_ID)).toBe(false);
+    expect(bridge.files.has(RESOLVED_LLM_MT_PACK_ID)).toBe(false);
     setLlamaCppBridgeForTests(bridge);
-    expect(await isNativeModelPersisted(LLM_MT_PACK_ID, shaOf(small))).toBe(false);
+    expect(await isNativeModelPersisted(RESOLVED_LLM_MT_PACK_ID, shaOf(small))).toBe(false);
     // retry after the failure succeeds (idempotent recovery, AC-NLM-5)
     bridge.failChunkAt = null;
     await expect(
-      new NativeModelPersistor(bridge, 300).persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
+      new NativeModelPersistor(bridge, 300).persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
     ).resolves.toBeUndefined();
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(small);
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(small);
   });
 
   it('commit reporting persisted=false -> typed ChecksumMismatch, nothing published', async () => {
@@ -310,7 +314,7 @@ describe('NativeModelPersistor (AC-NLM-4/5, OQ-3 chunked handoff)', () => {
       return { persisted: false }; // simulate a failed publication report
     };
     await expect(
-      persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
+      persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
     ).rejects.toThrow(/checksum mismatch/); // typed taxonomy for the banner
   });
 
@@ -318,36 +322,36 @@ describe('NativeModelPersistor (AC-NLM-4/5, OQ-3 chunked handoff)', () => {
     const bridge = new FakeLlamaBridge();
     const persistor = new NativeModelPersistor(bridge, 300);
     await Promise.all([
-      persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
-      persistor.persistModel({ packId: LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
+      persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
+      persistor.persistModel({ packId: RESOLVED_LLM_MT_PACK_ID, sha256: shaOf(small), source: small }),
     ]);
     expect(bridge.methodCalls('persistBegin')).toBe(1);
   });
 
   it('getNativeModelHandle: reference when verified, undefined when missing/mismatched', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
-    expect(await getNativeModelHandle(LLM_MT_PACK_ID, llmSha, { plugin: bridge })).toEqual({
-      packId: LLM_MT_PACK_ID,
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
+    expect(await getNativeModelHandle(RESOLVED_LLM_MT_PACK_ID, llmSha, { plugin: bridge })).toEqual({
+      packId: RESOLVED_LLM_MT_PACK_ID,
       sha256: llmSha,
     });
-    expect(await getNativeModelHandle(LLM_MT_PACK_ID, 'mismatch', { plugin: bridge })).toBeUndefined();
-    bridge.files.delete(LLM_MT_PACK_ID);
-    expect(await getNativeModelHandle(LLM_MT_PACK_ID, llmSha, { plugin: bridge })).toBeUndefined();
+    expect(await getNativeModelHandle(RESOLVED_LLM_MT_PACK_ID, 'mismatch', { plugin: bridge })).toBeUndefined();
+    bridge.files.delete(RESOLVED_LLM_MT_PACK_ID);
+    expect(await getNativeModelHandle(RESOLVED_LLM_MT_PACK_ID, llmSha, { plugin: bridge })).toBeUndefined();
   });
 
   it('isNativeModelPersisted/deleteNativeModel honor the injected bridge and never throw without one', async () => {
     const bridge = new FakeLlamaBridge();
-    bridge.files.set(LLM_MT_PACK_ID, llmBytes);
-    bridge.sidecar.set(LLM_MT_PACK_ID, llmSha);
+    bridge.files.set(RESOLVED_LLM_MT_PACK_ID, llmBytes);
+    bridge.sidecar.set(RESOLVED_LLM_MT_PACK_ID, llmSha);
     setLlamaCppBridgeForTests(bridge);
-    expect(await isNativeModelPersisted(LLM_MT_PACK_ID, llmSha)).toBe(true);
-    await deleteNativeModel(LLM_MT_PACK_ID);
-    expect(bridge.deletedModels).toEqual([LLM_MT_PACK_ID]);
-    expect(await isNativeModelPersisted(LLM_MT_PACK_ID, llmSha)).toBe(false);
+    expect(await isNativeModelPersisted(RESOLVED_LLM_MT_PACK_ID, llmSha)).toBe(true);
+    await deleteNativeModel(RESOLVED_LLM_MT_PACK_ID);
+    expect(bridge.deletedModels).toEqual([RESOLVED_LLM_MT_PACK_ID]);
+    expect(await isNativeModelPersisted(RESOLVED_LLM_MT_PACK_ID, llmSha)).toBe(false);
     setLlamaCppBridgeForTests(null);
-    expect(await isNativeModelPersisted(LLM_MT_PACK_ID, llmSha)).toBe(false);
+    expect(await isNativeModelPersisted(RESOLVED_LLM_MT_PACK_ID, llmSha)).toBe(false);
   });
 
   it('the probe is memoized per session — a failed probe is never retried (edge case)', async () => {
@@ -375,11 +379,11 @@ describe('persistLlmPackToNative — web bytes deleted after verified persist (O
     const { store, cache } = await storeWith(llmPacks());
     expect(await persistLlmPackToNative(store)).toBe(true);
     // meta entry kept (integrity + storage reporting), web GGUF bytes gone
-    expect(await store.getMeta(LLM_MT_PACK_ID)).toBeDefined();
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toBeUndefined();
+    expect(await store.getMeta(RESOLVED_LLM_MT_PACK_ID)).toBeDefined();
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toBeUndefined();
     // the native copy matches the verified bytes exactly
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes);
-    expect(bridge.sidecar.get(LLM_MT_PACK_ID)).toBe(llmSha);
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(llmBytes);
+    expect(bridge.sidecar.get(RESOLVED_LLM_MT_PACK_ID)).toBe(llmSha);
     // storage indicator parity: the meta-driven total still counts the pack
     expect(await store.totalBytes()).toBe(llmBytes.byteLength + bytesOf('tinyasr-de').byteLength);
     // idempotent: second call is a no-op (no second handoff)
@@ -392,7 +396,7 @@ describe('persistLlmPackToNative — web bytes deleted after verified persist (O
     setLlamaCppBridgeForTests(null);
     const { store, cache } = await storeWith(llmPacks());
     expect(await persistLlmPackToNative(store)).toBe(false);
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes);
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toEqual(llmBytes);
   });
 
   it('persist failure keeps the web copy (session falls back to wllama, never blocks)', async () => {
@@ -401,7 +405,7 @@ describe('persistLlmPackToNative — web bytes deleted after verified persist (O
     setLlamaCppBridgeForTests(bridge);
     const { store, cache } = await storeWith(llmPacks());
     expect(await persistLlmPackToNative(store)).toBe(false);
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes); // untouched
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toEqual(llmBytes); // untouched
   });
 });
 
@@ -426,10 +430,10 @@ describe('persistLlmPackToNative — non-LLM pack guard (device-QA defect #3)', 
     const bridge = new FakeLlamaBridge();
     setLlamaCppBridgeForTests(bridge);
     const { store, cache } = await storeWith(llmPacks());
-    expect(await persistLlmPackToNative(store, LLM_MT_PACK_ID)).toBe(true);
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes);
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toBeUndefined(); // OQ-2
-    expect(await store.getMeta(LLM_MT_PACK_ID)).toBeDefined(); // meta kept
+    expect(await persistLlmPackToNative(store, RESOLVED_LLM_MT_PACK_ID)).toBe(true);
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(llmBytes);
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toBeUndefined(); // OQ-2
+    expect(await store.getMeta(RESOLVED_LLM_MT_PACK_ID)).toBeDefined(); // meta kept
   });
 
   it('(c) end-to-end gate install of the ASR pack keeps its web bytes loadable (pre-fix wiring)', async () => {
@@ -469,8 +473,8 @@ describe('persistLlmPackToNative — non-LLM pack guard (device-QA defect #3)', 
     };
     // the expensive verified native persist SUCCEEDED — the handoff is true
     expect(await persistLlmPackToNative(store)).toBe(true);
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes);
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes); // retained, reclaimed later
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(llmBytes);
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toEqual(llmBytes); // retained, reclaimed later
   });
 });
 
@@ -480,11 +484,11 @@ describe('planModelsForPair — redundant web-copy cleanup at the gate (device-Q
     setLlamaCppBridgeForTests(bridge);
     const { store, cache } = await storeWith(llmPacks());
     await persistLlmPackToNative(store); // persist + delete web bytes (OQ-2)
-    await cache.put(`pack:${LLM_MT_PACK_ID}`, llmBytes); // simulate the copy that survived on device
+    await cache.put(`pack:${RESOLVED_LLM_MT_PACK_ID}`, llmBytes); // simulate the copy that survived on device
     const plan = await planModelsForPair({ store, packIds: (pair) => requiredPackIdsForLlm(pair) }, 'de->vi');
     expect(plan.complete).toBe(true); // nothing missing: native file + ASR web bytes
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toBeUndefined(); // stale copy DROPPED
-    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes); // native file still the storage of record
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toBeUndefined(); // stale copy DROPPED
+    expect(bridge.files.get(RESOLVED_LLM_MT_PACK_ID)).toEqual(llmBytes); // native file still the storage of record
     expect(await store.load('tinyasr-de')).toEqual(bytesOf('tinyasr-de')); // ASR web bytes untouched
   });
 
@@ -492,7 +496,7 @@ describe('planModelsForPair — redundant web-copy cleanup at the gate (device-Q
     setLlamaCppBridgeForTests(new FakeLlamaBridge()); // supported probe, no native files
     const { store, cache } = await storeWith(llmPacks());
     await planModelsForPair({ store, packIds: (pair) => requiredPackIdsForLlm(pair) }, 'de->vi');
-    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes); // untouched
+    expect(await cache.get(`pack:${RESOLVED_LLM_MT_PACK_ID}`)).toEqual(llmBytes); // untouched
   });
 });
 
@@ -536,7 +540,7 @@ describe('offline cold start (AC-NLM-6)', () => {
     const ctx = createEngineContext({ mode: 'real', store, mtEngineKind: 'llm-native' });
     const mt = await ctx.getMt('de->vi');
     expect(await mt.translate('Sehr gut.', 'de', 'vi')).toBe('vi translation:Sehr gut.');
-    expect(bridge.loadModelCalls).toEqual([{ packId: LLM_MT_PACK_ID, sha256: llmSha, nCtx: 512 }]);
+    expect(bridge.loadModelCalls).toEqual([{ packId: RESOLVED_LLM_MT_PACK_ID, sha256: llmSha, nCtx: 512 }]);
     expect(bridge.methodCalls('persistChunk')).toBe(persistChunksBefore); // zero new chunk handoffs
     expect(bridge.callsWithBytePayload().length).toBe(bytePayloadsBefore); // zero byte payloads on load
     expect(fetchCalls).toBe(0);
@@ -558,7 +562,7 @@ describe('native file lifecycle parity (AC-NLM-8)', () => {
     expect(bridge.files.size).toBe(1);
     await clearAllWithNative(store);
     expect(bridge.files.size).toBe(0);
-    expect(bridge.deletedModels).toContain(LLM_MT_PACK_ID);
+    expect(bridge.deletedModels).toContain(RESOLVED_LLM_MT_PACK_ID);
     expect(await store.listInstalled()).toEqual([]);
   });
 
@@ -567,7 +571,7 @@ describe('native file lifecycle parity (AC-NLM-8)', () => {
     setLlamaCppBridgeForTests(bridge);
     const { store, cache } = await storeWith(llmPacks().concat(bergamotPivotPacks()));
     // corrupt the WEB copy; the native file is missing in this scenario
-    await cache.put(`pack:${LLM_MT_PACK_ID}`, new TextEncoder().encode('flipped bits!!'));
+    await cache.put(`pack:${RESOLVED_LLM_MT_PACK_ID}`, new TextEncoder().encode('flipped bits!!'));
     const labels: string[] = [];
     const errors: string[] = [];
     const ctx = createEngineContext({
@@ -581,7 +585,7 @@ describe('native file lifecycle parity (AC-NLM-8)', () => {
     });
     const mt = await ctx.getMt('de->vi');
     // native file parity cleanup ran when the web entry was evicted as corrupt
-    expect(bridge.deletedModels).toContain(LLM_MT_PACK_ID);
+    expect(bridge.deletedModels).toContain(RESOLVED_LLM_MT_PACK_ID);
     // and the session STILL translates on the visible Bergamot fallback
     const result = await translateWithTimings(mt, 'Hallo.', 'de', 'vi');
     expect(result.text).toContain('Hallo.');
@@ -626,7 +630,7 @@ describe('selection chain (AC-NLM-9/10/11, OQ-1)', () => {
   it('native file persisted but the ASR pack is missing -> consent flow (null), never a half-session', async () => {
     const bridge = new FakeLlamaBridge();
     setLlamaCppBridgeForTests(bridge);
-    const { store } = await storeWith([[LLM_MT_PACK_ID, llmBytes, 'llm', ['de', 'vi']]]); // tinyasr-de missing
+    const { store } = await storeWith([[RESOLVED_LLM_MT_PACK_ID, llmBytes, 'llm', ['de', 'vi']]]); // tinyasr-de missing
     await persistLlmPackToNative(store);
     const result = await selectEngineMode(store, 'de->vi', {
       probeRuntime: probeTrue,
@@ -674,7 +678,7 @@ describe('selection chain (AC-NLM-9/10/11, OQ-1)', () => {
     const bridge = new FakeLlamaBridge();
     setLlamaCppBridgeForTests(bridge);
     const { store, cache } = await storeWith(llmPacks().concat(bergamotPivotPacks()));
-    await cache.put(`pack:${LLM_MT_PACK_ID}`, new TextEncoder().encode('flipped bits!!'));
+    await cache.put(`pack:${RESOLVED_LLM_MT_PACK_ID}`, new TextEncoder().encode('flipped bits!!'));
     const result = await selectEngineMode(store, 'de->vi', {
       probeRuntime: probeTrue,
       preferLlm: true,

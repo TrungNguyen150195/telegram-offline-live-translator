@@ -124,5 +124,16 @@
     "url": "https://huggingface.co/lmstudio-community/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
     "sha256": "e0801cbda7e2f3fd00bea4d73b53b422b14b13aa130e778f6414b6b641920b7e",
     "bytes": 1282439328
+  },
+  {
+    "id": "llm-qwen3-4b-q4",
+    "kind": "llm",
+    "langs": [
+      "de",
+      "vi"
+    ],
+    "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+    "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+    "bytes": 2497280256
   }
 ]

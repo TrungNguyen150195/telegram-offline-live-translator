@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #71 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/71)
 - **Branch:** `feat/issue-71-caption-merge`
-- **Current Stage:** BA | DEV | QA | READY_FOR_MERGE | BLOCKED
+- **Current Stage:** DEV — implementation READY, awaiting QA pickup
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -64,10 +64,31 @@
 4. **OQ-4 (marker field shape):** `mergedInto` on members + `mergedSource` on the anchor (recommended — survives member eviction) vs. a single `mergedFrom: string[]` on the anchor (fails when the anchor evicts first, which is the common eviction order). **Default: the recommended two-field shape.** Dev may rename within the ACs' semantics.
 
 ## Dev Implementation
-- **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
+**Scope honored:** RENDER PATH ONLY. No ASR/MT/storage/contract changes; transcripts byte-identical; `onPartial`/`onFinal`/`onTranslated` signatures and exactly-once semantics untouched; TTS untouched; the ONLY pipeline-side change is the additive marker dispatch at flush/merge time (the two places that already hold the member ids + merged text). All ratified OQ defaults implemented as written: OQ-1 collapse at marker dispatch, OQ-2 anchor-position joined row (no reordering), OQ-3 standalone fallback on anchor eviction, OQ-4 the two-field `mergedInto` + `mergedSource` shape (exact names kept).
+
+### Root Cause / Design Approach
+- **Root cause (by design, wrong UX):** #53's `flushFragmentBuffer` books the merged translation under the FIRST fragment's id; the other chain members' captions stay FINAL source-only (`translatedText: null`) permanently — same on the merge-on-next-final path. On fragment-heavy audio this renders 39% untranslated rows.
+- **Fix shape (as specified):** `Caption` gains two ADDITIVE OPTIONAL render-state-only fields — `mergedInto?: string` (non-anchor members → anchor id) and `mergedSource?: string` (anchor → the exact joined text that was translated). The pipeline stamps them via ONE new additive reducer action `MERGE_CAPTIONS { anchorId, memberIds, mergedSource, pair, generation }` dispatched at chain resolution: in `flushFragmentBuffer` (silence / buffer-cap / stop paths — anchor = `buffered[0].id`) and on the merge path in `handleFinal` (anchor = the next FINAL's segment id), both BEFORE `translateFinalUnit` so the joined source is visible while MT is in flight (OQ-1). The reducer stamps only PRESENT rows — evicted/unknown ids are skipped (never a phantom insertion), a stale generation/pair is a no-op, a member id equal to the anchor is skipped (1-member-chain guard). `CaptionsView` now renders through the pure `renderCaptions(captions)` derivation (exported from sessionStore): a member is HIDDEN iff its anchor row is still present (id-keyed, never index/adjacency-based, order untouched); anchor-missing ⇒ standalone fallback (OQ-3); self-referencing marker ⇒ normal render; the anchor displays `mergedSource ?? sourceText` with its own (merged) translation. With no markers the derivation is an identity — byte-identical rendering (AC-CM-8/9).
+
+### Files Changed
+- `src/shared/types.ts` — `Caption.mergedInto?` / `Caption.mergedSource?` (additive optional only; every existing constructor type-checks unchanged).
+- `src/session/sessionStore.ts` — additive `MERGE_CAPTIONS` action + reducer case (present-rows-only stamping, stale-guard, no-phantom, changed-no-op identity) + exported pure `renderCaptions` derivation.
+- `src/app/components.tsx` — `CaptionsView` renders through `renderCaptions` (single render-path change; no App.tsx change).
+- `src/asr/pipeline.ts` — additive `dispatchMergeMarkers` + two dispatch sites (flush path, merge path). No other pipeline change: MT calls, context assembly, fragment policy, provisional machinery, latency marks byte-identical.
+- `tests/caption-merge.test.ts` — NEW: 25 tests covering AC-CM-1..11 (below).
+
+### Tests Added & Executed
+- **This branch's real baseline is 54 files / 687 tests** (the handoff's "46 files / 568 tests" was recorded before #70 merged — deviation noted for QA).
+- New suite: **25 tests, all passing** — AC-CM-1 (silence/buffer-cap/stop flush → one joined row; collapse at marker dispatch with MT gated; 1-member no-op), AC-CM-2 (merge-on-next-final; fragment provisional never shown in the joined row; anchor's own provisional untouched), AC-CM-3 (evicted member / evicted anchor fallback / no-phantom marker upsert / no-op dispatch identity / window cap constant), AC-CM-4 (interleaved partial row between members — id-keyed collapse, order untouched), AC-CM-5 (stable-tail mask on a fragment's partial phase unchanged; empty-stable no-row case collapses cleanly), AC-CM-6 (chain spanning a same-generation rollover collapses; pair switch leaves zero artifacts), AC-CM-7 (stop-phase joined row with translation; pause/resume identical), AC-CM-8 (policy OFF and zero-fragments: no marker + identity rendering), AC-CM-9 (onTranslated exactly today's rows; `transcriptToCaption` unmarked), AC-CM-10/11 (MT failure → one banner, joined source-only anchor, members stay hidden; duplicate marker idempotent; stale marker no-op).
+- **Full suite: 55 files / 712 tests, ALL PASSING** (687 pre-existing unchanged + 25 new). `npm test` / `lint` / `typecheck` / `build` all green; headless throughout.
+
+### Known limitations (documented, per spec)
+- Merged-row rendering is LIVE-SESSION-ONLY: `StoredTranscript` and `transcriptToCaption` carry no markers, so restored history renders individual rows exactly as today (AC-CM-9).
+- If the anchor row is evicted from the 200-caption window while a member remains (defensive — members are always older than the anchor on every natural path), the member renders standalone (OQ-3 fallback).
+- The 2/7 untranslated 9-word sentences from the issue body are out of scope (per-sentence MT-failure candidates — re-measure after this fix, separate issue only if persistent).
+
+### GitHub PR
+- https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/72 — "[#71] Merged fragment captions render as one joined row" (READY, "Closes #71")
 
 ## QA Verification
 - **Verdict:** PENDING | PASS | FAIL

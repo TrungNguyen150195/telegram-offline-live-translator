@@ -42,6 +42,35 @@ export function OfflineBanner({ onDismiss }: { onDismiss: () => void }) {
 }
 
 /**
+ * Issue #49 rework round 1 (user-approved): non-blocking, DISMISSIBLE offer
+ * of the one-time on-device LLM engine download. NOT the blocking consent
+ * modal — dismissing only suppresses the offer for this session. The
+ * instant-start behavior is untouched.
+ */
+export function NativeLlmOffer({
+  bytes,
+  onDownload,
+  onDismiss,
+}: {
+  bytes: number;
+  onDownload: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div class="banner info" role="status">
+      🧠 Better translations available — download the on-device LLM engine (~
+      {(bytes / (1024 * 1024)).toFixed(0)} MB, one-time)?{' '}
+      <button class="link" onClick={onDownload}>
+        Download
+      </button>{' '}
+      <button class="link" onClick={onDismiss}>
+        Not now
+      </button>
+    </div>
+  );
+}
+
+/**
  * One-click neural-voice download offer (issue #9, AC-NTTS-2): shown when
  * TTS is enabled but the tts-<lang> pack for the current target language is
  * missing. After the download, subsequent speaks use the neural voice.

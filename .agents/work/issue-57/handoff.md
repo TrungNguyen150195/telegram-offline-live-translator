@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #57 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/57)
 - **Branch:** `feat/issue-57-qwen3-4b-pack`
-- **Current Stage:** QA | READY_FOR_MERGE | BLOCKED
+- **Current Stage:** READY_FOR_MERGE
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -95,7 +95,53 @@
   - `packsReadyOrOffline` gained an optional `llm` options form (boolean still supported) — additive only, all existing call sites unchanged.
 
 ## QA Verification
-- **Verdict:** PENDING | PASS | FAIL
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+- **Verdict:** PASS
+- **Verification method:** everything below was re-derived from the actual artifacts — `git diff origin/main...HEAD` (19 files, 782+/178−) inspected line-by-line, suite results are a fresh local run on `feat/issue-57-qwen3-4b-pack` @ `269bca1` (working tree clean, up to date with origin). Prose claims were not trusted.
+
+### AC Verification Matrix
+| AC | Result | Evidence (re-derived) |
+|---|---|---|
+| AC-57-1a | PASS | `public/models/manifest.json` diff is PURE ADDITION (11 lines, no removals): new `llm-qwen3-4b-q4` entry `kind:"llm"`, `langs:["de","vi"]`, url `https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf`, sha256 `7485fe6f…fdf5`, bytes `2497280256` — exact match to spec. `llm-qwen3-1.7b-q4` (sha `e0801cbd…920b7e`, 1282439328) and `llm-qwen3-0.6b-q4` retained byte-identically. Asserted in `tests/llm-pack-selection.test.ts` (4 manifest-pin tests, incl. 64-hex non-placeholder convention). |
+| AC-57-1b | PASS | `src/models/sha256.ts`, `downloader.ts`, `installer.ts`, `idbPackCache.ts`, `store.ts` are NOT in the diff (verified via `git diff origin/main...HEAD --stat`). Streaming/resume/consent suites green (`download-streaming`, `downloader`, `installer`, `download-consent`, `modelStore`). |
+| AC-57-1c | PASS | `scripts/fetch-models.mjs` diff: `LLM_PACK` variants table — `'1'` unchanged (same url/file/minBytes/labels), new `'4b'` (official Qwen repo url, real computed `sha256(buf)`, same-origin `models/llm-qwen3-4b-q4.bin`, minBytes 2_000_000_000). #46 local-manifest conventions reused unchanged. |
+| AC-57-2a | PASS | `LLM_MT_PACK_ID = LLM_MT_PACK_ID_4B` (`'llm-qwen3-4b-q4'`); `requiredPackIdsForLlm` returns `tinyasr-<from>` + exactly ONE LLM pack, no Bergamot legs (asserted both directions); `isLlmPair` untouched (diff shows no change to its body). Zero remaining bare `LLM_MT_PACK_ID` consumers in src/ (grep: only `_4B`/`_1_7B` suffixed constants remain, used for labels/tests). |
+| AC-57-2b | PASS | `LLM_N_CTX = 512` (wllamaRuntime.ts) and `NATIVE_LLM_N_CTX = 512` (nativeLlama.ts) untouched — diff touches only the packId line in nativeLlama.ts. `prompt.ts` (empty-think prefill, think-open −inf bias, sanitize) and `wllamaRuntime.ts` (−inf think-logit bias) NOT in the diff. New constants are exactly: pack ids, `LLM_4B_MIN_DEVICE_MEMORY_GB = 6`, `LLM_4B_DEVICE_QA_GATE_PASSED = false` — no new model-specific prompt/ctx/bias constants. |
+| AC-57-3a | PASS | Pre-image check: `deviceMemory.ts` is a NEW file; no pre-existing model-level selection seam (the only fallback remains engine-level `llmFallback.ts`, untouched). `getDeviceMemoryGb()`/`setDeviceMemorySource()` implemented with try/catch → never breaks selection. |
+| AC-57-3b | PASS (headless) | `resolveLlmMtPackId({deviceMemoryGb: 6, deviceQaGatePassed: true})` → 4B; also 6.5, 8 → 4B. Readiness chain: post-gate opts make 1.7B-alone report `missing: [tinyasr-de, llm-qwen3-4b-q4]` and a cached 4B satisfies the set. Device-quality clause (≥ evidence) = AC-57-4, pending (see below). |
+| AC-57-3c | PASS | `5.99 / 4 / 0.5 GB` → 1.7B; `null`/`undefined`/seam-unavailable → 1.7B; garbage navigator value (−3) → seam null → 1.7B. All asserted in the new suite. |
+| AC-57-3d | PASS | Override wins both directions: 4B override on a 4 GB pre-gate device → 4B; 1.7B override on an 8 GB post-gate device → 1.7B. Session-scoped `setLlmMtPackOverride` feeds `resolveLlmMtPackId`/`requiredPackIdsForLlm`. The `llm-mt.v1`/`VITE_LLM_MT` path flag (`llmFlag.ts`) is untouched — flag gates the PATH, RAM rule gates the MODEL. |
+| AC-57-3e | PASS | `LLM_4B_DEVICE_QA_GATE_PASSED = false`; gate off → 1.7B for 8 GB, 16 GB, and seam-unknown. **No bypass:** grep confirms `setLlmMtPackOverride` has ZERO runtime callers in src/ (tests only), so a shipped build can never resolve 4B by default; `requiredLlmMtPackId()` (used by every runtime call site) resolves through the same gate. |
+| AC-57-3f | PASS | `llmEngineLabel()` extends the badge to a model-level indicator (`LLM · WebGPU · Qwen3 1.7B`); fallback labels byte-identical; `llmEngineLabel('native')` keeps the bare `Apple · Native`; App's `label === 'Bergamot'` gate untouched. `llmFallback.ts` untouched. |
+| AC-57-4 | PENDING (device/harness scope, correctly NOT claimed) | Handoff records AC-57-4 as not part of this Dev round; harness evidence lives in the BA spec. No gate flip depends on it. |
+| AC-57-5 | PENDING (device-QA scope, correctly NOT claimed) | Handoff records AC-57-5 as pending; gate stays OFF (verified `LLM_4B_DEVICE_QA_GATE_PASSED === false` in code and asserted by test), satisfying AC-57-5f's pre-gate behavior today. |
+| AC-57-6a | PASS | Full suite green (see table). `src/mt/` diff = `llmEngine.ts` (packId plumbing only — load order native-handle → file → bytes and all error semantics byte-identical) + `nativeLlama.ts` (packId default line only). Engine interfaces changed additively only (`LlmMtEngineDeps.packId?`, optional `packsReadyOrOffline` llm opts) — no contract change; `MtEngine`, `FallbackMtEngine`, `onTranslated`, stale-drop, TTS handoff, MT timeout guard, provisional-translation suites all green (`session`, `pipeline`, `llm-pipeline`, `llm-engine`, `provisional-translation`, `mt-error-visibility`, `watchdog`, `tts-*`). |
+| AC-57-6b | PASS | `llmFallback.ts` NOT in the diff; `native-llm.test.ts` fallback-tier tests (LLM failure → Bergamot) green. |
+| AC-57-6c | PASS | `requiredPackIds` (Bergamot legs), `isLlmPair`, en-pair/mock paths untouched; `pivot.test.ts`, `pivot-regression.test.ts`, `variant-routing.test.ts`, `llm-flag.test.ts` green. 4B reachable only through the de<->vi LLM path. |
+| AC-57-6d | PASS | #46 downloader/installer/store/idbPackCache untouched (diff stat); selection/planner/App/nativePersist only swap the constant for the resolved id; `native-llm.test.ts` asserts `loadModel` carries only `{packId, sha256, nCtx: 512}` with no byte payloads. |
+
+### Scope audit
+Diff base `origin/main`, 19 files: manifest.json (data), packIds/deviceMemory/planner/nativePersist/selection/context/llmEngine/nativeLlama/modelGate/nativeLlmOffer/App/types (constants + resolved-id plumbing), fetch-models.mjs (dev script), 4 test files, handoff docs. **No native-core (iOS/Swift) changes, no engine-interface contract changes, no prompt/think/ctx changes, no Bergamot/en/mock changes — no scope creep detected.** The additive `packsReadyOrOffline` llm-options form is declared in the handoff and is backward compatible (plain `true` still supported).
+
+### Regression Suite Status (fresh run, this machine)
+| Command | Result |
+|---|---|
+| `npm test` | **47 files / 593 tests PASSED** (2.7 s) — includes new 25-test `llm-pack-selection.test.ts` and all #49-chain non-regression suites |
+| `npm run lint` | Clean (exit 0) |
+| `npm run typecheck` | Clean (exit 0) |
+| `npm run build` | Success (built in 12.5 s) |
+
+### Boundary-case audit of the new suite (25 tests, verified by reading the test source)
+- Exactly 6 GB → 4B ✅ (plus 6.5/8 GB); 5.99/4/0.5 GB → 1.7B ✅
+- Override both directions ✅ (4B on low-RAM pre-gate; 1.7B on big-RAM post-gate)
+- Gate-off non-flip ✅ (8/16 GB + seam-unknown all → 1.7B; shipped gate asserted `false`)
+- Null/garbage seam input ✅ (null return, navigator −3, null/undefined/missing opts → 1.7B)
+- Modified suites (`llm-selection`, `native-llm`, `native-llm-offer`) exercise the RESOLVED runtime id via `resolveLlmMtPackId()` (gate off → 1.7B, semantics preserved) ✅
+
+### Deviation #1 assessment (deviceMemory → null on iOS)
+Honestly documented in both `src/models/deviceMemory.ts` and the handoff Deviations section. It does NOT break the resolved OQ-1 rule: the < 6 GB → 1.7B and unknown → 1.7B branches are exactly as decided; what it means is that post-gate, an iPhone (which never exposes `navigator.deviceMemory`) stays on conservative 1.7B until a native-bridge RAM probe extends the seam. **Severity for AC-57-5: non-blocking but material to the flip decision** — the single-constant flip (AC-57-3e) will NOT select 4B on the iPhone 14 Pro Max target device on its own; the AC-57-5 device-QA round MUST resolve the native RAM probe (or an explicit device override) before the flip, otherwise the post-gate default is unreachable on iOS. This is queued to the device round, which is exactly where the handoff places it. Non-blocking for this PR (gate off; headless behavior fully correct).
+
+### Non-blocking observations (for the record, no action required this round)
+1. `isPackAvailable` (planner.ts) compares against module-level `requiredLlmMtPackId()` rather than the `llm` opts passed into `packsReadyOrOffline` — a natively-persisted-only 4B pack could be reported missing when called with explicit post-gate opts while the module gate is off. Latent only (gate off; web-cached 4B is handled correctly and tested); revisit at the flip.
+2. The override seam has no user-facing wiring pre-gate — stricter than the "opt-in only" AC wording (4B is reachable through nothing), which is safe. The device-QA round will wire the opt-in path.
+
+- **Failure Details (if FAIL):** N/A — PASS.

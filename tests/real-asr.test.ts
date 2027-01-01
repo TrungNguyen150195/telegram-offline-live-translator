@@ -51,7 +51,9 @@ function setup(loadPack: () => Promise<Uint8Array> = async () => PACK_BYTES, lan
   const worker = new FakeAsrWorker();
   stubWasmFetch();
   const partials: Array<{ id: string; text: string; at: number }> = [];
-  const finals: Array<{ id: string; text: string; start: number; end: number }> = [];
+  // Issue #53: start/end are the word-timestamp bounds AS REPORTED — null when
+  // the engine could not derive them (contract widened from number).
+  const finals: Array<{ id: string; text: string; start: number | null; end: number | null }> = [];
   const errors: string[] = [];
   const engine = new RealAsrEngine(
     lang,

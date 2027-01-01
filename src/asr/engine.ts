@@ -16,7 +16,13 @@ export interface AsrEngine {
 
 export interface AsrCallbacks {
   onPartial(segmentId: string, text: string, timestampMs: number): void;
-  onFinal(segmentId: string, text: string, startMs: number, endMs: number): void;
+  /**
+   * Issue #53: startMs/endMs are the tinyasr word-timestamp bounds, forwarded
+   * AS REPORTED — null when the engine could not derive them (the pipeline's
+   * fragment-duration gate must see "unknown", never a mixed-clock fallback).
+   * Engines that cannot timestamp pass null; the mock passes real clocks.
+   */
+  onFinal(segmentId: string, text: string, startMs: number | null, endMs: number | null): void;
 }
 
 let segmentCounter = 0;

@@ -80,18 +80,22 @@ export function buildContextAwareMtInput(context: readonly string[], sentenceTex
 /**
  * Strip the carried context translation from a context-aware MT output
  * (AC-CX-2): the model translated context + sentence as one block, the
- * dispatch/stored result must carry ONLY segment N's translation. A malformed
- * output (wrong sentence count — e.g. merged or untranslated context lines)
- * cannot be stripped safely and degrades to an MT failure (existing banner
- * path) rather than ever dispatching duplicated prose (edge case).
+ * dispatch/stored result must carry ONLY segment N's translation.
+ *
+ * Lenient (device-QA, issue #49): extra lines — the model occasionally
+ * translates the context too or splits the sentence — degrade to the LAST
+ * line (the fresh translation per the engine contract); a recoverable
+ * result beats a visible error banner. Only a genuinely SHORT output
+ * (fewer lines than context + sentence — the translation is missing)
+ * degrades to an MT failure (existing banner path).
  */
 export function stripContextTranslation(output: string, contextCount: number): string {
   if (contextCount <= 0) return output;
   const lines = output.split(CONTEXT_SENTENCE_DELIMITER);
-  if (lines.length !== contextCount + 1) {
+  if (lines.length < contextCount + 1) {
     throw new Error(
       `context-aware MT output could not be stripped: expected ${contextCount + 1} sentence(s), got ${lines.length}`,
     );
   }
-  return lines[contextCount];
+  return lines[lines.length - 1];
 }

@@ -107,6 +107,18 @@ final class LlamaCppCoreImpl: LlamaCppCore {
             throw LlamaCppError.loadFailed("llama_init_from_model returned NULL (n_ctx=\(nCtx))")
         }
         context = c
+        // Device latency telemetry (issue #49): log ONCE at load whether the
+        // GPU (Metal) backend is active — n_gpu_layers defaults to negative
+        // (= all layers offloaded). No speed tuning here; the device numbers
+        // decide later.
+        let gpuNote: String
+        if let gpuDev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) {
+            let name = String(cString: ggml_backend_dev_name(gpuDev))
+            gpuNote = "GPU offload: \(name) (n_gpu_layers=\(mparams.n_gpu_layers) — all layers by default)"
+        } else {
+            gpuNote = "GPU offload: none (CPU only)"
+        }
+        NSLog("llama.cpp: model loaded (n_ctx=\(nCtx)) — \(gpuNote)")
     }
 
     // MARK: Generation (decode loop, Qwen3 chat template, bounded sampling)

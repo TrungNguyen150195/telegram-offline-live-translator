@@ -163,6 +163,7 @@ export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions =
     async generate(request: LlmGenerateRequest): Promise<string> {
       if (disposed) throw new Error('native LLM runtime disposed — generation dropped (AC-NLM-7)');
       if (!loaded) throw new Error('LLM runtime not loaded — call load() first');
+      const genStart = Date.now();
       try {
         // Inference runs on the native background queue (AC-NLM-3); this
         // await crosses the bridge and never blocks the WKWebView main thread.
@@ -183,6 +184,10 @@ export async function createNativeLlamaRuntime(opts: NativeLlamaRuntimeOptions =
         if (disposed) {
           throw new Error('native generation dropped (disposed)');
         }
+        // Device latency telemetry (issue #49): per-generation duration +
+        // output size, so the device numbers can drive speed tuning later
+        // (Metal is default-active in this llama build — no flags needed).
+        diagLog(`llm: translate ${Date.now() - genStart}ms (${res.text.length} chars)`);
         return res.text;
       } catch (err) {
         if (disposed) throw new Error('native LLM runtime disposed — generation dropped (AC-NLM-7)');

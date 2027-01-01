@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #60 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/60)
 - **Branch:** `feat/issue-60-4b-picker`
-- **Current Stage:** Dev — ready for QA
+- **Current Stage:** Done — QA verified (PASS)
 
 ## BA Specification
 - **Status:** READY
@@ -46,4 +46,21 @@ With the override seam now wired, resolution follows the existing #57 contract: 
   - The no-override picker entry is labeled `Default · Qwen3 1.7B` (gate off) rather than a bare model name — the label resolves WITHOUT the override, so post-gate on a ≥ 6 GB device it correctly reads `Default · Qwen3 4B` while the opt-in entry stays `Qwen3 4B`. First implementation labeled the default entry from the ACTIVE resolution, which duplicated the `Qwen3 4B` label once the override was active — caught by the App wiring test and fixed.
   - If the override is cleared while a session runs on the 4B pack and the default pack is NOT available on that device, the running 4B engines keep running (the badge stays honest about what is actually loaded); the default applies from the next re-selection. AC-60-3's revert is exercised via the re-selection path (pack available).
   - Dismissing the native-LLM offer suppresses re-offers for the whole session (existing guard), so an override that arrives after a dismissal will not re-prompt until the next session — unchanged #49 semantics, recorded for QA.
+
+## QA Verification
+- **Verdict:** PASS
+- **QA execution (fresh, this machine):** `npm test` — 48 files / 601 tests PASSED (was 47/593 on main: +1 file, +8 tests, zero regressions). `npm run lint` — clean. `npm run typecheck` — clean. `npm run build` — success (12.5 s).
+- **Scope check:** `git diff origin/main...HEAD` touches exactly the 3 declared files (`src/app/App.tsx`, `src/app/components.tsx`, `tests/model-picker.test.tsx`) + this handoff. `packIds.ts`, `nativeLlmOffer.ts`, manifest, downloader, installer, engine interfaces: untouched.
+- **AC matrix:**
+
+| AC | Result | Evidence |
+|----|--------|----------|
+| AC-60-1 (picker wiring) | PASS | `ModelPicker` renders `Default · <resolved default>` + `Qwen3 4B` radiogroup entries; `onSelect` reaches `setLlmMtPackOverride` via App's `applyLlmPackOverride` — the SINGLE runtime caller of the seam (verified by grep: one call site in `src/`, inside `applyLlmPackOverride`, invoked only from the picker's `onSelect`; no effect re-fires it, so exactly once per selection even under double-tap — the second activation is a distinct selection, and a re-click of the active entry is a no-op through the `requiredLlmMtPackId() === resolvedBefore` early return). No selection → seam untouched (`seam.calls === []` asserted in tests/model-picker.test.tsx) and resolution unchanged (`resolveLlmMtPackId() === LLM_MT_PACK_ID_1_7B`). |
+| AC-60-2 (offer reflects override) | PASS | Offer flow consumes `requiredLlmMtPackId()`, which resolves `llm-qwen3-4b-q4` under the override. `installNativeLlmPack` installs the manifest's 4B entry; tests assert `bytes: 2497280256` / `sha256: 7485fe6f…fdf5` match the committed `public/models/manifest.json` entry. No hardcoded bytes/sha in `src/` (grep: hits only in test assertions). No manifest-schema or downloader changes. |
+| AC-60-3 (badge reflects resolved pack) | PASS | Badge is `llmEngineLabel(kind)` = `LLM_ENGINE_LABELS[kind] · llmModelLabel(resolveLlmMtPackId())`; with the override set it renders `LLM · WebGPU · Qwen3 4B` (asserted), cleared → reverts to `Qwen3 1.7B` via re-selection. `llmEngineLabel` itself unchanged. |
+| AC-60-4 (no-override non-regression) | PASS | With fresh module state: resolved id (`LLM_MT_PACK_ID_1_7B`), `requiredPackIdsForLlm` (`['tinyasr-de', 'llm-qwen3-1.7b…']`), offer decision matrix, and the installed 1.7B descriptor (bytes/sha) are byte-identical to the pre-#60 build; override is the ONLY behavior change. |
+| AC-60-5 (headless tests) | PASS | `tests/model-picker.test.tsx` (8 tests, happy-dom): asserts the full wiring — real App, real seam (recording wrapper), en-pair picker absence, `Qwen3 4B` tap → exactly one `setLlmMtPackOverride('llm-qwen3-4b-q4')`, `requiredPackIdsForLlm('de->vi') → ['tinyasr-de', 'llm-qwen3-4b-q4']`, badge `LLM · WebGPU · Qwen3 4B`, clear → revert. Offer-flow + no-override byte-identity tests included. Not render smoke. |
+
+- **AC-8 stale-drop chain (re-selection path):** `applyLlmPackOverride` uses the same `selectEngines` + `rebuildEngineContext` + `pipeline.switchPair` chain as the #49 native-LLM adopt path; the #49 generation bump drops in-flight stale work identically. Pack missing → running engines stay untouched and `maybeOfferNativeLlm` proposes the override-selected pack.
+- **Deviation honesty check:** the handoff's Deviations section claims "the badge stays honest about what is actually loaded" in the cleared-override-with-unavailable-default edge. Verified inaccurate: the badge renders `llmModelLabel(resolveLlmMtPackId())`, so the moment the override clears it shows the 1.7B label while 4B engines may still be running (until the next re-selection/offer acceptance). The AC-60-3 revert itself is correct as specified — the badge always shows the RESOLVED pack's label — but the prose overstates. **QA note:** cosmetic, not a blocker; recommend rewording the deviation to "badge follows the resolution, not the actually-loaded pack, in the cleared-override edge."
   - Override persistence across sessions is NOT implemented (BA follow-up: `llm-mt.v1` storage key + migration decision).

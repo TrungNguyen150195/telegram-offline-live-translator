@@ -130,16 +130,25 @@ export class Downloader {
   }
 
   private async *iterate(body: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
-    const reader = body.getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) yield value;
-      }
-    } finally {
-      reader.releaseLock();
+    yield* iterateResponseBody(body);
+  }
+}
+
+/**
+ * Shared response-body iteration (issue #65: also used by the streaming
+ * download-to-native-persist path so both paths read the body identically —
+ * one read at a time, released reader, no buffering).
+ */
+export async function* iterateResponseBody(body: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) yield value;
     }
+  } finally {
+    reader.releaseLock();
   }
 }
 

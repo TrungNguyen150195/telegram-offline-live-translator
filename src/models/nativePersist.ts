@@ -30,7 +30,7 @@ export interface NativePersistArgs {
 }
 
 /** base64 without Buffer — standard chunked btoa (works in node tests too). */
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const step = 0x8000;
   for (let i = 0; i < bytes.length; i += step) {

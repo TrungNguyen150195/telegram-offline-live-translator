@@ -37,7 +37,7 @@
 - **Root Cause / Design Approach:** (to be filled by DEV) The session-start offer call is fire-and-forget (`void maybeOfferNativeLlm(pair)`) and `maybeOfferNativeLlm` early-returns on `downloadRef.current` (`App.tsx:352`) with no re-trigger when the download settles. Recommended direction per the issue's decided rule: re-evaluate the offer when the overlapping download settles (completion OR failure), gated by the existing `shouldOfferNativeLlm` decision, the session-running check, and the guard's offerShown/dismissed memo — not by replaying a stale decision.
 - **Files Changed:** (pending DEV)
 - **Tests Added & Executed:** (pending DEV)
-- **GitHub PR:** (pending)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/68
 
 ### Dev Implementation (DEV, commit 4d502b4)
 
@@ -95,4 +95,4 @@
 - **Test-infra notes (honest):** vitest's structural `toEqual` on multi-MiB typed arrays is pathologically slow (~55s for 10 MiB) — big-buffer equality is asserted via sha digests instead; the 499 MiB "buffer path" case fails the fetch BEFORE the preallocation so the test never holds a 499 MiB buffer. Pre-fix discrimination: the streaming module is NEW (pre-fix, the test file cannot even import it); the pre-fix pathology itself (full-size preallocation) is the device-verified 80% jetsam and is left unchanged for sub-threshold packs by design.
 - **Gates:** `npm test` **51 files / 625 tests green** (613 pre-existing + 12 new; #46/#49/#62/#65 suites all green), `npm run lint`, `npm run typecheck`, `npm run build` all clean.
 - **Device expectation:** the 2.3 GB 4B offer download now holds a ~1-2 MB JS working set for the whole download, commits natively only after the incremental sha matches the manifest pin, and leaves the app in the exact native-only state the 1.7B flow device-proved (native `loadModel` mmap + meta gate). Device re-verification on the user's device is the final acceptance step.
-- **GitHub PR:** (pending)
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/68

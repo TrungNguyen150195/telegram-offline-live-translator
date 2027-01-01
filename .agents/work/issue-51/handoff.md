@@ -165,3 +165,44 @@
 
 ### PR
 - `[#51] Round 2 — device-podcast benchmark (real podcast audio, 4 arms)` — refs #51 (no "Closes"), READY for QA.
+
+---
+
+## QA Verification — Round 2 (device-podcast benchmark)
+
+**Verdict: PASS — the NO-GO is trustworthy and correctly derived.** Independently re-derived this session; prose not trusted, everything below re-executed or recomputed from artifacts.
+
+### 1. Independent WER recomputation (fresh `run-device.mjs` re-run, this session)
+- Re-ran `run-device.mjs --arms tinyasr-beam1,whisper-base-q5_1` over the local fixtures and recomputed the corpus WERs from the per-clip distances (independent arithmetic, not trusting the runner's `summarize`):
+  - tinyasr-beam1: recorded **24.1%** — recomputed from fresh per-clip data **24.53%** (dist 118/481). Drift vs recorded = tinyasr WASM nondeterminism (see 3), direction unaffected.
+  - whisper-base-q5_1: recorded **23.3%** — fresh re-run **byte-identical** on all 10 hypTexts, corpus WER exactly **0.232848** — fully deterministic, CONFIRMED.
+  - whisper-small-q5_1: **0.0% — reference circularity**, correctly DISQUALIFIED as gate evidence in REPORT.md/PR (the gate does NOT rest on it; the whisper-base −3.3% rel failure alone decides NO-GO).
+  - Relative improvements recomputed: beam4 vs beam1 = **−13.8% rel** (reported −13.7%, rounding); whisper-base vs beam1 = **−3.4% rel** (reported −3.3%) — both far below the ≥30% AC-ASR-4(a) bar. **NO-GO stands.**
+- Latency figures (control 12.4/13.1 s, beam4 13.0/13.4 s, base 0.61/0.81 s p50/p95) match the recorded results.
+
+### 2. Manifest integrity — VERIFIED
+- All 10 device-podcast wav sha256 digests recomputed from the local fixtures: **10/10 match** the pins committed as constants in `device-corpus.mjs`.
+- `corpus.json` regeneration via `corpus.mjs`: **byte-identical** (deterministic; 77 clips = 32 de-fleurs + 10 de-podcast + 5 de-frag + 20 vi-fleurs + 10 device-podcast).
+
+### 3. Determinism within tolerance
+- tinyasr arms: small per-clip drift on re-run (4/10 clips, corpus WER 24.12% → 24.53%, ±0.4 pt) — same class of nondeterminism as round 1, does not flip any comparison (whisper-base vs control gap is ~0.8 pt, conclusion "roughly TIED" unchanged).
+- whisper arms: fully deterministic (byte-identical hypTexts on re-run).
+
+### 4. Circularity handling — CORRECT
+- The whisper-small 0.0% is explicitly flagged as circular in REPORT.md round-2, results-device.json `referenceCaveat` metadata, the handoff, and the PR body.
+- The gate verdict rests on whisper-base failing criterion (a) (−3.3% rel vs the ≥30% bar), not on the circular 0.0%.
+
+### 5. Fresh regression gates (this session)
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — 47 files / 593 tests green |
+| `npm run lint` | PASS |
+| `npm run typecheck` | PASS |
+| `npm run build` | PASS |
+
+### 6. Defects found (non-blocking)
+1. `downstream-device.json` is **invalid strict JSON**: a literal `\n` (backslash + n, 2 chars) was appended after the final `}` by the writer. Content is intact once the trailing 2 chars are trimmed; all strict parsers reject the file as committed. Fix the writer in a follow-up.
+2. tinyasr beam-1 nondeterminism (±0.4 pt corpus WER across runs) — documented round-1 behavior, no action for this round; noted for future gate runs (report p50/p95 over ≥2 runs if a future gate is close to the bar).
+
+### Round-2 conclusion
+The NO-GO is correctly derived: no whisper arm demonstrates a real ≥30% relative de-WER improvement on device-podcast audio once the reference circularity is discounted; whisper-base is ~tied with the control (−3.4% rel), whisper-small is disqualified as gate evidence, and beam=4 (−13.7% rel) is a config-only lever far under the bar. **Round verdict: PASS; adoption gate: NO-GO — no integration this round, default does not flip.**

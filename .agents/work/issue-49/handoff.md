@@ -201,3 +201,14 @@ Verified PASS sub-parts:
 ### Round-1 verdict rationale
 
 Both device-QA fixes are correctly implemented and fully regression-clean, but the new offer/adopt flow introduces one reachable functional defect (D1) with user-visible wrong-direction translation. One focused fix + test expected; QA retry budget: this consumes the round-1 QA pass (retry count 1/2 recorded by dev).
+
+---
+
+## Dev Rework Round 2 (D1 fix) — QA rework 2/2
+
+- **D1 resolution (stale-pair adoption race):** guarded BOTH ends, belt and suspenders:
+  1. `adoptNativeLlmEngine` (src/app/nativeLlmOffer.ts) gained an optional `currentPair?: () => LangPair` dep — when the live session pair differs from the accepted pair, the adopt is a SILENT no-op (no context rebuild, no `pipeline.switchPair`, no error banner): the session legitimately moved on and the pack stays installed + persisted for the next selection.
+  2. `installNativeLlm` (App.tsx) bails out early via a new `pairRef` when the pair changed during the download, AND passes `currentPair: () => pairRef.current` so the check is re-evaluated inside adopt (the pair could also change during selection/rebuild itself).
+  3. `LanguageSelector` is now disabled while a download is active (`enabled={!switchingPair && !pendingConsent && !download}`) — the same UX as the consent modal; this closes the whole class of download/switch races (including the consent path).
+- **Regression tests added** (tests/native-llm-offer.test.ts, 16 -> 19): stale-pair adopt is a silent no-op (rebuild/apply/reportError all asserted never called); pair-unchanged happy path still adopts; END-TO-END over a REAL AsrPipeline: session switched de->vi => en->de mid-download, stale adopt no-op, in-flight en->de translation completes exactly once with the correct direction (never disturbed, never double-fired).
+- **Gates (fresh):** `npm test` 44 files / 523 tests GREEN; lint ✅; typecheck ✅; build ✅. TEMP device-QA debug edits in App.tsx remain uncommitted (coordinator's local changes).

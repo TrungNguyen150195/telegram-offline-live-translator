@@ -1,0 +1,45 @@
+{
+  "corpus": {
+    "de": 47,
+    "vi": 20,
+    "bySet": {
+      "de-fleurs": 32,
+      "de-podcast": 10,
+      "de-frag": 5,
+      "vi-fleurs": 20
+    }
+  },
+  "simulatedSession": "de clips in committed corpus order (fleurs, podcast, frag)",
+  "before": {
+    "soloTranslations": 47,
+    "soloFragmentTranslations": 5,
+    "soloFragmentIds": [
+      "de-frag-01",
+      "de-frag-02",
+      "de-frag-03",
+      "de-frag-04",
+      "de-frag-05"
+    ]
+  },
+  "after": {
+    "soloTranslations": 2,
+    "soloFragmentTranslations": 0,
+    "mergedIntoNextFinal": 0,
+    "bestEffortFlushes": 2,
+    "flushedChainSizes": [
+      {
+        "flushed": [
+          "de-frag-01",
+          "de-frag-02",
+          "de-frag-03",
+          "de-frag-04"
+        ]
+      },
+      {
+        "flushedAtEnd": [
+          "de-frag-05"
+        ]
+      }
+    ]
+  }
+}

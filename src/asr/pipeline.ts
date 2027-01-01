@@ -18,6 +18,14 @@ import {
 import { translateWithTimings, type MtEngine } from '../mt/translator';
 import { reduceSession, capCaptionWindow, type SessionState, type SessionAction } from '../session/sessionStore';
 import type { Caption } from '../shared/types';
+import {
+  isFragmentSegment,
+  segmentDurationMs,
+  FRAGMENT_BUFFER_MAX_CHARS,
+  FRAGMENT_BUFFER_MAX_COUNT,
+  FRAGMENT_FLUSH_SILENCE_MS,
+} from './fragmentPolicy';
+import { isFragmentMergeEnabled } from './fragmentFlag';
 
 export interface PipelineDeps {
   /** Factory must wire the callbacks into the engine. */
@@ -65,6 +73,19 @@ export interface PipelineDeps {
   provisionalThrottleMs?: number;
   /** Injectable clock for the provisional throttle (tests). */
   now?: () => number;
+  /**
+   * Issue #53 (AC-FRAG-11) explicit policy override: when provided it wins
+   * over the kill-switch flag (headless tests pin the policy deterministically);
+   * when absent the flag decides (isFragmentMergeEnabled — build default +
+   * localStorage override). With the policy OFF the FINAL handling below is
+   * byte-identical to the pre-#53 behavior.
+   */
+  fragmentPolicy?: boolean;
+  /**
+   * Issue #53 (AC-FRAG-5) injectable silence-flush bound; default
+   * FRAGMENT_FLUSH_SILENCE_MS (OQ-2 confirmed 10 s).
+   */
+  fragmentFlushSilenceMs?: number;
 }
 
 /** Generous MT timeout: a hung promise cannot be caught, only raced. */
@@ -139,6 +160,18 @@ export class AsrPipeline {
    * Bounded by the constant cap + char budget — a multi-hour session stays O(1).
    */
   private readonly contextBuffer: string[] = [];
+
+  /**
+   * Issue #53 (AC-FRAG-2/4): sub-threshold finalized segments awaiting a merge
+   * with the NEXT finalized segment (oldest-first). NEVER translated solo;
+   * bounded by FRAGMENT_BUFFER_MAX_COUNT / FRAGMENT_BUFFER_MAX_CHARS (the cap
+   * overflow flushes best-effort — a multi-hour session stays O(1)); cleared
+   * by resetEphemeralState (stop/switch/dispose per AC-FRAG-6), retained on
+   * pause/resume (AC-CX-10 parity).
+   */
+  private fragmentBuffer: Array<{ id: string; text: string }> = [];
+  /** Single reset-on-event silence timer (AC-FRAG-5) — never accumulated. */
+  private fragmentFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
@@ -316,8 +349,8 @@ export class AsrPipeline {
   private async handleFinal(
     segmentId: string,
     text: string,
-    _startMs: number,
-    _endMs: number,
+    startMs: number | null,
+    endMs: number | null,
     pair: LangPair,
     generation: number,
   ): Promise<void> {
@@ -339,14 +372,150 @@ export class AsrPipeline {
       return;
     }
 
+    // Issue #53 (AC-FRAG-1/2): a sub-threshold finalized segment is BUFFERED,
+    // never translated solo: it does NOT call MT, does NOT enter the context
+    // buffer, does NOT fire onTranslated (⇒ nothing persisted or spoken —
+    // AC-FRAG-7), and its caption stays the dispatched source-only FINAL
+    // (translatedText: null — AC-FRAG-8 default, OQ-1 KEEP CAPTION). Its own
+    // partial bookkeeping dies here (the FINAL supersedes provisional work,
+    // AC-PT-2 — the partials themselves were throttled as usual).
+    if (this.fragmentPolicyEnabled()) {
+      const durationMs = segmentDurationMs(startMs, endMs);
+      if (isFragmentSegment(sourceSentence, durationMs)) {
+        this.provisional.delete(segmentId);
+        this.bufferFragment(segmentId, sourceSentence, pair, generation);
+        return;
+      }
+    }
+
+    // Issue #53 (AC-FRAG-3/4): the merged unit = buffered fragment chain + THIS
+    // final (buffer + " " + next, whitespace-collapsed), translated as ONE unit
+    // (exactly one translateWithTimings call — no extra MT pass for the
+    // fragments). The merged translation dispatches under THIS segment's id;
+    // onTranslated fires exactly once with the merged source text; the merged
+    // sentence enters the context buffer exactly once (the fragments never
+    // enter separately).
+    const fragmentChain = this.takeFragmentBuffer(pair, generation);
+    const chainText = fragmentChain
+      ? toSentenceLine(fragmentChain.map((f) => f.text).join(' '))
+      : null;
+    const mergedText = chainText ? toSentenceLine(`${chainText} ${text}`) : null;
+    await this.translateFinalUnit(
+      segmentId,
+      mergedText ?? text,
+      mergedText ?? sourceSentence,
+      mergedText ?? text,
+      pair,
+      generation,
+    );
+  }
+
+  /** Kill-switch + explicit dep override (AC-FRAG-11). */
+  private fragmentPolicyEnabled(): boolean {
+    return this.deps.fragmentPolicy ?? isFragmentMergeEnabled();
+  }
+
+  /** Issue #53 observability: live fragment-buffer size (tests + QA checks). */
+  fragmentBufferSize(): number {
+    return this.fragmentBuffer.length;
+  }
+
+  /**
+   * AC-FRAG-2/4: buffer one fragment, then re-arm the SINGLE silence timer
+   * (reset-on-event — no timer accumulation). Exceeding either buffer bound
+   * flushes the accumulated chain best-effort as ONE unit; buffering
+   * restarts empty.
+   */
+  private bufferFragment(segmentId: string, sentence: string, pair: LangPair, generation: number): void {
+    this.fragmentBuffer.push({ id: segmentId, text: sentence });
+    this.armFragmentFlushTimer(pair, generation);
+    const chars = this.fragmentBuffer.reduce((s, f) => s + f.text.length, 0);
+    if (this.fragmentBuffer.length > FRAGMENT_BUFFER_MAX_COUNT || chars > FRAGMENT_BUFFER_MAX_CHARS) {
+      void this.flushFragmentBuffer('buffer-cap', pair, generation);
+    }
+  }
+
+  /**
+   * Take (and clear) the buffer for a merge/flush; stale generations/pairs
+   * discard instead (AC-FRAG-6/AC-8 by construction — resetEphemeralState
+   * already cleared them; the check is the belt).
+   */
+  private takeFragmentBuffer(pair: LangPair, generation: number): Array<{ id: string; text: string }> | null {
+    if (this.fragmentBuffer.length === 0) return null;
+    this.clearFragmentFlushTimer();
+    if (this.isStale(generation, pair)) {
+      this.fragmentBuffer = [];
+      return null;
+    }
+    const buffered = this.fragmentBuffer;
+    this.fragmentBuffer = [];
+    return buffered;
+  }
+
+  /**
+   * AC-FRAG-4/5/6 flush: the accumulated chain translates AS-IS best-effort
+   * through the NORMAL translation path (OQ-3 translate-as-is: a real short
+   * utterance still gets translated). The merged unit is booked under the
+   * FIRST fragment's id (a caption that already exists — upsert fills its
+   * translatedText; the other fragment captions stay source-only per
+   * AC-FRAG-8), and onTranslated fires exactly once with the merged source.
+   * Resolves when the guarded unit settled (the STOP path awaits it so the
+   * result lands while the pipeline is still live; timer/cap callers
+   * fire-and-forget).
+   */
+  private flushFragmentBuffer(reason: string, pair: LangPair, generation: number): Promise<void> {
+    const buffered = this.takeFragmentBuffer(pair, generation);
+    if (!buffered) return Promise.resolve();
+    if (this.isStale(generation, pair) || this.stopped) return Promise.resolve();
+    const merged = toSentenceLine(buffered.map((f) => f.text).join(' '));
+    if (!merged) return Promise.resolve();
+    console.debug(`pipeline: fragment buffer flushed (${reason})`);
+    return this.translateFinalUnit(buffered[0].id, merged, merged, merged, pair, generation).catch(
+      () => undefined, // best-effort — the guarded path already reports errors
+    );
+  }
+
+  private armFragmentFlushTimer(pair: LangPair, generation: number): void {
+    this.clearFragmentFlushTimer();
+    this.fragmentFlushTimer = setTimeout(() => {
+      this.fragmentFlushTimer = null;
+      if (this.isStale(generation, pair) || this.state.phase !== 'recording') return;
+      void this.flushFragmentBuffer('silence', pair, generation);
+    }, this.deps.fragmentFlushSilenceMs ?? FRAGMENT_FLUSH_SILENCE_MS);
+  }
+
+  private clearFragmentFlushTimer(): void {
+    if (this.fragmentFlushTimer !== null) {
+      clearTimeout(this.fragmentFlushTimer);
+      this.fragmentFlushTimer = null;
+    }
+  }
+
+  /**
+   * The shared FINAL translation unit (issue #53 refactor of handleFinal's
+   * tail — behavior-identical for a plain FINAL; the fragment flush and the
+   * merged path route through the same guards: context snapshot + single
+   * push, ONE translateWithTimings call under ONE timeout guard, AC-CX-2
+   * strip, stale-drop, error taxonomy, exactly-once onTranslated).
+   */
+  private async translateFinalUnit(
+    segmentId: string,
+    /** Raw finalized source text — travels on onTranslated for persistence. */
+    sourceRaw: string,
+    /** The sentence that enters the context buffer (merged units enter once). */
+    contextSentence: string,
+    /** The sentence to translate (for merged units, the merged raw text). */
+    mtSentence: string,
+    pair: LangPair,
+    generation: number,
+  ): Promise<void> {
     // Issue #42 (AC-CX-1/3/11): snapshot the bounded context BEFORE this
-    // segment enters it (context = previous finalized source sentences,
-    // oldest-first, within the window cap + char budget), then record this
-    // segment's source sentence at FINAL dispatch time — an MT failure below
-    // never corrupts or removes it, and the next FINAL still sees it.
+    // segment enters it, then record this unit's source sentence at FINAL
+    // dispatch time — an MT failure below never corrupts or removes it, and
+    // the next FINAL still sees it.
     const context = selectContextWithinBudget(this.contextBuffer);
-    this.pushContextSentence(sourceSentence);
-    const mtInput = buildContextAwareMtInput(context, text);
+    this.pushContextSentence(contextSentence);
+    const mtInput = buildContextAwareMtInput(context, mtSentence);
 
     // Translation runs async; a switch mid-translation drops the result (AC-8).
     // The timeout guard turns a hung MT engine/promise into a visible error
@@ -370,7 +539,7 @@ export class AsrPipeline {
           // Issue #24: source text travels along so the app can persist the
           // full transcript history (persistence is never window-capped).
           // Issue #30: the speaker label is NOT forwarded to TTS.
-          this.deps.onTranslated?.(segmentId, translatedText, pair, text);
+          this.deps.onTranslated?.(segmentId, translatedText, pair, sourceRaw);
         })(),
         timeoutMs,
         `Translation did not complete within ${Math.round(timeoutMs / 1000)}s — check the model packs / engine state, then retry or switch pair.`,
@@ -390,17 +559,42 @@ export class AsrPipeline {
   }
 
   async stop(): Promise<void> {
+    // Issue #53 (AC-FRAG-6): ONE best-effort flush of a buffered fragment
+    // chain through the normal guarded path BEFORE the stop flag flips —
+    // a hung MT is bounded by the same timeout guard, and any result that
+    // lands after the stop drops via the existing stale-guard (same as
+    // today's in-flight finals).
+    await this.flushFragmentBufferForStop();
     this.stopped = true;
+    this.clearFragmentFlushTimer();
     this.resetEphemeralState();
     this.dispatch({ type: 'STOP' });
   }
 
+  /** The stop-time flush: awaited while the pipeline is still live (see stop). */
+  private async flushFragmentBufferForStop(): Promise<void> {
+    try {
+      await this.flushFragmentBuffer('stop', this.state.pair, this.state.generation);
+    } catch {
+      /* best-effort — never block or reject the stop */
+    }
+  }
+
   pause(): void {
+    // Issue #53 (AC-FRAG-5/6): suspend the silence timer; the buffer is
+    // RETAINED (AC-CX-10 parity — resume continues the same chain).
+    this.clearFragmentFlushTimer();
     if (this.state.phase === 'recording') this.dispatch({ type: 'PAUSE' });
   }
 
   resume(): void {
-    if (this.state.phase === 'paused') this.dispatch({ type: 'RESUME' });
+    if (this.state.phase === 'paused') {
+      this.dispatch({ type: 'RESUME' });
+      // Restart the silence clock for a retained chain (single timer).
+      if (this.fragmentBuffer.length > 0) {
+        this.armFragmentFlushTimer(this.state.pair, this.state.generation);
+      }
+    }
   }
 
   /** Hot language switch (AC-8): bumps generation, swaps engine, clears captions. */
@@ -429,5 +623,10 @@ export class AsrPipeline {
     this.provisional.clear();
     this.finalizedSegments.clear();
     this.contextBuffer.length = 0;
+    // Issue #53 (AC-FRAG-6): stop/switch/dispose DISCARD the fragment buffer
+    // (switch: captions are cleared anyway — no old-pair translation can land,
+    // AC-8 by construction; dispose: dropped, no MT call) and the timer.
+    this.fragmentBuffer = [];
+    this.clearFragmentFlushTimer();
   }
 }

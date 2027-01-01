@@ -156,7 +156,10 @@ export class RealAsrEngine implements AsrEngine {
           this.cb.onPartial(this.segmentId, p.text, this.now());
         }
         for (const f of mapped.finals) {
-          this.cb.onFinal(this.segmentId, f.text, f.startMs ?? 0, f.endMs ?? this.now());
+          // Issue #53: forwarded AS REPORTED (null when the words carried no
+          // timestamps) — the pipeline's fragment-duration gate needs
+          // "unknown", not a mixed-clock now() fallback.
+          this.cb.onFinal(this.segmentId, f.text, f.startMs, f.endMs);
           this.segmentId = nextSegmentId();
         }
         break;

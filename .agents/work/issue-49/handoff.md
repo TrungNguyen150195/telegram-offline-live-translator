@@ -3,7 +3,7 @@
 - **Issue:** #49 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/49)
 - **Branch:** `feat/issue-49-native-llama-plugin`
 - **Current Stage:** QA
-- **QA Retry Count:** 0 / 2
+- **QA Retry Count:** 1 / 2 (device-QA rework round 1)
 
 ## BA Specification
 - **Status:** READY — Open Questions OQ-1/OQ-2 below are non-blocking: safe defaults are chosen and specified in the ACs, user confirmation is requested before merge (not before dev starts).
@@ -73,6 +73,21 @@
   - `tests/llm-flag.test.ts` updated to the ON default (AC-NLM-13).
   - Gates: `npm test` 42 files / **495 tests GREEN** (was 41/460); `npm run lint` ✅; `npm run typecheck` ✅; `npm run build` ✅.
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/50 (Draft; body contains "Closes #49" + device-QA checklist for AC-NLM-15..18). Head: `c2b7d2a` (before the handoff commit).
+
+
+### Dev Rework Round 1 (device-QA findings, user-approved product decision)
+- **Device findings (iPhone 14 Pro Max, iOS 26, screenshots):** (1) Apple bridge translations with context crashed the strip step — "context-aware MT output could not be stripped: expected 3 sentence(s), got 5" (Apple's Translation framework returns MULTI-LINE output). (2) The native llama.cpp tier NEVER engaged because the LLM pack was never downloaded: `packIdsForPair` still carries the #44 "zero packs" shortcut, so `selectNativeLlamaEngine` returned null forever and the chain fell through to Bergamot. (3) Product decision by the user: keep the zero-download instant start AND add a non-blocking dismissible offer of the one-time LLM download while a de<->vi session runs.
+- **Fix 1 — Apple bridge line contract (bug):** `NativeMtEngine.translate` collapses ALL whitespace runs in the bridge result to one line + trim (`toSentenceLine`, same line-contract as `sanitizeLlmOutput`) BEFORE echoing context + translation; context echo lines untouched. Test seam `setNativeBridgeForTests` added (exact `setLlamaCppBridgeForTests` pattern). New `tests/native-bridge-engine.test.ts` (9 tests: multiline collapse, stripContextTranslation round-trip, single-line unchanged, empty, no-bridge/unsupported throws, probe via seam).
+- **Fix 2 — non-blocking LLM pack offer (product, user-approved):** new `src/app/nativeLlmOffer.ts`:
+  - `shouldOfferNativeLlm` (pure): offers only when de<->vi AND flag on AND `nativeLlamaSupported()` AND pack NOT available (neither natively persisted nor web-cached — `nativeLlmPackAvailable`) AND online.
+  - `NativeLlmOfferGuard`: session-scoped memo — dismissal suppresses for the session (re-offer next session); a FAILED install resets the shown memo so it may re-fire.
+  - `installNativeLlmPack` (accept part 1): the EXISTING #46 streaming download pipeline (ModelStore + Downloader, progress UI via the existing `download` state), then `persistLlmPackToNative` (OQ-2: web bytes deleted after verified persist, meta kept); failures mapped via `gateErrorMessage` (AC-15 taxonomy).
+  - `adoptNativeLlmEngine` (accept part 2): re-selects engines; requires `llm-native`; rebuilds the engine context via the SHARED `rebuildEngineContext` closure (extracted from switchPair's rebuildContext — same onMtEngineChange wiring) and applies a SAME-PAIR `pipeline.switchPair` — generation bump + stale drop, so in-flight segments of the old engine never double-fire `onTranslated` (no restart, AC-8 semantics; proven over a REAL AsrPipeline in tests).
+  - App wiring: `maybeOfferNativeLlm` fires when a session starts (after capture) and after a successful pair switch into de<->vi; banner `NativeLlmOffer` (components.tsx) mirrors NeuralVoiceOffer with Download / Not-now; dismissal = session-scoped; the blocking consent modal and `packIdsForPair` consent behavior are UNTOUCHED (#44 instant start intact).
+  - Tests: `tests/native-llm-offer.test.ts` (16 tests: decision matrix, guard semantics, accept part 1 incl. real OQ-2 persist + failure paths, adopt wiring incl. selection-not-native + error taxonomy, real-pipeline stale-drop/no-double-fire).
+  - `FakeLlamaBridge` extracted to `tests/fakeLlamaBridge.ts` (shared by native-llm + native-llm-offer suites).
+- **Note:** two TEMP device-QA debug edits in App.tsx (forced diag overlay + extended selftest probe) are the coordinator's local changes and are deliberately NOT committed.
+- **Rework gates:** `npm test` 44 files / 520 tests GREEN; lint ✅; typecheck ✅; build ✅.
 
 ## QA Verification
 

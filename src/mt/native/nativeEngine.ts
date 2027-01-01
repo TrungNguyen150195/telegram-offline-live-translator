@@ -9,6 +9,7 @@
  */
 import { registerPlugin } from '@capacitor/core';
 import type { Lang } from '../../shared/types';
+import type { TranslationResult } from '../translator';
 import { diagLog } from '../../shared/diag';
 import { toSentenceLine } from '../context';
 
@@ -64,6 +65,19 @@ export class NativeMtEngine {
     // never touched.
     const translated = toSentenceLine(res.text);
     return context.length > 0 ? [...context, translated].join('\n') : translated;
+  }
+
+  /**
+   * Direct single-pass path (issue #65 device QA): the system bridge serves
+   * ANY pair (incl. de<->vi) directly. Without this override the pipeline's
+   * generic pivot orchestration wrongly routed de<->vi through TWO English
+   * pivot hops (de->en, en->vi) on the native engine — doubling latency and
+   * mis-framing the passes (same pattern as LlmMtEngine, #44 AC-LLM-1).
+   */
+  async translateWithTimings(text: string, from: Lang, to: Lang): Promise<TranslationResult> {
+    const startedAt = performance.now();
+    const translated = await this.translate(text, from, to);
+    return { text: translated, passes: [{ from, to, ms: performance.now() - startedAt }] };
   }
 
   /** The system engine needs no preload — availability check only. */

@@ -154,7 +154,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       },
     });
 
-  // Issue #44 device QA: the LLM engine is PRIMARY for de<->vi (context-aware,
+  // Issue #65 device QA: the LLM engine is PRIMARY for de<->vi (context-aware,
   // natural translations); the native system engine is the first fallback, then
   // the bare Bergamot path below.
   const createNativeEngine = (): FallbackMtEngine =>
@@ -164,6 +164,13 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       onFallback: (reason) => {
         opts.onEngineError?.(`Native translation unavailable (${reason}) — falling back.`);
       },
+      // Issue #65: the Apple bridge SERVING an op is the truth about the
+      // active engine — correct any stale fallback label (the badge showed
+      // 'Bergamot' from an inner hop that failed while the Apple bridge
+      // translated). Also corrects a recovery after the fallback died.
+      onPrimaryActive: () => {
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS.native);
+      },
     });
 
   const createLlmFirstEngine = (): FallbackMtEngine =>
@@ -171,6 +178,12 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       primary: createLlmRuntimeEngine(),
       createFallback: () => createNativeEngine(),
       onFallback: (reason) => {
+        // Issue #65: the native tier ENGAGING is announced with its real label
+        // (the inner LLM->Bergamot hop may have already emitted a stale
+        // 'Bergamot' indicator that its failed Bergamot fallback never made
+        // true); createNativeEngine's onPrimaryActive re-confirms it once the
+        // Apple bridge actually settles an operation.
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS.native);
         opts.onEngineError?.(`LLM primary unavailable (${reason}) — falling back to the native engine.`);
       },
     });
@@ -235,6 +248,9 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
         opts.onMtEngineChange?.(LLM_ENGINE_LABELS['llm-cpu']);
         opts.onEngineError?.(`LLM WebGPU runtime unavailable (${reason}) — falling back to the CPU runtime.`);
       },
+      onPrimaryActive: () => {
+        opts.onMtEngineChange?.(llmEngineLabel('llm-webgpu'));
+      },
     });
 
   /** Tier 4: wllama CPU -> Tier 5: Bergamot (unchanged AC-LLM-7/8 semantics). */
@@ -256,6 +272,9 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
           `LLM translation unavailable (${reason}) — switched to Bergamot.`,
         );
       },
+      onPrimaryActive: () => {
+        opts.onMtEngineChange?.(llmEngineLabel('llm-cpu'));
+      },
     });
 
   /** Tier 2: the Apple system bridge (#44 Option A), demoted but intact. */
@@ -266,6 +285,11 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       onFallback: (reason) => {
         opts.onMtEngineChange?.(LLM_ENGINE_LABELS['llm-webgpu']);
         opts.onEngineError?.(`Apple bridge unavailable (${reason}) — falling back to the wllama runtime.`);
+      },
+      // Issue #65: the Apple bridge serving an op is the truth — correct a
+      // stale wllama/LLM label (issue #65 badge fix, same as createNativeEngine).
+      onPrimaryActive: () => {
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS.native);
       },
     });
 
@@ -289,6 +313,9 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       onFallback: (reason) => {
         opts.onMtEngineChange?.(LLM_ENGINE_LABELS.native);
         opts.onEngineError?.(`Native LLM translation unavailable (${reason}) — falling back to the Apple bridge.`);
+      },
+      onPrimaryActive: () => {
+        opts.onMtEngineChange?.(llmEngineLabel('llm-native'));
       },
     });
 

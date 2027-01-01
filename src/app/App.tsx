@@ -975,8 +975,9 @@ export function App() {
       diagLog(`selftest: FAILED ${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const diagMode = true; // TEMP instrumented build ||
-    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('diag-mode') === '1');
+  // TEMP instrumented build (#65 device QA): the diag overlay is forced on;
+  // the sessionStorage opt-in ('diag-mode=1') remains for normal builds.
+  const diagMode = true || (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('diag-mode') === '1');
   return (
     <div>
       {diagMode && <DiagOverlay />}

@@ -302,7 +302,7 @@ describe('FallbackMtEngine (AC-LLM-7/8: visible LLM -> Bergamot fallback)', () =
     expect(result.passes.map((p) => `${p.from}->${p.to}`)).toEqual(['de->en', 'en->vi']);
   });
 
-  it('a failure ON the fallback engine propagates (no infinite retry loop)', async () => {
+  it('a failure ON the fallback engine flips back to the primary; when BOTH fail the ROOT-cause primary retry error propagates (no infinite retry loop, #65)', async () => {
     const primary = {
       loadPair: async () => {
         throw new Error('primary down');
@@ -314,12 +314,97 @@ describe('FallbackMtEngine (AC-LLM-7/8: visible LLM -> Bergamot fallback)', () =
     fallback.loadPair = async () => {
       throw new Error('bergamot down too');
     };
+    const disposes = vi.fn();
+    fallback.dispose = disposes;
     const wrapper = new FallbackMtEngine({
       primary,
       createFallback: () => fallback,
       onFallback: () => undefined,
     });
-    await expect(wrapper.loadPair('de->vi')).rejects.toThrow('bergamot down too');
+    // Issue #65 rework: the failed fallback is torn down, the op is retried on
+    // the primary ONCE, and the retry's error (the root cause) propagates —
+    // bounded, no loop, no stranded session.
+    await expect(wrapper.loadPair('de->vi')).rejects.toThrow('primary down');
+    expect(wrapper.isFallbackActive).toBe(false);
+    expect(disposes).toHaveBeenCalled(); // no leaked failed fallback
+  });
+
+  it('#65: a TRANSIENT fallback-engine failure recovers — flip back to the primary, retry once, onPrimaryActive fires', async () => {
+    let primaryFailures = 0;
+    const primary = {
+      loadPair: async () => undefined,
+      translate: async (text: string) => {
+        primaryFailures += 1;
+        if (primaryFailures === 1) throw new Error('transient primary hiccup');
+        return `primary:${text}`;
+      },
+      dispose: () => undefined,
+    } as unknown as LlmMtEngine;
+    let fallbackFailures = 0;
+    const fallback = new ScriptedBergamot();
+    const originalTranslate = fallback.translate.bind(fallback);
+    fallback.translate = async (text: string, from: string, to: string) => {
+      fallbackFailures += 1;
+      if (fallbackFailures === 1) throw new Error('fallback hiccup');
+      return originalTranslate(text, from, to);
+    };
+    const reasons: string[] = [];
+    const primaryActives: number[] = [];
+    const wrapper = new FallbackMtEngine({
+      primary,
+      createFallback: () => fallback,
+      onFallback: (reason) => reasons.push(reason),
+      onPrimaryActive: () => primaryActives.push(1),
+    });
+    // The FIRST call: primary hiccups -> fallback engaged (announced once) ->
+    // the fallback hiccups too -> flip back to the primary -> RETRY succeeds.
+    expect(await wrapper.translate('Hallo', 'de', 'vi')).toBe('primary:Hallo');
+    expect(reasons).toEqual(['transient primary hiccup']);
+    expect(primaryActives).toHaveLength(1); // recovery surfaced to the indicator
+    expect(wrapper.isFallbackActive).toBe(false);
+    // The session is NOT stranded: the next call goes straight to the primary.
+    expect(await wrapper.translate('Welt', 'de', 'vi')).toBe('primary:Welt');
+    expect(primaryActives).toHaveLength(1); // edge-triggered, no spam
+  });
+
+  it('#65: the first primary settle fires onPrimaryActive exactly once (stale-fallback-label correction)', async () => {
+    const primary = {
+      loadPair: async () => undefined,
+      translate: async (text: string) => `primary:${text}`,
+      dispose: () => undefined,
+    } as unknown as LlmMtEngine;
+    const fallback = new ScriptedBergamot();
+    const primaryActives: number[] = [];
+    const wrapper = new FallbackMtEngine({
+      primary,
+      createFallback: () => fallback,
+      onFallback: () => undefined,
+      onPrimaryActive: () => primaryActives.push(1),
+    });
+    await wrapper.loadPair('de->vi');
+    await wrapper.translate('Hallo', 'de', 'vi');
+    expect(await wrapper.translate('Welt', 'de', 'vi')).toBe('primary:Welt');
+    expect(fallback.loadCalls).toEqual([]); // healthy session: fallback never booted (AC-LLM-6)
+    expect(primaryActives).toHaveLength(1);
+  });
+
+  it('#65: a fallback BUILDER failure stays on the primary and surfaces the ORIGINAL error', async () => {
+    const primary = {
+      loadPair: async () => {
+        throw new Error('pack llm-qwen3-4b-q4 is not installed');
+      },
+      translate: async () => 'never',
+      dispose: () => undefined,
+    } as unknown as LlmMtEngine;
+    const wrapper = new FallbackMtEngine({
+      primary,
+      createFallback: () => {
+        throw new Error('bergamot worker boot failed');
+      },
+      onFallback: () => undefined,
+    });
+    await expect(wrapper.loadPair('de->vi')).rejects.toThrow('pack llm-qwen3-4b-q4 is not installed');
+    expect(wrapper.isFallbackActive).toBe(false);
   });
 
   it('dispose tears down BOTH engines (no leaked worker)', async () => {

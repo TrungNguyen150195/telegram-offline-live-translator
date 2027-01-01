@@ -1,7 +1,7 @@
 /**
  * Issue #46 — memory-bounded streaming download/install (AC-DL-L1..L5).
  *
- * The 484 MB LLM pack used to accumulate all chunks, concat() them (2x peak)
+ * The ~1.3 GB LLM pack used to accumulate all chunks, concat() them (2x peak)
  * and full-buffer crypto.subtle.digest them (3x peak) -> WKWebView jetsam at
  * ~100% progress, looping forever. These tests pin the new behavior:
  *   - streaming into ONE preallocated buffer, no concat;
@@ -10,7 +10,7 @@
  *   - atomic publish WITHOUT the full read-back + re-hash cycle when the
  *     streamed digest is already verified (legacy path preserved otherwise);
  *   - abort/cleanup, resume, unknown/lying totalBytes — all with small
- *     fixtures, no 484 MB in CI.
+ *     fixtures, no ~1.3 GB fixtures in CI.
  */
 import { describe, expect, it } from 'vitest';
 import { IncrementalSha256 } from '../src/models/sha256';
@@ -284,7 +284,7 @@ describe('ModelStore streaming install (issue #46 AC-DL-L3/L4/L5)', () => {
   const DATA = new Uint8Array(2048).map((_, i) => (i * 5 + 9) & 0xff);
   const SHA = sha256Hex(DATA);
   const PACK = {
-    id: 'llm-qwen3-0.6b-q4',
+    id: 'llm-qwen3-1.7b-q4',
     // kind 'llm' arrives with #44 (unmerged into main yet); ModelStore only
     // uses id/url/sha256/bytes, so 'mt' keeps this branch main-consistent.
     kind: 'mt' as const,
@@ -312,7 +312,7 @@ describe('ModelStore streaming install (issue #46 AC-DL-L3/L4/L5)', () => {
     const meta = await store.install(PACK, () => undefined);
     expect(lastOpts.verifiedSha256).toBe(SHA); // streaming digest flowed through
     expect(meta.sha256).toBe(SHA);
-    expect(await store.load('llm-qwen3-0.6b-q4')).toEqual(DATA); // load re-verifies (incremental)
+    expect(await store.load('llm-qwen3-1.7b-q4')).toEqual(DATA); // load re-verifies (incremental)
   });
 
   it('a failed/aborted download leaves NO partial or published pack behind (AC-DL-L3 cleanup)', async () => {
@@ -337,17 +337,17 @@ describe('ModelStore streaming install (issue #46 AC-DL-L3/L4/L5)', () => {
     const pending = store.install(PACK);
     controller.abort(); // abort while the download read is pending
     await expect(pending).rejects.toMatchObject({ code: ErrorCode.NetworkOffline });
-    expect(await cache.get('partial:llm-qwen3-0.6b-q4')).toBeUndefined();
-    expect(await cache.get('pack:llm-qwen3-0.6b-q4')).toBeUndefined();
+    expect(await cache.get('partial:llm-qwen3-1.7b-q4')).toBeUndefined();
+    expect(await cache.get('pack:llm-qwen3-1.7b-q4')).toBeUndefined();
   });
 
   it('corrupt published pack is still evicted on load (non-regression, now with bounded hashing)', async () => {
     const cache = new FakePackCache();
     const store = new ModelStore(cache, new Downloader(chunkedFetch([DATA])));
     await store.install(PACK);
-    await cache.put('pack:llm-qwen3-0.6b-q4', bytes('flipped-bits!!'));
-    await expect(store.load('llm-qwen3-0.6b-q4')).rejects.toMatchObject({ code: ErrorCode.ChecksumMismatch });
-    expect(await cache.get('pack:llm-qwen3-0.6b-q4')).toBeUndefined(); // evicted
+    await cache.put('pack:llm-qwen3-1.7b-q4', bytes('flipped-bits!!'));
+    await expect(store.load('llm-qwen3-1.7b-q4')).rejects.toMatchObject({ code: ErrorCode.ChecksumMismatch });
+    expect(await cache.get('pack:llm-qwen3-1.7b-q4')).toBeUndefined(); // evicted
   });
 
   it('legacy fake downloaders (download-only) keep working through the fallback publish path', async () => {
@@ -355,8 +355,8 @@ describe('ModelStore streaming install (issue #46 AC-DL-L3/L4/L5)', () => {
     const fake = { download: async () => DATA } as unknown as ConstructorParameters<typeof ModelStore>[1];
     const store = new ModelStore(cache, fake);
     const meta = await store.install(PACK);
-    expect(meta.id).toBe('llm-qwen3-0.6b-q4');
-    expect(await store.load('llm-qwen3-0.6b-q4')).toEqual(DATA);
+    expect(meta.id).toBe('llm-qwen3-1.7b-q4');
+    expect(await store.load('llm-qwen3-1.7b-q4')).toEqual(DATA);
   });
 });
 

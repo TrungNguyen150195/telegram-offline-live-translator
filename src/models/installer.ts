@@ -8,7 +8,7 @@
  * Issue #46 (AC-DL-L3): the publish phase no longer re-reads + re-hashes the
  * full buffer when the caller supplies a `verifiedSha256` — a digest the
  * STREAMING downloader already computed over exactly these bytes and verified
- * against the expected checksum (issue #46: re-reading + re-hashing 484 MB
+ * against the expected checksum (issue #46: re-reading + re-hashing ~1.3 GB
  * from the cache doubled the heap peak). The pre-publish verification invariant
  * is preserved: the streamed bytes were checksum-verified before install() was
  * ever called, and ModelStore.load() re-verifies every read and evicts corrupt

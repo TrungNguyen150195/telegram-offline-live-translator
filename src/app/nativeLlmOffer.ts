@@ -2,7 +2,7 @@
  * Issue #49 rework round 1 — non-blocking LLM pack OFFER (user-approved).
  *
  * Device finding: the #44 zero-download instant start means de<->vi sessions
- * never download the 484 MB LLM pack, so the native llama.cpp tier (#49) can
+ * never download the ~1.3 GB LLM pack, so the native llama.cpp tier (#49) can
  * never engage on device — the session silently stays on the Apple bridge.
  *
  * Product decision: the instant start STAYS INTACT (packIdsForPair consent

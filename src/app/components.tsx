@@ -59,7 +59,10 @@ export function NativeLlmOffer({
   return (
     <div class="banner info" role="status">
       🧠 Better translations available — download the on-device LLM engine (~
-      {(bytes / (1024 * 1024)).toFixed(0)} MB, one-time)?{' '}
+      {bytes >= 1024 * 1024 * 1024
+        ? `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+        : `${(bytes / (1024 * 1024)).toFixed(0)} MB`}
+      , one-time)?{' '}
       <button class="link" onClick={onDownload}>
         Download
       </button>{' '}

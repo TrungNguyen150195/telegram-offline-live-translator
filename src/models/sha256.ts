@@ -3,7 +3,7 @@
  *
  * Why not `crypto.subtle.digest` on the whole buffer: WebKit's subtle-crypto
  * implementation makes an internal full copy of the input, so hashing a
- * 484 MB pack peaked at ~1.45 GB and jetsamed WKWebView (issue #46). The
+ * ~1.3 GB pack peaked at ~1.45 GB and jetsamed WKWebView (issue #46). The
  * incremental form folds stream chunks (or bounded slices of an in-memory
  * buffer) into the running state with ZERO copies — a constant 64-byte
  * working set regardless of input size.

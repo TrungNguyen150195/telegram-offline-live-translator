@@ -283,22 +283,23 @@ async function main() {
   }
 
   // 4. Local manifest + checksum report -------------------------------------
-  // 3d. LLM translator pack (issue #44) — OPTIONAL ~460 MB download, opt in
+  // 3d. LLM translator pack (issue #44) — OPTIONAL ~1.3 GB download, opt in
   // with LLM_PACK=1. The committed manifest.json already carries the official
   // lmstudio-community Hugging Face URL + real sha256, so the app can fetch
   // it directly through the normal ModelStore pipeline; this local copy just
-  // makes the dev/demo flow fully same-origin.
+  // makes the dev/demo flow fully same-origin. (#49 rework: Qwen3-1.7B-Q4_K_M
+  // replaced Qwen3-0.6B-Q4_K_M — 10/10 vs 2/10 on the translation battery.)
   if (process.env.LLM_PACK === '1') {
-    console.log('[3d/4] Qwen3-0.6B-Q4_K_M GGUF (HuggingFace: lmstudio-community, ~460 MB)');
+    console.log('[3d/4] Qwen3-1.7B-Q4_K_M GGUF (HuggingFace: lmstudio-community, ~1.3 GB)');
     const buf = await download(
-      'https://huggingface.co/lmstudio-community/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf',
+      'https://huggingface.co/lmstudio-community/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
     );
-    checkSize(buf, 400_000_000, 'llm GGUF');
-    const file = 'llm-qwen3-0.6b-q4.bin';
+    checkSize(buf, 1_000_000_000, 'llm GGUF');
+    const file = 'llm-qwen3-1.7b-q4.bin';
     writeFileSync(join(LOCAL_DIR, file), buf);
     copyFileSync(join(LOCAL_DIR, file), join(PUBLIC_MODELS, file));
     packs.push({
-      id: 'llm-qwen3-0.6b-q4',
+      id: 'llm-qwen3-1.7b-q4',
       kind: 'llm',
       langs: ['de', 'vi'],
       url: `models/${file}`,

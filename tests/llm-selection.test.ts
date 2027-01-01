@@ -340,19 +340,26 @@ describe('manifest + ModelStore packaging (AC-LLM-9)', () => {
     readFileSync(fileURLToPath(new URL('../public/models/manifest.json', import.meta.url)), 'utf8'),
   ) as ModelPackDescriptor[];
 
-  it('manifest contains the llm-qwen3-0.6b-q4 entry with real coordinates', () => {
+  it('manifest contains the llm-qwen3-1.7b-q4 entry with real coordinates', () => {
     const pack = manifest.find((p) => p.id === LLM_MT_PACK_ID);
     expect(pack).toBeDefined();
     expect(pack!.kind).toBe('llm');
     expect(pack!.langs).toEqual(expect.arrayContaining(['de', 'vi']));
-    // official lmstudio-community Qwen3-0.6B Q4_K_M GGUF (~460 MB)
-    expect(pack!.bytes).toBeGreaterThan(400_000_000);
-    expect(pack!.bytes).toBeLessThan(520_000_000);
+    // official lmstudio-community Qwen3-1.7B Q4_K_M GGUF (~1.3 GB; #49 rework
+    // round 3 switched from Qwen3-0.6B — 10/10 vs 2/10 on the quality battery)
+    expect(pack!.bytes).toBeGreaterThan(1_200_000_000);
+    expect(pack!.bytes).toBeLessThan(1_400_000_000);
     expect(pack!.url).toBe(
-      'https://huggingface.co/lmstudio-community/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf',
+      'https://huggingface.co/lmstudio-community/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
     );
     expect(pack!.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(pack!.sha256).not.toMatch(/^0+$/);
+    // coordinator-verified checksum of the shipped artifact
+    expect(pack!.sha256).toBe(
+      'e0801cbda7e2f3fd00bea4d73b53b422b14b13aa130e778f6414b6b641920b7e',
+    );
+    // the retired 0.6B entry stays resolvable for existing installs
+    expect(manifest.find((p) => p.id === 'llm-qwen3-0.6b-q4')).toBeDefined();
   });
 
   it('the LLM pack installs/loads through the UNCHANGED ModelStore pipeline', async () => {

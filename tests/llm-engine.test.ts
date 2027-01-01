@@ -136,7 +136,7 @@ describe('LlmMtEngine output contract (AC-LLM-3 edge cases)', () => {
   it('loadPair rejects en pairs (Bergamot keeps them) and missing packs are actionable', async () => {
     const engine = engineWith(new ScriptedLlmRuntime(), null);
     await expect(engine.loadPair('de->en')).rejects.toThrow(/de<->vi/);
-    await expect(engine.loadPair('de->vi')).rejects.toThrow(/llm-qwen3-0.6b-q4/);
+    await expect(engine.loadPair('de->vi')).rejects.toThrow(/llm-qwen3-1.7b-q4/);
   });
 
   it('runtime load failure is retryable on the next loadPair (no poisoned cache)', async () => {

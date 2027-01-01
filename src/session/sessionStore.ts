@@ -54,10 +54,55 @@ export type SessionAction =
        */
       type: 'RESTORE';
       captions: Caption[];
-    };
+    }
+    | {
+        /**
+         * Issue #71 (AC-CM-1/2, ADDITIVE — render-state only): a resolved
+         * fragment chain stamps its merge markers: the ANCHOR carries
+         * `mergedSource` (the joined source actually translated), every
+         * PRESENT non-anchor member carries `mergedInto: anchorId`. Ids
+         * already evicted from the render window (or unknown) are SKIPPED —
+         * never a phantom insertion. Nothing here touches persistence.
+         */
+        type: 'MERGE_CAPTIONS';
+        anchorId: string;
+        memberIds: string[];
+        mergedSource: string;
+        pair: LangPair;
+        generation: number;
+      };
 
 export function initialSessionState(pair: LangPair = 'de->en'): SessionState {
   return { pair, phase: 'idle', captions: [], generation: 0 };
+}
+
+/**
+ * Issue #71 (AC-CM) — the pure caption-row collapse derivation applied by
+ * the render path (CaptionsView). Given the render-state caption list,
+ * returns the rows to DISPLAY, in order:
+ * - a caption whose `mergedInto` anchor row is still present is HIDDEN
+ *   (its source lines render inside the anchor's joined row) — id-keyed,
+ *   never index/adjacency-based, position untouched;
+ * - a caption with NO marker, a SELF-referencing marker (1-member-chain
+ *   guard: self-reference = "no merge"), or a MISSING anchor renders
+ *   standalone (OQ-3 fallback — never a dangling hidden row);
+ * - the ANCHOR row renders `mergedSource ?? sourceText` as its source line
+ *   (the joined chain text actually translated), its translation untouched.
+ *
+ * With no markers present (flag OFF / zero fragments / restored history)
+ * this is an identity derivation — byte-identical rendering (AC-CM-8/9).
+ */
+export function renderCaptions(captions: Caption[]): Caption[] {
+  return captions
+    .filter((c) => {
+      if (c.mergedInto === undefined || c.mergedInto === c.id) return true;
+      return !captions.some((anchor) => anchor.id === c.mergedInto);
+    })
+    .map((c) =>
+      c.mergedSource !== undefined && c.mergedSource !== c.sourceText
+        ? { ...c, sourceText: c.mergedSource }
+        : c,
+    );
 }
 
 function upsertCaption(captions: Caption[], caption: Caption): Caption[] {
@@ -132,6 +177,32 @@ export function reduceSession(state: SessionState, action: SessionAction): Sessi
       // memory; nothing is deleted from storage. Generation/phase untouched
       // so a restored caption can never shadow a live session's stale-guard.
       return { ...state, captions: capCaptionWindow(action.captions) };
+    case 'MERGE_CAPTIONS': {
+      // Issue #71 (AC-CM): stamp the render-state-only merge markers under
+      // the chain's generation/pair; a stale dispatch is a no-op.
+      if (action.generation !== state.generation || action.pair !== state.pair) return state;
+      let changed = false;
+      let captions = state.captions;
+      const anchorIdx = captions.findIndex((c) => c.id === action.anchorId);
+      if (anchorIdx !== -1) {
+        // The anchor may already be evicted (then the joined translation
+        // drops via the existing TRANSLATED idx===-1 rule) — no phantom.
+        const next = captions.slice();
+        next[anchorIdx] = { ...next[anchorIdx], mergedSource: action.mergedSource };
+        captions = next;
+        changed = true;
+      }
+      for (const memberId of action.memberIds) {
+        if (memberId === action.anchorId) continue; // 1-member chain: self-reference = "no merge"
+        const idx = captions.findIndex((c) => c.id === memberId);
+        if (idx === -1) continue; // evicted/unknown id: NO phantom insertion
+        const next = captions.slice();
+        next[idx] = { ...next[idx], mergedInto: action.anchorId };
+        captions = next;
+        changed = true;
+      }
+      return changed ? { ...state, captions } : state;
+    }
     case 'TRANSLATED': {
       if (action.generation !== state.generation) return state;
       const idx = state.captions.findIndex((c) => c.id === action.segmentId);

@@ -365,7 +365,7 @@ export function App() {
       const manifest = await fetchManifestWithLocalOverride(fetch);
       const pack = manifest.find((p) => p.id === requiredLlmMtPackId());
       if (!pack) return; // not in the release manifest — nothing to offer
-      guard.markOffered();
+      guard.markOffered(requiredLlmMtPackId());
       setNativeLlmOffer({ bytes: pack.bytes });
     } catch {
       /* manifest failure (offline) — no offer, session continues */
@@ -398,7 +398,19 @@ export function App() {
     const currentPair = pairRef.current;
     if (!isLlmPair(currentPair)) return;
     try {
-      if (!(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))) {
+      if (
+        !(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))
+      ) {
+        // Issue #62: the override resolved to a DIFFERENT pack than the one
+        // this session already offered (shown/dismissed). Reset the guard —
+        // an explicit override is user intent, so the prior shown/dismissed
+        // memo is superseded — and re-fire the offer for the new pack. If the
+        // override resolves to the SAME pack, the memo holds (no re-spam).
+        if (nativeLlmOfferGuardRef.current.offerShown) {
+          nativeLlmOfferGuardRef.current.resetForPackChange(packId);
+          void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
+          return;
+        }
         void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
         return;
       }

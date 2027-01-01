@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #57 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/57)
 - **Branch:** `feat/issue-57-qwen3-4b-pack`
-- **Current Stage:** DEV | QA | READY_FOR_MERGE | BLOCKED
+- **Current Stage:** QA | READY_FOR_MERGE | BLOCKED
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -66,9 +66,33 @@
 
 ## Dev Implementation
 - **Root Cause / Design Approach:**
+  - Pure data + constants change (no native-core changes, no engine-interface changes). The #46/#49 infra (incremental sha256 download, resume, consent, native persist → mmap, empty-think prefill + think-open −inf bias, n_ctx 512) is reused unchanged — all call sites kept byte-identical semantics, only the LLM pack ID became dynamic.
+  - **deviceMemory seam (AC-57-3a, OQ-1):** new `src/models/deviceMemory.ts` — physical-RAM query (`navigator.deviceMemory`, GiB, coarse; null when the platform hides it, e.g. iOS Safari) with an injectable `setDeviceMemorySource()` for tests / a future native-bridge probe. Unknown RAM → conservative 1.7B.
+  - **Selection (AC-57-3b/3c/3d):** `packIds.resolveLlmMtPackId()` — precedence: explicit override → rollout gate → RAM threshold (`LLM_4B_MIN_DEVICE_MEMORY_GB = 6`; ≥ 6 → `llm-qwen3-4b-q4`, < 6 → `llm-qwen3-1.7b-q4`) → unknown → 1.7B. `requiredPackIdsForLlm(pair, opts?)` returns tinyasr-<from> + exactly ONE resolved LLM pack.
+  - **Rollout gate (AC-57-3e, OQ-2):** `LLM_4B_DEVICE_QA_GATE_PASSED = false` in packIds.ts — until the AC-57-5 device-QA verdict is PASS, EVERY device resolves to 1.7B (no force-flip); the 4B pack ships in the manifest and is reachable only through the override (opt-in, AC-57-5f). The flip after a PASS verdict = flipping this one constant.
+  - **AC-57-2a:** `LLM_MT_PACK_ID` reads `llm-qwen3-4b-q4` (the post-gate ≥ 6 GB default); every RUNTIME call site (planner readiness, engine selection, engine-context tiers, LLM engine, native llama runtime, native persist, model gate, native-LLM offer, App download/persist guard) consumes the RESOLVED id via `requiredLlmMtPackId()` / `resolveLlmMtPackId()` — with the gate off these all resolve to 1.7B, so shipped behavior is unchanged.
+  - **AC-57-3f:** `llmEngineLabel(kind)` extends the engine badge to a model-level indicator (e.g. 'LLM · WebGPU · Qwen3 1.7B'); the Apple bridge label stays model-agnostic and the fallback labels ('Bergamot', 'LLM · CPU', …) are byte-identical (the App's `label === 'Bergamot'` gate is untouched).
+  - **AC-57-1c:** `scripts/fetch-models.mjs` gained the `LLM_PACK=4b` variant (official Qwen/Qwen3-4B-GGUF URL, real computed sha256, same-origin manifest.local entry); `LLM_PACK=1` unchanged.
 - **Files Changed:**
+  - `public/models/manifest.json` — added the pinned `llm-qwen3-4b-q4` entry (url `https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf`, sha256 `7485fe6f…fdf5`, bytes 2497280256); `llm-qwen3-1.7b-q4` + 0.6B entries retained unchanged.
+  - `src/models/deviceMemory.ts` — NEW: the deviceMemory seam (AC-57-3a).
+  - `src/models/packIds.ts` — 4B/1.7B ids, `LLM_MT_PACK_ID = LLM_MT_PACK_ID_4B`, threshold, gate, override seam, `resolveLlmMtPackId()`, `requiredLlmMtPackId()`, `requiredPackIdsForLlm(pair, opts?)`.
+  - `src/models/planner.ts` — `isPackAvailable` compares the resolved id; `packsReadyOrOffline` accepts `llm` selection options (post-gate readiness testable headlessly).
+  - `src/engines/selection.ts`, `src/engines/context.ts` — native tier + all four LLM tiers use the resolved id (pinned once per context build); `llmModelLabel`/`llmEngineLabel`.
+  - `src/mt/llm/llmEngine.ts` — new `packId` dep (defaults to the resolved id); `src/mt/llm/nativeLlama.ts` — resolved default packId.
+  - `src/models/nativePersist.ts`, `src/app/modelGate.ts`, `src/app/nativeLlmOffer.ts`, `src/app/App.tsx` — resolved-id comparisons/defaults; App badge uses `llmEngineLabel`.
+  - `src/shared/types.ts` — ModelPackDescriptor id doc updated.
+  - `scripts/fetch-models.mjs` — `LLM_PACK=4b` variant (AC-57-1c).
+  - `tests/llm-pack-selection.test.ts` — NEW (25 tests); `tests/llm-selection.test.ts`, `tests/native-llm.test.ts`, `tests/native-llm-offer.test.ts` — now exercise the RESOLVED runtime pack id (gate off → 1.7B, semantics preserved).
 - **Tests Added & Executed:**
-- **GitHub PR:**
+  - NEW `tests/llm-pack-selection.test.ts` (25 passing): manifest pins (AC-57-1a: 4B url/sha/bytes, 1.7B retained, 0.6B history, 64-hex convention), pack-id derivation + gate/threshold constants (AC-57-2a/2b), seam behavior (navigator read, injection, unknown→null, garbage→null) (AC-57-3a), RAM boundary cases — exactly 6 GB → 4B, 5.99/4/0.5 GB → 1.7B (AC-57-3b/3c), override-wins both directions (AC-57-3d), gate-off keeps 1.7B on every device (AC-57-3e), model-level labels (AC-57-3f), resolved id flows through the unchanged readiness chain incl. post-gate 4B requirement and pre-gate opt-in (AC-57-6d).
+  - Full suite: `npm test` — 47 files / 593 tests PASSED (includes the #49 chain non-regression: AC-CX-1..12, stale-drop, TTS exactly-once handoff, MT timeout guard, LLM→Bergamot fallback, en/Bergamot/mock paths, streaming sha256 + resume + consent).
+  - `npm run lint` — clean. `npm run typecheck` — clean. `npm run build` — success.
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/58 (DRAFT, base main)
+- **Deviations / QA notes:**
+  - `navigator.deviceMemory` is not exposed on iOS Safari/WKWebView → the seam returns null there and selection stays conservative-1.7B even after the gate flips. The device-QA round (AC-57-5) should decide whether to extend the seam with a native-bridge RAM probe before the flip.
+  - AC-57-4 (Mac harness battery on 4B) and AC-57-5 (device QA) are NOT part of this Dev round — the harness evidence is recorded in the BA spec; the gate stays OFF until the QA round passes.
+  - `packsReadyOrOffline` gained an optional `llm` options form (boolean still supported) — additive only, all existing call sites unchanged.
 
 ## QA Verification
 - **Verdict:** PENDING | PASS | FAIL

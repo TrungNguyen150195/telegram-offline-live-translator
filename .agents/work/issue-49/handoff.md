@@ -281,3 +281,21 @@ The D1 fix implements the exact semantics required (silent no-op on stale pair, 
   - First load after persist: full-file SHA-256 verify (~460 MB, CryptoKit ≈1 s) + mmap model load + KV allocation — expect a few seconds cold; warm loads pay only the hash + mmap setup.
   - Sampling: temp 0.1 + random `dist` seed (wllama parity — no fixed seed); translations are near-greedy.
   - KV cache is cleared at the start of every generation (stateless prompts) — memory is bounded by n_ctx=512.
+
+---
+
+## Dev HOTFIX: device crash on the real core — concurrent decode on one context (D2)
+
+- **Crash (device report, App-2027-01-01-145107.ips, iPhone15,3 / iOS 26.5):** EXC_BAD_ACCESS/SIGSEGV in `llama_batch_allocr::init(...) <- llama_context::decode <- LlamaCppCoreImpl.generate`, a few seconds into translating. FOUR concurrent threads inside generate at crash time: one in `kv_cache::clear` (llama_memory_clear), two in decode, one in `kv_cache::init_batch` — all on the SAME context.
+- **Root cause:** `LlamaCppPlugin.generate` dispatched each call as its own `Task.detached` closure (NOT the serial inferenceQueue), while loadModel/dispose used the queue — overlapping JS generations (provisional + final segments, self-test) ran concurrent decode/kv-clear on one llama.cpp context, which is strictly single-threaded → segfault. The stub masked this (no real decode). Introduced in 9cc0a00 (the stub→real swap; the plugin's generate path predated it).
+- **Fix — single serial executor + lock-protected cancel registry:**
+  - ALL context-touching operations (loadModel, generate, unload) now run ON the ONE serial `inferenceQueue`; `generate` executes the decode SYNCHRONOUSLY inside `inferenceQueue.async` (Task.detached removed). Overlapping JS generate() calls queue up and each completes statelessly (KV cache cleared at generation start inside the core) — serialization is semantically transparent (the concurrency-contract check holds: LlmMtEngine MAY issue overlapping generates; they are queued, never interleaved).
+  - `core` is now accessed ONLY on inferenceQueue (the stateQueue read in generate was a second race — removed).
+  - **abort path:** flag-only, never a queue hop — a lock-protected registry (`cancelLock` + `generationCounter` + `cancelledGenerationIds`); abort() flags the current generation id and returns immediately (no deadlock behind a multi-second decode); the loop polls the flag between tokens and frees the compute early (AC-NLM-7). A generation cancelled while queued rejects GENERATION_CANCELLED at its first check; a cancelled generation's result is rejected even after the decode completed (never reaches the caption). Supersede: each newly issued generation cancels the previous id (compute freed early, same semantics as the old Task.cancel).
+  - dispose(): flags the current generation (immediate) then hops to the queue — unload waits for the in-flight generation block to finish, so the context is never freed under a decode (inherent with the serial queue). deinit no longer touches the context (unknown thread); the JS dispose() path is the awaited release.
+  - Core: `llama_backend_init/free` pairing guarded (`backendInitialized` flag — free only after a completed init); explicit CONCURRENCY CONTRACT doc on LlamaCppCoreImpl (no internal locking; caller must serialize).
+- **Verification (headless vitest cannot execute Swift — device build instead):**
+  - `xcodebuild -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS' -allowProvisioningUpdates DEVELOPMENT_TEAM=DDGPCR4HJY CODE_SIGN_STYLE=Automatic build` → **BUILD SUCCEEDED (exit 0)**; real core still linked (llama.framework embedded; 31 undefined `_llama_*` symbols in App.debug.dylib).
+  - `swiftc -parse` both files + `swiftc -typecheck LlamaCppCore.swift` (stub branch) clean.
+  - npm gates unchanged: 44 files / 523 tests green; lint ✅; typecheck ✅; build ✅. NO test changes (headless suites drive the fake bridge and are unaffected by the Swift threading).
+  - **Device re-verification REQUIRED (QA):** 10-minute session with rapid speech (provisional+final overlap), self-test button DURING a session, and pair switches — expect zero crashes; queued generations may add latency under overlap (each decode waits its turn), which is the correct, safe behavior.

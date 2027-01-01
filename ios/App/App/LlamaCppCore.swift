@@ -50,18 +50,29 @@ enum LlamaCppCoreFactory {
 #if canImport(llama)
 import llama
 
+/// CONCURRENCY CONTRACT (device-crash fix, real-core QA): a llama.cpp
+/// context is STRICTLY single-threaded. The owning plugin serializes every
+/// call into LlamaCppCoreImpl on ONE serial DispatchQueue (loadModel /
+/// generate / unload) — this type itself performs NO locking and MUST NOT be
+/// called concurrently. Overlapping JS generations are therefore queued by
+/// the caller; each runs statelessly (the KV cache is cleared at generation
+/// start), so serialization is semantically transparent.
 final class LlamaCppCoreImpl: LlamaCppCore {
     static let coreName = "llama.cpp"
 
     private var model: OpaquePointer?
     private var context: OpaquePointer?
     private var vocab: OpaquePointer?
+    /// llama_backend_init/free bookkeeping (guarded by the caller's serial
+    /// queue): free is only ever paired with a completed init.
+    private var backendInitialized = false
 
     // MARK: Load (mmap-backed — the GGUF is NEVER read fully into memory)
 
     func loadModel(path: String, nCtx: Int) throws {
         unload()
         llama_backend_init()
+        backendInitialized = true
         var mparams = llama_model_default_params()
         // AC-NLM-2: mmap-backed loader — the OS pages the weights in lazily;
         // the file is mapped read-only, no full-file read into memory.
@@ -160,7 +171,12 @@ final class LlamaCppCoreImpl: LlamaCppCore {
         if let model { llama_model_free(model) }
         model = nil
         vocab = nil
-        llama_backend_free()
+        // Pair the backend free with a completed init only (idempotency guard
+        // — never frees a backend that was never initialized).
+        if backendInitialized {
+            llama_backend_free()
+            backendInitialized = false
+        }
     }
 
     // MARK: Helpers (thinnest possible wrappers over the C API)

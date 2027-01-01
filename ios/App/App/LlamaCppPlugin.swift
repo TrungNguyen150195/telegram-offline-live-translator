@@ -50,13 +50,54 @@ public class LlamaCppPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Serial inference queue — NEVER the main thread (AC-NLM-3).
     private let inferenceQueue = DispatchQueue(label: "llamacpp.inference", qos: .userInitiated)
     private var core: LlamaCppCore?
-    private var generationTask: Task<Void, Never>?
     private var persistHandles: [String: FileHandle] = [:]
     private var persistOffsets: [String: Int] = [:]
 
+    // Device-crash fix (D2, real-core QA): llama.cpp contexts are STRICTLY
+    // single-threaded. Every context-touching operation (loadModel, generate,
+    // unload) runs ON the serial inferenceQueue — overlapping JS generations
+    // (provisional + final segments, self-test) queue up and each completes
+    // statelessly (the KV cache is cleared at generation start inside the
+    // core), so serialization is semantically transparent.
+    /// Thread-safe cancel registry — lets abort()/supersede stop a running
+    /// or queued generation WITHOUT waiting behind it (no queue hop).
+    private let cancelLock = NSLock()
+    private var generationCounter = 0
+    private var currentGenerationId = 0
+    private var cancelledGenerationIds = Set<Int>()
+
     deinit {
-        generationTask?.cancel()
-        core?.unload()
+        // Never touch the context here (unknown thread; the serial queue owns
+        // it). The JS dispose() path performs the awaited release; cancel a
+        // possibly-running generation so its loop stops at the next token.
+        cancelGeneration(0) // 0 = cancel the current generation id
+    }
+
+    // MARK: - Generation cancel registry (abort must NEVER wait behind a
+    // multi-second generation — it flags and returns immediately)
+
+    private func nextGenerationId() -> Int {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        generationCounter += 1
+        currentGenerationId = generationCounter
+        // Supersede: a newly issued generation cancels the previous one
+        // (AC-NLM-7 — frees the compute early).
+        if currentGenerationId > 1 { cancelledGenerationIds.insert(currentGenerationId - 1) }
+        return currentGenerationId
+    }
+
+    /// id == 0 cancels whichever generation is current; otherwise the id.
+    private func cancelGeneration(_ id: Int) {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        cancelledGenerationIds.insert(id == 0 ? currentGenerationId : id)
+    }
+
+    private func isGenerationCancelled(_ id: Int) -> Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return cancelledGenerationIds.contains(id)
     }
 
     // MARK: - Capability
@@ -256,53 +297,65 @@ public class LlamaCppPlugin: CAPPlugin, CAPBridgedPlugin {
         let user = call.getString("user") ?? ""
         let maxTokens = call.getInt("maxTokens") ?? 128
         let temperature = Float(call.getDouble("temperature") ?? 0.1)
-        stateQueue.async { [weak self] in
+        // Issue the id OUTSIDE the queue (cheap, lock-protected); the actual
+        // decode runs synchronously ON the serial inferenceQueue below, so
+        // overlapping generations are queued, never concurrent (D2 fix).
+        let generationId = nextGenerationId()
+        inferenceQueue.async { [weak self] in
             guard let self else { return call.reject("plugin deallocated") }
+            // `core` is ONLY ever accessed on inferenceQueue (loadModel /
+            // generate / dispose) — no cross-queue reads.
             guard let core = self.core else {
                 return call.reject("no native model loaded — call loadModel first", "MODEL_NOT_LOADED")
             }
-            // Superseding generation: abort the in-flight one first (AC-NLM-7).
-            self.generationTask?.cancel()
-            let task = Task.detached(priority: .userInitiated) { [weak self] in
-                do {
-                    let text = try core.generate(
-                        system: system,
-                        user: user,
-                        maxTokens: maxTokens,
-                        temperature: temperature,
-                        isCancelled: { Task.isCancelled }
-                    )
-                    if Task.isCancelled {
-                        call.reject("generation cancelled", "GENERATION_CANCELLED")
-                        return
-                    }
-                    call.resolve(["text": text])
-                } catch is CancellationError {
-                    call.reject("generation cancelled", "GENERATION_CANCELLED")
-                } catch {
-                    call.reject("generate failed: \(error.localizedDescription)")
-                }
-                _ = self // keeps self alive until the call resolves
+            // Already cancelled while queued (abort / supersede / dispose).
+            if self.isGenerationCancelled(generationId) {
+                return call.reject("generation cancelled", "GENERATION_CANCELLED")
             }
-            self.generationTask = task
+            do {
+                let text = try core.generate(
+                    system: system,
+                    user: user,
+                    maxTokens: maxTokens,
+                    temperature: temperature,
+                    isCancelled: { [weak self] in self?.isGenerationCancelled(generationId) ?? true }
+                )
+                if self.isGenerationCancelled(generationId) {
+                    // The result of a cancelled/abandoned generation never
+                    // reaches the caption (AC-NLM-7).
+                    call.reject("generation cancelled", "GENERATION_CANCELLED")
+                    return
+                }
+                call.resolve(["text": text])
+            } catch is CancellationError {
+                call.reject("generation cancelled", "GENERATION_CANCELLED")
+            } catch {
+                call.reject("generate failed: \(error.localizedDescription)")
+            }
         }
     }
 
     @objc func abort(_ call: CAPPluginCall) {
-        generationTask?.cancel()
+        // Flag-only (lock-protected, no queue hop): works while a generation
+        // is running OR queued; the loop polls the flag between tokens and
+        // frees the compute early (AC-NLM-7). Never waits behind a decode.
+        cancelGeneration(0)
         call.resolve(["aborted": true])
     }
 
     @objc func dispose(_ call: CAPPluginCall) {
-        stateQueue.async { [weak self] in
+        // Cancel the current generation first (flag — immediate), then hop to
+        // the serial queue: the unload runs AFTER any in-flight generation
+        // block finishes, so the context is never freed under a decode.
+        cancelGeneration(0)
+        inferenceQueue.async { [weak self] in
             guard let self else { return call.reject("plugin deallocated") }
-            self.generationTask?.cancel()
-            self.generationTask = nil
-            self.inferenceQueue.async { [weak self] in
-                self?.core?.unload()
-                self?.core = nil
-                call.resolve(["released": true])
-            }
+            self.cancelLock.lock()
+            self.cancelledGenerationIds.removeAll()
+            self.cancelLock.unlock()
+            self.core?.unload()
+            self.core = nil
+            call.resolve(["released": true])
         }
     }
 

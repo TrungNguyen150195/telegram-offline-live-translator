@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #69 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/69)
 - **Branch:** `feat/issue-69-google-learnings`
-- **Current Stage:** BA — specification READY, awaiting DEV pickup
+- **Current Stage:** DEV — implementation READY, awaiting QA pickup
 - **QA Retry Count:** 0 / 2
 
 ## BA Specification
@@ -83,10 +83,60 @@
 5. **OQ-5 — TTS across a rollover boundary (the flagged rule):** **Recommended default:** no special casing — TTS speaks every finalized translation exactly once via the unchanged `onTranslated` path, regardless of which side of the rollover boundary the segment finalized on (pinned by the AC-RO-5/AC-RO-8 tests). ASR and TTS are decoupled (the speaker queue never sees the rollover), so no boundary behavior is expected; if device QA (AC-RO-9) ever shows an audible artifact at the boundary, revisit with data — do not pre-build a workaround.
 
 ## Dev Implementation
-- **Root Cause / Design Approach:**
-- **Files Changed:**
-- **Tests Added & Executed:**
-- **GitHub PR:**
+**Scope:** Parts 1, 2, 3 implemented per this spec with the coordinator-RATIFIED defaults ((a) both flags ship OFF at merge; (b) the OQ-2 token-level garble heuristic; (c) no special TTS handling across rollover). Part 4 is NOT implemented (measurement-only; runs after AC-RO-9 device rollover verification — see AC-RE-3 deferral below).
+
+### Root Cause / Design Approach
+- **Part 1 (AC-QC):** a deterministic headless benchmark (`scripts/quality-curve/quality-curve.mjs`, CLI + exported pure functions) consuming a `StoredTranscript[]` dump (the exact `TranscriptsStore` shape). 10-min buckets indexed `floor((savedAt − t0) / 600_000)` off the EARLIEST valid `savedAt` — no `Date.now()`, no randomness, so two runs are byte-identical. Fragment rate reuses the pinned #51 `isFragmentFinal`/`wordCount` (imported from `scripts/asr-bench/wer.mjs`, which is untouched). Garble is the ratified OQ-2 reference-free token-level classifier over `normalizeForWer` output: (a) ≤2-char non-function-word tokens (small pinned de/en/vi function-word sets; unknown language ⇒ no exemptions, over-flag-safe), (b) digit junk / no-vowel junk (≥3 chars, Latin+Cyrillic vowel sets) / same-char repeats, (c) mixed scripts within one token (Cyrillic/CJK inside Latin — the #55 leak class), (d) 3rd+ occurrence of a consecutively repeated token. Framed as a RELATIVE slope signal, not an absolute quality number. Length ratios (`translatedText.length / text.length`) with the #49 outlier bounds 0.3/3.0, aggregated per bucket AND per pair; null/empty `translatedText` counted as the persistence canary. Empty buckets are EMITTED with zero/null metrics; invalid-`savedAt` entries land in an explicit `invalid` quarantine (never crash). Rates pinned to 4-decimal rounding.
+- **Part 2 (AC-RO):** the rollover lives in `AsrPipeline.requestRollover(reason)` — the public AC-RO-10 trigger seam (timer calls it with `'timer'`; an adaptive trigger can call it later with NO contract change). It swaps the engine for the SAME pair with NO `SWITCH_PAIR` dispatch and NO generation bump (a bump would stale-drop in-flight MT AND make `takeFragmentBuffer` discard the buffered fragment chain — the BA-verified decision). Sequence: (1) bounded finish-flush of the old engine's open partial via an OPTIONAL `AsrEngine.flush()` seam — `RealAsrEngine.flush()` reuses the EXISTING worker `finish` protocol byte-identically (posts `finish`, resolves when the worker's `final` reply has been dispatched through the still-wired callbacks; concurrent callers share one `finish`), so the flushed FINAL finalizes/translates/persists/speaks EXACTLY ONCE; on timeout (default `ROLLOVER_FLUSH_TIMEOUT_MS = 2_000`, injectable) the open partial is ABANDONED; (2) `dispose()` the old engine (worker terminated exactly once — #68/#49 no-accumulation); (3) create the new engine via the existing `getAsrEngine(pair, generation, callbacks)` dep — audio until `ready` buffers in the new engine's existing `pending` queue. Timer: ONE `setInterval` at `ROLLOVER_INTERVAL_MS = 600_000` (injectable), armed in start/resume/switchPair only when the flag is ON and phase is recording, with the arm-time pair/generation stale guard in the callback (AC-RO-7, the fragment-timer pattern); suspended on pause, cleared on stop/dispose; `rolloverInFlight` suppresses re-entry. Staleness across a rollover is bounded by ordering (post-flush pair/generation/engine-identity checks), NOT by generation — `isStale` stays false by design so in-flight MT completes. TTS: unchanged — `onTranslated` fires exactly once per finalized segment regardless of which side of the boundary it landed on (OQ-5, pinned by tests).
+- **Part 3 (AC-ST):** the constraint is honored literally — NO worker/protocol/event-semantics change. `mapTinyAsrEvents` gains the ADDITIVE `MappedPartial.stableText` (= `wordsToText(open)`; joined `text` unchanged) and `AsrCallbacks.onPartial` gains an ADDITIVE optional 4th param, forwarded by `RealAsrEngine`. The mask lives ONLY in the pipeline's PARTIAL dispatch: with the flag ON a partial caption renders the stable text; empty stable ⇒ the previously shown text is retained (nothing previously shown ⇒ no caption row and no wasted provisional pass — its result would drop against a missing caption); the FINAL always renders the full text through the existing id-keyed upsert. Provisional (streaming MT) translations are UNAFFECTED (AC-ST-5): they keep translating the FULL partial text. Engines without a split (MockAsrEngine, `undefined`) degrade to today's full-text rendering.
+
+### Files Changed
+- `scripts/quality-curve/quality-curve.mjs` (+ `.d.mts`, `README.md`) — NEW: the Part-1 benchmark (CLI + pure exports, imports the pinned `scripts/asr-bench/wer.mjs`, never edits it).
+- `tests/fixtures/quality-curve-dump.json` — NEW: committed fixture (4 buckets incl. one empty, 3 pairs, 1- and 4-word fragments + a 5-word non-fragment, garble positives/negatives, a low AND a high ratio outlier, an invalid-`savedAt` entry, null-translation entries, a 0-word entry).
+- `tests/fixtures/quality-curve-golden.json` — NEW: the pinned full report (byte-identical target).
+- `tests/quality-curve.test.ts` — NEW: 20 tests (classifier edge cases, bucketing rules, per-bucket metrics, golden byte-identity, determinism, CLI contract incl. exit-code-2 error paths).
+- `src/asr/rolloverFlag.ts` — NEW: `asr-rollover.v1` kill-switch (house llmFlag pattern; `VITE_ASR_ROLLOVER` build default OFF; throwing-storage safe).
+- `src/asr/stableTailFlag.ts` — NEW: `captions-stable-tail.v1` kill-switch (same pattern; `VITE_ASR_STABLE_TAIL` default OFF).
+- `src/asr/engine.ts` — `AsrCallbacks.onPartial` gains the optional `stableText` param; `AsrEngine` gains the OPTIONAL `flush?()` seam (engines may omit it).
+- `src/asr/real.ts` — `RealAsrEngine.flush()` (existing `finish` worker protocol, resolves on the `final` reply, multi-waiter safe, immediate when not ready/disposed); forwards `p.stableText` additively. Worker protocol byte-identical.
+- `src/asr/tinyasr.ts` — `MappedPartial.stableText` (additive, main-thread mapping only).
+- `src/asr/pipeline.ts` — rollover deps (`rollover`, `rolloverIntervalMs`, `rolloverFlushTimeoutMs`), `ROLLOVER_INTERVAL_MS`/`ROLLOVER_FLUSH_TIMEOUT_MS`, single rollover timer + `requestRollover` + `isRolloverInFlight()`, lifecycle hooks (start/pause/resume/stop/switchPair/dispose), `stableTail` dep + the PARTIAL mask in `handlePartial`.
+- `tests/asr-rollover.test.ts` — NEW: 23 tests covering the AC-RO-8 matrix.
+- `tests/stable-tail.test.ts` — NEW: 16 tests covering AC-ST-6.
+- `tests/real-asr.test.ts` — +3 tests: flush protocol wiring (finish → final reply → callbacks), immediate-resolve paths, concurrent-flush sharing.
+- `vitest.config.ts` — CI pins `VITE_ASR_ROLLOVER=off` + `VITE_ASR_STABLE_TAIL=off` (same pattern as #53).
+
+### Tests Added & Executed
+- Full suite: **54 test files, 687 tests, ALL PASSING** (625 pre-existing — zero regressions — plus 62 new: 20 quality-curve + 23 rollover + 16 stable-tail + 3 real-asr flush).
+- `npm run lint` clean; `npm run typecheck` (tsc --noEmit) clean; `npm run build` green.
+- Headless throughout: no device, no models, no network (vitest node env).
+
+### AC-QC-5 record — device dump path + the measured curve
+- **How to produce a device dump (OQ-3 default):** no export transport was built (per the constraint: no production export UI). Use the dev/diag console snippet on the device WebInspector against the app's WebView — it reassembles the chunked store into the dump shape:
+  ```js
+  JSON.stringify(Object.keys(localStorage).filter(k => k.startsWith('transcripts.v1.chunk.'))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .flatMap(k => JSON.parse(localStorage[k])), null, 0)
+  ```
+  (legacy single-key fallback: parse `transcripts.v1` the same way). Pipe the output to a `dump.json` and run the script above.
+- **Measured curve:** PENDING — no real long-session dump exists yet (QA owns the device run per AC-RO-9). The trigger: run the snippet on a ≥20-min session, commit the dump under `scripts/quality-curve/dumps/`, run the script, and record the bucket rows here. The degradation claim (and later the flattening) becomes numbers at that point. Part 2's verification re-runs this script on post-rollover transcripts and compares curves here.
+
+### AC-RO-10 + AC-RE-3 decisions (recorded)
+- **Adaptive trigger: DEFERRED** (BA decision ratified). The seam exists: `requestRollover(reason)` is public and the timer is one of its callers; a follow-up adds a `shouldRollover`-style caller with NO contract change. v1 ships timer-only.
+- **Part 4 (AC-RE): DEFERRED by sequencing** — it runs only after AC-RO-9 device verification produces healthy-session transcripts. No experiment code was implemented; the hook point is trivial and already exists (the Part-1 dump + `harness_v8_pair`/`harness_v9_numbered` + `guard_pair_experiment.py` consume transcript files, no product-code change needed). Owner: QA/coordinator post-AC-RO-9; decision rule AC-RE-2 stands as written.
+
+### Flag defaults at merge (ratified by the coordinator)
+- `asr-rollover.v1` — **OFF** at merge (build default `VITE_ASR_ROLLOVER` off); flip ON after AC-RO-9 device QA.
+- `captions-stable-tail.v1` — **OFF** at merge (build default `VITE_ASR_STABLE_TAIL` off); flip ON after stable-tail device QA.
+- Deviation from the BA defaults: none. One documented nuance: flipping `asr-rollover.v1` from off→on MID-session (after start) takes effect at the next start/resume/switchPair (no timer is armed while the flag reads off — AC-RO-1's "NO timer is armed" was honored literally); a build-default flip (the ratified path) is unaffected.
+
+### Known limitations (documented, no silent overclaim)
+- The curve measures ASR-visible degradation + translation-shape drift, NOT MT failure rate (AC-QC-6: MT failures are never persisted; buffered-never-merged fragments persist only via their merge; partials never persist; no LLM retry markers).
+- `savedAt` bucketing distorts under a mid-session wall-clock change (DST/manual adjust) — accepted for v1, documented in the script header.
+- During a rollover's bounded flush wait, audio fed to the old engine is dropped by the old worker (its session was already finished) — the bounded documented window of AC-RO-4; audio resumes via the new engine's `pending` queue.
+
+### GitHub PR
+- https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/70 — "[#69] Quality-over-time benchmark + silent ASR rollover + stable-tail captions" (DRAFT → READY, "Closes #69")
 
 ## QA Verification
 - **Verdict:** PENDING

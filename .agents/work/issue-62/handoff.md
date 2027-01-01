@@ -43,6 +43,20 @@ None — the issue's decided business rule (different-missing-pack override supe
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/63
 - **QA Verification:** FAIL — rounds 1 (d9f7011), 2 (38b5c2c), 3 (85242f8) all FAIL; retry budget exhausted, **escalated to human**. See `## QA Verification` below.
 
+### Round 4 / one-shot (post-escalation human-directed fix, commit 60ddd2a)
+
+- **Scope (exactly as QA specified — nothing more):** `src/app/App.tsx` `applyLlmPackOverride` missing-pack branch + one new test file.
+- **Fix:** BOTH halves of DEFECT-4 now ship TOGETHER in the missing-pack branch, in this order, before `void maybeOfferNativeLlm(currentPair)`:
+  1. `setNativeLlmOffer(null); nativeLlmOfferRef.current = null;` — banner teardown (the half round 3 deleted), unblocking the `nativeLlmOfferRef.current` early-return at the top of `maybeOfferNativeLlm` (`App.tsx:352`).
+  2. `nativeLlmOfferGuardRef.current.resetForPackChange(requiredLlmMtPackId());` — guard reset (the half round 2 deleted), kept from 85242f8.
+- **Non-regression spot-checks (unchanged, verified in the diff):** the `!download` render gate is still ABSENT from the offer banner JSX (`{nativeLlmOffer && (`), and `installNativeLlm` still starts with the `if (downloadRef.current) return;` in-flight guard (F-5 fix intact).
+- **Regression test added (F-1/F-3 closed):** `tests/llm-offer-banner.test.tsx` — happy-dom, real `App` component (same stubbing pattern as `tests/model-picker.test.tsx`: TranslationBridge mock, Telegram/audio/caches stubs, fetch manifest stub that includes the two LLM entries with bytes/sha read from the REAL committed `public/models/manifest.json`), plus a `FakeLlamaBridge` injected via `setLlamaCppBridgeForTests` so the #49 offer preconditions hold. ONE test:
+  - `AC-1/AC-4: 1.7B banner visible + 4B missing -> selecting Qwen3 4B leaves EXACTLY ONE banner showing the MANIFEST 4B bytes`
+  - Flow: de->vi pair switch (consent → install) → Start → the #49 session-start offer fires for the missing 1.7B pack (banner `~1.2 GB` = manifest bytes 1282439328) → select `Qwen3 4B` → assert exactly ONE `on-device LLM engine` banner remains and it shows `~2.3 GB` — derived from the manifest value (2497280256), never hardcoded.
+- **Pre-fix proof:** at head `dc1b3cf` (app code = 85242f8) the test FAILS at the defect: `timeout waiting for single 4B offer banner (~2.3 GB; manifest bytes 2497280256)` — the stale 1.7B banner (`~1.2 GB`) is still rendered and no 4B banner ever appears (the live session, visible banner, and picker click all succeeded before the assertion). Post-fix (60ddd2a): PASS.
+- **Gates (fresh run, this commit):** `npm test` — 49 files / 604 tests PASS (was 48/603; +1 file/+1 test); `npm run lint` PASS; `npm run typecheck` PASS; `npm run build` PASS (vite, ~12 s).
+- **Files changed in 60ddd2a:** `src/app/App.tsx` (+11/−5 incl. comment rework), `tests/llm-offer-banner.test.tsx` (new, +274).
+
 ## QA Verification
 - **Status:** FAIL (round 2 — rework commit 38b5c2c incomplete; a NEW AC-2 regression was introduced)
 - **Reviewed:** PR #63, branch `fix/issue-62-override-offer`, verdict against `git diff origin/main...HEAD` (commits 638d160 + 734bf39), commit 3535d34 BA spec (READY).

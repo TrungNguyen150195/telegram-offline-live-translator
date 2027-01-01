@@ -41,4 +41,56 @@ None — the issue's decided business rule (different-missing-pack override supe
 - **Files Changed:** `src/app/nativeLlmOffer.ts` (pack-aware guard + resetForPackChange), `src/app/App.tsx` (missing-pack branch resets the guard before re-offering), `tests/native-llm-offer.test.ts` (+4 cases: pack change resets both flags, same-pack dismissal holds, 4B override after 1.7B shown, 1.7B → 4B re-offer after dismissal).
 - **Tests Added & Executed:** `npx vitest run tests/native-llm-offer.test.ts` — 21/21 pass; full suite `npm test` — 48 files / 603 tests green; `npm run typecheck`, `npm run lint`, `npm run build` all clean.
 - **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/63
-- **QA Verification:** pending (stage QA)
+- **QA Verification:** FAIL — see `## QA Verification` below (AC-4 defect; QA retry 0/2 consumed by this round).
+
+## QA Verification
+- **Status:** FAIL
+- **Reviewed:** PR #63, branch `fix/issue-62-override-offer`, verdict against `git diff origin/main...HEAD` (commits 638d160 + 734bf39), commit 3535d34 BA spec (READY).
+- **Scope check:** diff touches only `src/app/nativeLlmOffer.ts` (+21/−1), `src/app/App.tsx` (+16/−2), `tests/native-llm-offer.test.ts` (+24), and this handoff. No out-of-scope files; `setLlmMtPackOverride` exactly-once seam, #44 instant start, download pipeline, pair-switching (AC-8) untouched. In scope.
+
+### Acceptance Criteria Matrix
+| AC | Verdict | Evidence |
+|----|---------|----------|
+| AC-1 (shown-1.7B → override 4B) | **FAIL** (banner-visible variant) | Guard reset works (`App.tsx:409-411`), but the re-offer is blocked — see DEFECT-1. The offer for the 4B pack never fires while the stale 1.7B banner is visible, so no 4B banner (bytes/sha from the manifest) is ever rendered in the AC-1 precondition state (`offerShown === true` with the banner still up). Passes only in the dismissed / failed-install variants. |
+| AC-2 (dismissed-1.7B → override 4B) | **PASS** | `dismissNativeLlmOffer` (`App.tsx:373-376`) clears the banner state, so on override `nativeLlmOfferRef.current` is null, `resetForPackChange('llm-qwen3-4b-q4')` clears offered+dismissed (`lastOfferedPackId 'llm-qwen3-1.7b-q4' ≠ 'llm-qwen3-4b-q4'`), and `maybeOfferNativeLlm` re-fires for 4B. Dismissal suppresses only same-pack re-offers (unit test 2). |
+| AC-3 (override back to installed default) | **PASS** | Pack-available branch (`App.tsx:418-425`) unchanged by this diff: `selectEngines` → `rebuildEngineContext` → `switchPair`; `maybeOfferNativeLlm` is never called on that path, so no offer fires; resolution-unchanged early return (`App.tsx:397`) and `!pipelineRef.current` early return preserved. |
+| AC-4 (stale banner replaced) | **FAIL** | DEFECT-1 — exactly the scenario the AC names: banner visible → override → the stale 1.7B banner is neither replaced nor cleared; no 4B banner appears. |
+| AC-5 (#49 non-regression, no override) | **PASS** | Session-start offer path (`App.tsx:748-750`), pair-switch re-evaluation (`App.tsx:828-830`), `shouldOfferNativeLlm` decision, session-scoped `dismiss()` and `resetForRetry()` are byte-unchanged; `markOffered(packId?)` is backward-compatible (optional arg, behavior identical when the pack id is recorded). Full suite green. |
+
+Same-pack edge (no re-offer spam): PASS — `applyLlmPackOverride` early-returns on unchanged resolution (`App.tsx:397`), and `resetForPackChange` is a no-op when the id matches (`nativeLlmOffer.ts:106-113`, unit test 2). Symmetric "back to default, default missing" edge resolves per the decided rule.
+
+### Regression Check (fresh gates, this QA run)
+- `npm test` — **PASS**: 48 test files / 603 tests, 0 failures (~2.6 s).
+- `npm run lint` — **PASS** (eslint, exit 0).
+- `npm run typecheck` — **PASS** (tsc --noEmit, exit 0).
+- `npm run build` — **PASS** (vite build, exit 0, ~12 s).
+
+### Defects Found
+
+**DEFECT-1 (AC-1 banner-visible variant + AC-4): stale offer banner blocks the override re-offer — banner never replaced.**
+
+- *Steps to reproduce (device/code path):*
+  1. Live de<->vi session; 1.7B pack missing; #49 session-start offer fires → `markOffered('llm-qwen3-1.7b-q4')`, `setNativeLlmOffer({bytes: <1.7B>})` (`App.tsx:368-369`) → 1.7B banner visible, `nativeLlmOfferRef.current` truthy (`App.tsx:166-167`).
+  2. User selects `Qwen3 4B` → `applyLlmPackOverride('llm-qwen3-4b-q4')` → 4B not installed → missing-pack branch (`App.tsx:402-416`).
+- *Expected (AC-4):* exactly ONE banner, describing the 4B pack; the stale 1.7B banner replaced.
+- *Actual:* `resetForPackChange('llm-qwen3-4b-q4')` resets the guard (offered/dismissed cleared, `lastOfferedPackId='llm-qwen3-4b-q4'`), but the subsequent `void maybeOfferNativeLlm(currentPair)` **early-returns at `App.tsx:352`** on `nativeLlmOfferRef.current` (the still-visible 1.7B banner). No 4B offer fires; the stale 1.7B banner persists (nothing on the override path ever calls `setNativeLlmOffer(null)`); no pair-switch or timer can clear it (all `maybeOfferNativeLlm` callers hit the same ref guard).
+- *Secondary corruption:* after the blocked reset the guard is `offered=false, lastOfferedPackId='llm-qwen3-4b-q4'` while a 1.7B banner is visible; if the user dismisses that stale 1.7B banner, `dismiss()` marks **the 4B pack** dismissed for the session — a 1.7B-banner dismissal suppresses the 4B offer state.
+- *Why the suite is green:* the 2 added unit tests exercise `NativeLlmOfferGuard` in isolation; no test drives the App's override path with a visible banner (the exact interaction DEFECT-1 lives in). The BA Fix Direction explicitly required "the App's maybeOfferNativeLlm must also clear/replace `nativeLlmOfferRef.current` when re-offering" — not implemented.
+- *Key snippet (`src/app/App.tsx:350-352` vs `409-413`):*
+  ```
+  if (!guard.canOffer() || guard.offerShown || nativeLlmOfferRef.current || downloadRef.current) return;  // <-- blocks the re-offer
+  ...
+  if (nativeLlmOfferGuardRef.current.offerShown) {
+    nativeLlmOfferGuardRef.current.resetForPackChange(packId);
+    void maybeOfferNativeLlm(currentPair);  // no-op while the stale banner is visible
+  ```
+- *Suggested fix direction (for DEV):* in the missing-pack branch, clear the visible banner (`setNativeLlmOffer(null)`) before/alongside `resetForPackChange`, or replace the banner's bytes directly from the manifest entry for the newly resolved pack; keep the same-pack no-op.
+- *Verification note:* a runtime App-level repro test was prepared but file creation was denied by the approval policy (QA not authorized to add tests this round); the defect is established by exact code-path trace of the shipped diff (all referenced lines verified at commit 734bf39). The rejected runtime check remains the recommended first regression test for the fix.
+
+### Other Findings (non-blocking)
+- **F-1:** Dev Implementation claims "+4 cases" in `tests/native-llm-offer.test.ts`; the diff adds **2** (pack-change resets both flags; same-pack dismissal holds). Handoff bookkeeping inaccurate.
+- **F-2 (fragility, current behavior correct):** `App.tsx:410` passes the override *selection* (`packId`, `string|null`) to `resetForPackChange`, while `lastOfferedPackId` stores the *resolved* id. For non-null overrides resolved === selection, so the comparison is correct; for `null` (back to default) the mismatch against a non-null `lastOfferedPackId` produces the spec-mandated symmetric re-offer — correct per the BA edge case, but only because `lastOfferedPackId` is never null in app usage. Comparing against `requiredLlmMtPackId()` would be more robust.
+- **F-3:** The new unit tests assert the guard semantics well (both flags reset on pack change; same-pack dismissal holds) but, per DEFECT-1, do not cover the App-level banner interaction where the AC-4 failure resides.
+
+### Verdict
+**FAIL** — DEFECT-1 must be fixed (banner replacement on pack-change re-offer) before re-verification; recommend adding an App-level regression test for the visible-banner → override flow alongside the fix. All four fresh gates are green; no regressions detected outside the defect scope.

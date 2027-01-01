@@ -11,6 +11,7 @@
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { isLlmPair, requiredPackIds, requiredPackIdsForLlm, requiredLlmMtPackId } from '../models/packIds';
+import { parsePair } from '../shared/languages';
 import { assetUrl } from '../shared/assetUrl';
 import { nativeBridgeSupported } from '../mt/native/nativeEngine';
 import { nativeLlmPackAvailable } from '../models/nativePersist';
@@ -231,6 +232,47 @@ export async function selectEngineMode(
 ): Promise<SelectionResult> {
   const llm = await selectLlmEngine(store, pair, opts);
   if (llm) return llm;
+
+  // ---------------------------------------------------------------------------
+  // Issue #73: de<->vi must never hard-fail on the Bergamot pivot legs when a
+  // viable PACKLESS engine (the Apple TranslationBridge, zero downloads)
+  // exists. With the LLM path off (or the LLM pack unavailable), the pivot
+  // legs are OPTIONAL (#67 skip semantics): used when BOTH are cached,
+  // skipped — no download attempt, no error — otherwise, with the Apple
+  // bridge serving the pair directly.
+  // ---------------------------------------------------------------------------
+  if (isLlmPair(pair)) {
+    const { from, to } = parsePair(pair);
+    const asrId = `tinyasr-${from}`;
+    const legs = [`bergamot-${from}-en`, `bergamot-en-${to}`];
+    // Cache-only reads: a load here NEVER downloads; a corrupt entry counts
+    // as missing (it is evicted by the failed load, so a later retry heals).
+    const loadOk = async (id: string): Promise<boolean> => {
+      try {
+        return !!(await store.load(id));
+      } catch {
+        return false;
+      }
+    };
+    const asrOk = await loadOk(asrId);
+    const legsOk = [await loadOk(legs[0]), await loadOk(legs[1])];
+    if (asrOk && legsOk.every(Boolean)) {
+      // Both pivot legs cached -> Bergamot stays the engine (unchanged #2
+      // selection for a fully cached de<->vi pair).
+      const runtimeOk = await opts.probeRuntime();
+      return runtimeOk ? { mode: 'real', missingPacks: [] } : { mode: 'mock', missingPacks: [] };
+    }
+    // Legs not BOTH cached -> skip them (no download attempt, no error) and
+    // let the packless Apple bridge serve the pair directly.
+    const probeNative = opts.probeNative ?? nativeBridgeSupported;
+    if (asrOk && (await probeNative())) {
+      return { mode: 'real', missingPacks: [], mtEngine: 'native' };
+    }
+    // No viable packless engine: the legacy hard requirement stands (AC-15) —
+    // the switch gate refuses with the full missing-pack list.
+    const missingPacks = [...(asrOk ? [] : [asrId]), ...legs.filter((_, i) => !legsOk[i])];
+    return { mode: 'mock', missingPacks };
+  }
 
   const missingPacks: string[] = [];
   for (const id of requiredPackIds(pair)) {

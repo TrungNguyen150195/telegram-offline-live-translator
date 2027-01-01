@@ -314,18 +314,19 @@ export function App() {
   // Issue #44: the LLM path applies to de<->vi pairs when the flag allows it;
   // the pack-id derivation follows the path (LLM pack INSTEAD of the two
   // Bergamot pivot legs — AC-LLM-6).
+  // Issue #73: for de<->vi pairs the REQUIRED set is tinyasr-<from> ONLY in
+  // BOTH flag states — the Bergamot pivot legs are OPTIONAL (used when both
+  // are cached, skipped without a download attempt or error otherwise; the
+  // Apple TranslationBridge serves the pair packless), and the LLM pack
+  // arrives through the #49 offer banner, never the blocking gate. en pairs
+  // keep the full Bergamot requirement (Bergamot IS the engine there).
   function packIdsForPair(target: LangPair): string[] {
-    // Issue #44 device QA (Option A): the system translation engine serves
-    // de<->vi without any pack download — require only the ASR pack; the
-    // Bergamot/LLM packs download on demand only if the native path is
-    // unavailable (feature-flagged opt-out via ?nonative=1 keeps the old set).
     try {
-      const isLlm = isLlmPair(target);
-      if (isLlm || typeof sessionStorage === 'undefined' || !sessionStorage.getItem('diag-nonative')) {
-        if (isLlm) {
-          // Native/system path serves de<->vi with zero packs; ASR pack only.
-          return [`tinyasr-${parsePair(target).from}`];
-        }
+      if (isLlmPair(target)) {
+        // de<->vi: the packless engine chain needs only the ASR pack.
+        return [`tinyasr-${parsePair(target).from}`];
+      }
+      if (typeof sessionStorage === 'undefined' || !sessionStorage.getItem('diag-nonative')) {
         return requiredPackIds(target);
       }
     } catch { /* storage unavailable -> keep the full requirement */ }
@@ -529,6 +530,7 @@ export function App() {
       store: new ModelStore(new IndexedDbPackCache()),
       onEngineError: setEngineError,
       mtEngineKind: selection.mtEngine,
+      llmMtEnabled: llmMtForPair(fallbackPair), // #73: flag-off -> Apple-direct chain for 'native'
       onMtEngineChange: (label) => {
         setMtEngineLabel(label);
         // `fallbackPair` (not the stale `pair` state): the fallback fires
@@ -724,6 +726,7 @@ export function App() {
       store: engineStore,
       onEngineError: (message) => setEngineError(message),
       mtEngineKind: selection.mtEngine,
+      llmMtEnabled: llmMtForPair(pair), // #73: flag-off -> Apple-direct chain for 'native'
       onMtEngineChange: (label) => {
         setMtEngineLabel(label);
         if (label === 'Bergamot') {

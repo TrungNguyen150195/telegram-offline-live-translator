@@ -63,6 +63,8 @@ export class RealAsrEngine implements AsrEngine {
   private loadStarted = false;
   private segmentId = nextSegmentId();
   private readonly now: () => number;
+  /** Resolves the in-flight flush() callers when the worker's `final` reply lands. */
+  private pendingFlushes: Array<() => void> = [];
 
   constructor(language: Lang, cb: AsrCallbacks, deps: RealAsrDeps) {
     this.language = language;
@@ -133,9 +135,29 @@ export class RealAsrEngine implements AsrEngine {
     if (this.ready) this.worker.postMessage({ type: 'reset' });
   }
 
+  /**
+   * Issue #69 Part 2 (AC-RO-4): flush the open segment via the EXISTING
+   * worker `finish` protocol (no protocol change) and resolve when the
+   * worker's flushed `final` reply has been mapped + dispatched to the
+   * callbacks. The pipeline bounds the wait (rollover); an engine that was
+   * never ready (or is already disposed) has no open segment and resolves
+   * immediately. The flushed finals flow through the SAME still-wired
+   * callbacks — they finalize/translate/persist/speak exactly once.
+   * Concurrent flush callers share the one `finish` (all waiters resolve).
+   */
+  flush(): Promise<void> {
+    if (this.disposed || !this.ready) return Promise.resolve();
+    const done = new Promise<void>((resolve) => {
+      this.pendingFlushes.push(resolve);
+    });
+    if (this.pendingFlushes.length === 1) this.worker.postMessage({ type: 'finish' });
+    return done;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingFlushes = [];
     this.pending.length = 0;
     this.worker.onmessage = null;
     this.worker.postMessage({ type: 'finish' });
@@ -153,7 +175,9 @@ export class RealAsrEngine implements AsrEngine {
       case 'final': {
         const mapped = mapTinyAsrEvents(msg.events);
         for (const p of mapped.partials) {
-          this.cb.onPartial(this.segmentId, p.text, this.now());
+          // Issue #69 Part 3 (AC-ST-2): the stable/unstable split travels
+          // ADDITIVELY — engines/consumers that ignore it are unchanged.
+          this.cb.onPartial(this.segmentId, p.text, this.now(), p.stableText);
         }
         for (const f of mapped.finals) {
           // Issue #53: forwarded AS REPORTED (null when the words carried no
@@ -161,6 +185,14 @@ export class RealAsrEngine implements AsrEngine {
           // "unknown", not a mixed-clock now() fallback.
           this.cb.onFinal(this.segmentId, f.text, f.startMs, f.endMs);
           this.segmentId = nextSegmentId();
+        }
+        // Issue #69 Part 2: a `final` message is the worker's reply to the
+        // flush (`finish`) — release the bounded rollover wait. The flushed
+        // finals above were already dispatched through the callbacks.
+        if (msg.type === 'final' && this.pendingFlushes.length > 0) {
+          const waiters = this.pendingFlushes;
+          this.pendingFlushes = [];
+          for (const resolve of waiters) resolve();
         }
         break;
       }

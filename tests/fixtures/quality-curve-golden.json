@@ -1,0 +1,175 @@
+{
+  "schema": "quality-curve.v1",
+  "bucketMinutes": 10,
+  "ratePrecision": 4,
+  "t0": 1700000000000,
+  "entryCount": 12,
+  "validEntryCount": 11,
+  "invalidEntryCount": 1,
+  "invalidIds": [
+    "e06"
+  ],
+  "buckets": [
+    {
+      "index": 0,
+      "startOffsetMinutes": 0,
+      "segmentCount": 5,
+      "zeroWordCount": 0,
+      "meanWords": 5.6,
+      "medianWords": 5,
+      "fragmentCount": 2,
+      "fragmentRate": 0.4,
+      "garbleSignatures": 1,
+      "garbleRate": 0.2,
+      "lengthRatio": {
+        "mean": 0.7402,
+        "median": 0.9459,
+        "outlierCount": 1,
+        "byPair": {
+          "de->en": {
+            "count": 3,
+            "mean": 0.964,
+            "median": 1,
+            "outlierCount": 0
+          },
+          "de->vi": {
+            "count": 1,
+            "mean": 0.069,
+            "median": 0.069,
+            "outlierCount": 1
+          }
+        }
+      },
+      "nullTranslations": 1,
+      "empty": false
+    },
+    {
+      "index": 1,
+      "startOffsetMinutes": 10,
+      "segmentCount": 3,
+      "zeroWordCount": 0,
+      "meanWords": 3,
+      "medianWords": 2,
+      "fragmentCount": 2,
+      "fragmentRate": 0.6667,
+      "garbleSignatures": 0,
+      "garbleRate": 0,
+      "lengthRatio": {
+        "mean": 12.5774,
+        "median": 1.7,
+        "outlierCount": 1,
+        "byPair": {
+          "de->vi": {
+            "count": 1,
+            "mean": 1.7,
+            "median": 1.7,
+            "outlierCount": 0
+          },
+          "en->de": {
+            "count": 2,
+            "mean": 18.0161,
+            "median": 18.0161,
+            "outlierCount": 1
+          }
+        }
+      },
+      "nullTranslations": 0,
+      "empty": false
+    },
+    {
+      "index": 2,
+      "startOffsetMinutes": 20,
+      "segmentCount": 0,
+      "zeroWordCount": 0,
+      "meanWords": null,
+      "medianWords": null,
+      "fragmentCount": 0,
+      "fragmentRate": null,
+      "garbleSignatures": 0,
+      "garbleRate": null,
+      "lengthRatio": {
+        "mean": null,
+        "median": null,
+        "outlierCount": 0,
+        "byPair": {}
+      },
+      "nullTranslations": 0,
+      "empty": true
+    },
+    {
+      "index": 3,
+      "startOffsetMinutes": 30,
+      "segmentCount": 3,
+      "zeroWordCount": 1,
+      "meanWords": 2.3333,
+      "medianWords": 1,
+      "fragmentCount": 1,
+      "fragmentRate": 0.3333,
+      "garbleSignatures": 0,
+      "garbleRate": 0,
+      "lengthRatio": {
+        "mean": 0.9444,
+        "median": 0.9444,
+        "outlierCount": 0,
+        "byPair": {
+          "de->en": {
+            "count": 1,
+            "mean": 0.8889,
+            "median": 0.8889,
+            "outlierCount": 0
+          },
+          "de->vi": {
+            "count": 1,
+            "mean": 1,
+            "median": 1,
+            "outlierCount": 0
+          }
+        }
+      },
+      "nullTranslations": 1,
+      "empty": false
+    }
+  ],
+  "summary": {
+    "bucketCount": 4,
+    "segmentCount": 11,
+    "zeroWordCount": 1,
+    "meanWords": 4,
+    "medianWords": 4,
+    "fragmentCount": 5,
+    "fragmentRate": 0.4545,
+    "garbleSignatures": 1,
+    "garbleRate": 0.0909,
+    "lengthRatio": {
+      "mean": 4.7313,
+      "median": 1,
+      "outlierCount": 2,
+      "byPair": {
+        "de->en": {
+          "count": 4,
+          "mean": 0.9452,
+          "median": 0.9459,
+          "outlierCount": 0
+        },
+        "de->vi": {
+          "count": 3,
+          "mean": 0.923,
+          "median": 1,
+          "outlierCount": 1
+        },
+        "en->de": {
+          "count": 2,
+          "mean": 18.0161,
+          "median": 18.0161,
+          "outlierCount": 1
+        }
+      }
+    },
+    "nullTranslations": 2,
+    "pairs": [
+      "de->en",
+      "de->vi",
+      "en->de"
+    ]
+  }
+}

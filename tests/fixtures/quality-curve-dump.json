@@ -1,0 +1,85 @@
+[
+  {
+    "id": "e01",
+    "pair": "de->en",
+    "text": "Guten Morgen zusammen wie geht es dir",
+    "translatedText": "Good morning everyone how are you",
+    "savedAt": 1700000000000
+  },
+  {
+    "id": "e02",
+    "pair": "de->en",
+    "text": "Und.",
+    "translatedText": "And.",
+    "savedAt": 1700000001000
+  },
+  {
+    "id": "e03",
+    "pair": "de->en",
+    "text": "die уоu Dinge von gestern",
+    "translatedText": "the things from yesterday",
+    "savedAt": 1700000002000
+  },
+  {
+    "id": "e04",
+    "pair": "de->vi",
+    "text": "Ich habe gestern mit Anna gesprochen und wir waren im Kino",
+    "translatedText": "Kino",
+    "savedAt": 1700000003000
+  },
+  {
+    "id": "e05",
+    "pair": "de->vi",
+    "text": "Noch ein paar heute",
+    "translatedText": null,
+    "savedAt": 1700000004000
+  },
+  {
+    "id": "e06",
+    "pair": "de->en",
+    "text": "Ohne Zeitstempel",
+    "translatedText": "No timestamp"
+  },
+  {
+    "id": "e07",
+    "pair": "en->de",
+    "text": "I will see you tomorrow morning",
+    "translatedText": "Ich werde dich morgen früh sehen",
+    "savedAt": 1700000601000
+  },
+  {
+    "id": "e08",
+    "pair": "en->de",
+    "text": "OK",
+    "translatedText": "Ja, das ist genau das, was ich die ganze Zeit gesagt habe, mein Freund",
+    "savedAt": 1700000602000
+  },
+  {
+    "id": "e09",
+    "pair": "de->vi",
+    "text": "hallo welt",
+    "translatedText": "xin chào thế giới",
+    "savedAt": 1700000603000
+  },
+  {
+    "id": "e10",
+    "pair": "de->en",
+    "text": "Das war ein sehr langer Tag",
+    "translatedText": "That was a very long day",
+    "savedAt": 1700001801000
+  },
+  {
+    "id": "e11",
+    "pair": "de->vi",
+    "text": "Super.",
+    "translatedText": "Tuyệt.",
+    "savedAt": 1700001802000
+  },
+  {
+    "id": "e12",
+    "pair": "de->en",
+    "text": "",
+    "translatedText": "",
+    "savedAt": 1700001803000
+  }
+]

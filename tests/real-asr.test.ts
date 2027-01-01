@@ -164,6 +164,44 @@ describe('RealAsrEngine (TinyASR integration, worker mocked)', () => {
     worker.emit({ type: 'ready' });
     expect(worker.sent.filter((s) => (s.msg as { type: string }).type === 'audio')).toHaveLength(0);
   });
+
+  // Issue #69 Part 2 (AC-RO-4): the rollover flush reuses the EXISTING
+  // `finish` worker protocol — the protocol itself is untouched.
+  it('flush posts the existing `finish` message and resolves on the worker `final` reply', async () => {
+    const { worker, engine, finals } = setup();
+    worker.emit({ type: 'ready' });
+    const flushed = engine.flush();
+    const finishMsgs = worker.sent.filter((s) => (s.msg as { type: string }).type === 'finish');
+    expect(finishMsgs).toHaveLength(1);
+    let settled = false;
+    void flushed.then(() => {
+      settled = true;
+    });
+    worker.emit({ type: 'final', events: [{ type: 'commit', words: [{ text: 'offen' }] }] });
+    await flushed;
+    expect(settled).toBe(true);
+    expect(finals).toHaveLength(1); // the flushed final went through the callbacks
+  });
+
+  it('flush resolves immediately when not ready or already disposed (no open segment)', async () => {
+    const { worker, engine } = setup();
+    await engine.flush(); // never ready: nothing posted, nothing awaited
+    expect(worker.sent.filter((s) => (s.msg as { type: string }).type === 'finish')).toHaveLength(0);
+    engine.dispose();
+    await engine.flush(); // disposed: no-op
+    expect(worker.terminated).toBe(true);
+  });
+
+  it('concurrent flush callers share ONE `finish` and all resolve on the reply', async () => {
+    const { worker, engine } = setup();
+    worker.emit({ type: 'ready' });
+    const first = engine.flush();
+    const second = engine.flush();
+    expect(worker.sent.filter((s) => (s.msg as { type: string }).type === 'finish')).toHaveLength(1);
+    worker.emit({ type: 'final', events: [] });
+    // an empty final emits nothing; the waiters still resolve on the message
+    await Promise.all([first, second]);
+  });
 });
 
 describe('tinyasr mapping helpers', () => {

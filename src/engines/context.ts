@@ -66,6 +66,15 @@ export interface EngineContextOptions {
   mtEngineKind?: LlmEngineKind;
   /** #44: fires when the ACTIVE MT engine label changes (LLM kind, fallback). */
   onMtEngineChange?: (label: string) => void;
+  /**
+   * Issue #73: whether the LLM MT path is enabled (the llm-mt.v1 flag, as
+   * resolved by the App's llmMtForPair). When FALSE, a 'native' selection
+   * routes to the Apple-direct chain and the LLM runtimes are NEVER booted
+   * (the selector only returns 'native' without an LLM kind when the LLM
+   * path is off or its pack is unusable); when true/undefined the #67
+   * LLM-first chain applies unchanged.
+   */
+  llmMtEnabled?: boolean;
   /** Injectable worker factories + asset urls (tests); defaults use Vite/assetUrl. */
   createAsrWorker?: AsrWorkerFactory;
   createMtWorker?: MtWorkerFactory;
@@ -231,6 +240,29 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // Issue #73: the flag-off Apple-direct chain. When the selector picked the
+  // Apple bridge for a de<->vi pair (mtEngineKind 'native' — the pivot legs
+  // were not both cached and/or the LLM path is off), the LLM runtimes must
+  // NEVER boot: Apple primary -> Bergamot fallback (the fallback can only
+  // serve when the legs happen to be cached, e.g. the #49 flag-on demotion).
+  // Same #67 wrapper semantics: visible fallback, #65 honest badge recovery.
+  // ---------------------------------------------------------------------------
+  const createAppleDirectEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new NativeMtEngine(),
+      createFallback: () => createBergamot(),
+      onFallback: (reason) => {
+        opts.onMtEngineChange?.('Bergamot');
+        opts.onEngineError?.(`Apple bridge unavailable (${reason}) — switched to Bergamot.`);
+      },
+      // Issue #65: the Apple bridge SERVING an op is the truth about the
+      // active engine — correct any stale fallback label.
+      onPrimaryActive: () => {
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS.native);
+      },
+    });
+
   /** Tier 3: wllama WebGPU (same runtime as today's 'llm-webgpu' flavor). */
   const createWllamaWebEngine = (): FallbackMtEngine =>
     new FallbackMtEngine({
@@ -364,7 +396,16 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
           bergamotEngine.dispose();
           bergamotEngine = null;
         }
-        if (!llmFallbackEngine) llmFallbackEngine = nativeLlmKind ? createLlamaNativeEngine() : createLlmFirstEngine();
+        if (!llmFallbackEngine) {
+          llmFallbackEngine = nativeLlmKind
+            ? createLlamaNativeEngine()
+            : // Issue #73: with the LLM flag OFF, a 'native' selection means
+              // the selector explicitly chose the Apple bridge — never boot
+              // the LLM runtime chain for it.
+              mtEngineKind === 'native' && opts.llmMtEnabled === false
+              ? createAppleDirectEngine()
+              : createLlmFirstEngine();
+        }
         lastMtRoute = 'llm';
         await llmFallbackEngine.loadPair(pair);
         return llmFallbackEngine;

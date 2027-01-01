@@ -2,7 +2,7 @@
 - **Type:** Requirement
 - **Issue:** #60 (https://github.com/TrungNguyen150195/telegram-offline-live-translator/issues/60)
 - **Branch:** `feat/issue-60-4b-picker`
-- **Current Stage:** BA
+- **Current Stage:** Dev — ready for QA
 
 ## BA Specification
 - **Status:** READY
@@ -22,3 +22,28 @@
 - **Open Questions:** None blocking — persistence of the override across sessions is deferred (would require a storage-key + migration decision); recommended follow-up: persist via `llm-mt.v1` alongside the existing flag semantics.
 
 With the override seam now wired, resolution follows the existing #57 contract: override → gate → RAM threshold.
+
+## Dev Implementation
+- **Root Cause / Design Approach:**
+  - Pure UI wiring on top of the #57 seam. `setLlmMtPackOverride` had zero runtime callers; the picker is now the single one. NO changes to `packIds.ts` selection logic, manifest, downloader, installer, engine interfaces — every resolved consumer (`requiredLlmMtPackId()` in selection/planner/offer/persist) picks up the override automatically, which is exactly why the offer flow and badge need no logic changes.
+  - **ModelPicker (AC-60-1):** new presentational `ModelPicker` in `src/app/components.tsx` (same radiogroup pattern as `LanguageSelector`). Two entries: the no-override entry (labeled `Default · <resolved default without override>` — computed with `resolveLlmMtPackId({ overridePackId: null })` so it never mirrors the override back) and `Qwen3 4B`. Rendered ONLY for de<->vi pairs (`isLlmPair(pair)`); en/Bergamot pairs are untouched. App renders it with the same enablement guard as the language selector (`!switchingPair && !pendingConsent && !download`).
+  - **Exactly-once activation (AC-60-1):** App's `applyLlmPackOverride(packId | null)` calls `setLlmMtPackOverride` exactly once per picker activation (null = clear). The App mirrors the seam into local state (`llmPackOverride`) purely for re-rendering the active entry. Early return when the resolved id is unchanged (re-clicking the active entry is a no-op).
+  - **Live-session application (AC-60-3):** with a running de<->vi session and a CHANGED resolution, the App re-selects engines through the SAME `selectEngines` + `rebuildEngineContext` + `pipeline.switchPair` (generation bump / AC-8 stale drop) chain the #49 native-LLM adopt path uses, so the badge (`llmEngineLabel` → resolved pack) follows the override immediately and reverts when it clears. If the newly resolved pack is NOT yet available (neither natively persisted nor web-cached), the running engines stay untouched and `maybeOfferNativeLlm` is re-evaluated instead — which offers the override-selected pack (AC-60-2).
+  - **Offer flow (AC-60-2):** `maybeOfferNativeLlm` / `installNativeLlmPack` already resolve via `requiredLlmMtPackId()`; with the override they target `llm-qwen3-4b-q4` and read `bytes`/`sha256` from the manifest entry (nothing hardcoded, no nativeLlmOffer.ts changes needed).
+  - **Badge (AC-60-3):** no change to `llmEngineLabel` — with the override set it renders `LLM · … · Qwen3 4B`; with the override cleared the re-selection renders the default's label. Fallback labels byte-identical.
+  - **Session scope:** the override stays module state (reset on reload). Persistence is the recorded BA follow-up (`llm-mt.v1` + migration decision) — deliberately NOT implemented here.
+- **Files Changed:**
+  - `src/app/components.tsx` — NEW `ModelPicker` (presentational; imports `LLM_MT_PACK_ID_4B`).
+  - `src/app/App.tsx` — picker state mirror + `applyLlmPackOverride` + render the picker for de<->vi pairs.
+  - `tests/model-picker.test.tsx` — NEW (8 tests, see below).
+- **Tests Added & Executed:** NEW `tests/model-picker.test.tsx` (headless happy-dom; the override seam is wrapped with a call recorder so exactly-once is observable):
+  - ModelPicker surface: both entries render; `Qwen3 4B` activation fires `onSelect(LLM_MT_PACK_ID_4B)` exactly once; default entry fires `onSelect(null)`; `aria-checked` follows the override.
+  - App wiring (real App, stubbed Telegram/fetch/bridges, real seam): en pair → picker absent, seam untouched, resolution unchanged (AC-60-4); de->vi pair switch → picker appears → `Qwen3 4B` tap records exactly one `setLlmMtPackOverride('llm-qwen3-4b-q4')`, `requiredPackIdsForLlm('de->vi')` → `['tinyasr-de','llm-qwen3-4b-q4']`, badge label `LLM · WebGPU · Qwen3 4B`; default entry clears → `['llm-qwen3-4b-q4', null]` recorded, resolution + badge revert (AC-60-3).
+  - Offer flow: override set → `installNativeLlmPack` installs the manifest's 4B entry (bytes `2497280256` / pinned sha read from `public/models/manifest.json`, asserted not re-hardcoded); offer decision semantics unchanged under the override; fresh state (no override) → resolved id, `requiredPackIdsForLlm`, offer decision matrix and the installed 1.7B descriptor (bytes/sha) are byte-identical to the pre-#60 build (AC-60-4).
+  - Full gates (this machine): `npm test` — 48 files / 601 tests PASSED (was 47/593; +1 file, +8 tests, zero regressions). `npm run lint` — clean. `npm run typecheck` — clean. `npm run build` — success (13.1 s).
+- **GitHub PR:** https://github.com/TrungNguyen150195/telegram-offline-live-translator/pull/61 (READY, base main)
+- **Deviations / QA notes:**
+  - The no-override picker entry is labeled `Default · Qwen3 1.7B` (gate off) rather than a bare model name — the label resolves WITHOUT the override, so post-gate on a ≥ 6 GB device it correctly reads `Default · Qwen3 4B` while the opt-in entry stays `Qwen3 4B`. First implementation labeled the default entry from the ACTIVE resolution, which duplicated the `Qwen3 4B` label once the override was active — caught by the App wiring test and fixed.
+  - If the override is cleared while a session runs on the 4B pack and the default pack is NOT available on that device, the running 4B engines keep running (the badge stays honest about what is actually loaded); the default applies from the next re-selection. AC-60-3's revert is exercised via the re-selection path (pack available).
+  - Dismissing the native-LLM offer suppresses re-offers for the whole session (existing guard), so an override that arrives after a dismissal will not re-prompt until the next session — unchanged #49 semantics, recorded for QA.
+  - Override persistence across sessions is NOT implemented (BA follow-up: `llm-mt.v1` storage key + migration decision).

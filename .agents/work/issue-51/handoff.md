@@ -69,7 +69,54 @@
 - **Device-QA expectations (next round, if the human still wants device data):** AC-ASR-12/13/14 are moot until a candidate passes the headless gate; the useful device action is recording real podcast-audio benchmarks per AC-ASR-14's methodology (the only corpus class that can separate the arms).
 
 ## QA Verification
-- **Verdict:** PENDING
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+
+**QA stage (benchmark round):** Independently verified the benchmark artifacts and re-derived the negative result's trustworthiness — the primary risk checked was a misconfigured challenger arm producing a false negative. Diff base: origin/main merge-base `78cf47f`. Prose not trusted; everything below re-derived from artifacts or re-executed.
+
+### Verdict: **PASS — the negative result (gate FAIL for both languages) is TRUSTWORTHY.** No misconfiguration found.
+
+### 1. Benchmark faithfulness — RE-EXECUTED this session
+- **tinyasr beam=1 control re-run (6 clips: 3 de + 1 frag + 2 vi):** 5/6 clips reproduce **byte-identical** hypText and identical WER (de-fleurs-01 0.0385, de-fleurs-03 0.0, de-podcast-01 0.0714, de-frag-01 1.0, vi-fleurs-01 0.0). 1 vi clip (vi-fleurs-03) shows a small nondeterminism: recorded WER 0.1795 vs 0.1538 on re-run ("Lít. Ve. Lake" vs "Lít Valet" segmentation drift). **The recorded value is the WORSE one** — the run of record does not flatter the control arm, so this does not undermine the negative result (whisper-vi is 40.0% vs control 7.5%).
+- **whisper-base re-run (same 6 clips):** **all 6 clips byte-identical** hypText + identical WER (whisper decode is deterministic; full reproduction confirmed).
+- **Whisper invocation audited against whisper.cpp conventions** (`run.mjs`): `whisper-cli -m <ggml> -f <16kHz wav> -l <de|vi> -nt` — correct language flag, **no `--translate` (default off → transcribe, not translate)**, multilingual model files (not `.en`), correct `-nt` output handling, sha256-verified models (recomputed: base-q5_1 `422f1ae4…`, small-q5_1 `ae85e4a9…` — both match README pins; the FLEURS test tars also recomputed and match: de `e86b42df…`, vi `b3592612…`). No initial_prompt — applied equally to every arm; **not a confound** because whisper-small achieves 10.8% de-fleurs WER with the *identical* invocation (a broken config would break both models).
+- **Manual transcription spot-check (3 clips vs references/audio-derived text):** whisper-base de errors are classic base-scale word mistakes, NOT misconfiguration signatures — no language confusion, no English bleed, no repetition/hallucination loops, no translate-mode output ("Löhnen Rudel" for "Löwenrudel", "Großgatzen" for "Großkatzen", "Verkehrsflösen", "bei Minuten" for "beim Benutzen"). vi: vi-fleurs-07 is close (0.20, diacritic slips: "công bân" for "công binh"); vi-fleurs-03 is genuine gibberish ("Công viên bút da, lýt, vì kè…") — the documented whisper-base long-clip Vietnamese failure, consistent with OQ-3's suspicion. **22.7% de / 40.0% vi is plausible model capability, not a setup artifact.**
+
+### 2. WER tooling — verified + hand-computed
+- `wer.mjs` pinned convention: normalize (lowercase, apostrophe-contractions kept as ONE word, punctuation/symbols stripped, whitespace collapsed, umlauts/ß/diacritics preserved, **no number normalization** — documented, applied identically to all arms) → Levenshtein over word arrays → `clipWer` per clip → corpus WER = **summed edit distance / summed reference words** (confirmed in both `wer.mjs` and `run.mjs` `summarize`). 6 tests in `tests/asr-bench-wer.test.ts` cover the convention incl. the number-normalization rule.
+- **Independent hand-compute** (my own DP implementation, NOT importing wer.mjs): de-podcast-01, tinyasr-beam1 → refWords=28, distance=2 ("Scarefolding" sub + "neuartigen" insertion... net 2), WER=2/28=0.0714 — **exact match** with the committed results.json. All 8 arm aggregates in results.json recomputed from their per-clip entries: **8/8 AGG-MATCH** with the REPORT headline numbers (8.93→8.9, 8.61→8.6, 22.74→22.7, 9.56→9.6, 7.55→7.5, 7.72→7.7, 39.97→40.0, 22.30→22.3).
+
+### 3. Control-arm sanity (apples-to-apples)
+- Same FLEURS **test** split: corpus references verified **byte-exact** against the source TSV `transcription` column for de (fleursId 1855) and vi (fleursId 1831); the multi-take quirk (id 1855 appears with 3 wav files) is real and the corpus dedupes by transcription as documented.
+- de-fleurs-only control WER = **9.6%** vs upstream claimed 7.7–9.4 (0.2 pt above the top of the range); vi 7.5% vs 6.2–6.8. The gap is explained and documented in the REPORT: upstream's numbers are measured with **beam=4 full-context second-pass**, ours with beam=1 (today's config); plus our normalization pins contractions/numerals. Same split, same per-arm normalization → apples-to-apples modulo the documented beam-mode difference (which, if anything, UNDERSTATES the challenger's best case — and beam=4 was benchmarked separately anyway: 8.6% de).
+
+### 4. STOP condition (scope) — HONORED
+- `git diff 78cf47f..HEAD -- src` → **empty** (0 changed lines; `src/asr/pipeline.ts` byte-identical, `requiredPackIds`/`packIds.ts` untouched). Changed files: `scripts/asr-bench/*` (9), `tests/asr-bench-wer.test.ts`, `.gitignore` (+1 line, `scripts/asr-bench/fixtures/`), handoff. Gate verdict recorded as FAIL; no whisper integration, no AC-ASR-5..10 work started — exactly the required STOP.
+
+### 5. Regression Suite Status (fresh runs, this session)
+
+| Gate | Result |
+|------|--------|
+| `npm test` | PASS — **45 files / 538 tests green** (538 matches the dev record; file count is 45 = 44 existing + 1 new `asr-bench-wer.test.ts` — the "44 files" figure in the round brief counts the pre-existing set) |
+| `npm run lint` | PASS (exit 0) |
+| `npm run typecheck` (`tsc --noEmit`) | PASS (exit 0) |
+| `npm run build` (vite) | PASS (~12 s) |
+
+### 6. Report quality
+- `scripts/asr-bench/REPORT.md` + `results.json` (4 arms × de+vi, per-clip + aggregates, 0 decode errors) + `downstream.json` (AC-ASR-3 rows incl. asr-reference ceiling rows) + `corpus.json` (committed manifest: 67 clips — 32 de-fleurs + 10 de-podcast class-selected with classes + 5 de-frag + 20 vi-fleurs; corpus generator verified **deterministic**: regenerated byte-identical vs the committed manifest) all exist and agree.
+- Artifact pinning verified by recomputation: both whisper ggml shas and both FLEURS tar shas match README.md exactly; `fixtures/sha256.txt` carries all 67 clip digests; audio is gitignored and re-fetchable via the pinned-source `fetch-corpus.mjs`.
+- Licenses noted (FLEURS CC-BY-4.0, whisper.cpp ggml Apache-2.0/MIT, synthesized frags local) and the three deviations (q5_1 vs q5_0, native vs WASM runtime, synthesized micro-fragments) are documented, not silent.
+
+### AC verification matrix (benchmark-round scope)
+| AC | Verdict | Note |
+|----|---------|------|
+| AC-ASR-1 | PASS | 67-clip committed manifest, sources pinned, refs verified against FLEURS TSV, dedupe handled, frag class honestly synthesized |
+| AC-ASR-2 | PASS | Runner re-executed faithfully; one pinned WER tool for all arms; per-clip WER/garble/fragment/latency emitted; deterministic |
+| AC-ASR-3 | PASS | `downstream.json` same-audio battery rows through the #49 harnesses incl. asr-reference ceiling rows |
+| AC-ASR-4 | N/A (gate = FAIL, correctly recorded) | Criterion (a) fails for every challenger on both languages; (b)/(c) correctly not claimed |
+| AC-ASR-5..11 | NOT STARTED (correct) | No src/ changes exist; integration intentionally not begun per the STOP instruction |
+| AC-ASR-12..14 | N/A | Device rounds are moot until an arm passes the headless gate |
+
+### Discrepancies / observations (non-blocking)
+1. **tinyasr vi nondeterminism** on one clip (recorded 0.1795 vs re-run 0.1538 — recorded is worse). Single-clip ±0.03 WER on a 39-word clip; cannot flip any gate decision; no action needed for this round.
+2. `run.mjs` `summarize()` declares the `clips` key twice (the per-clip array overwrites the count) — cosmetic; aggregates unaffected.
+3. whisper arms ran **native arm64, not WASM**, and with greedy (default) decoding — both documented in README/REPORT; the gate fails by 13+ WER points on de, far beyond what beam/quant tuning could plausibly recover for base (small, same config, reaches 10.8% de-fleurs).
+4. No PR this round — matches the dev note (benchmark-only deliverable, gate failed).

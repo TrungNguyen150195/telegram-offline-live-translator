@@ -401,14 +401,12 @@ export function App() {
       if (
         !(await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), requiredLlmMtPackId()))
       ) {
-        // Issue #62 (QA d9f7011): the override resolved to a DIFFERENT pack —
-        // explicit user intent, so the prior shown/dismissed memo is
-        // superseded and the offer re-fires for the new pack. Clear the stale
-        // banner state first: maybeOfferNativeLlm early-returns while a stale
-        // offer is visible (nativeLlmOfferRef.current truthy), so without
-        // this reset the 4B offer could never replace the stale 1.7B banner.
-        setNativeLlmOffer(null);
-        nativeLlmOfferRef.current = null;
+        // Issue #62 (QA round-2 rework): the override resolved to a DIFFERENT
+        // pack than the one the guard last offered — explicit user intent, so
+        // the prior shown/dismissed memo is superseded and the offer re-fires
+        // for the NEW pack. Same-pack selections keep the session-scoped
+        // no-spam rule (the guard compares its lastOfferedPackId internally).
+        nativeLlmOfferGuardRef.current.resetForPackChange(requiredLlmMtPackId());
         void maybeOfferNativeLlm(currentPair); // pack missing -> offer it (AC-60-2)
         return;
       }
@@ -424,6 +422,9 @@ export function App() {
 
   /** Accept: stream-download -> native persist (OQ-2) -> hot-switch engine. */
   async function installNativeLlm(): Promise<void> {
+    // F-5 (QA round 2): a second concurrent install would clobber the shared
+    // download progress state — one install at a time.
+    if (downloadRef.current) return;
     if (!nativeLlmOfferRef.current) return;
     setNativeLlmOffer(null); // the banner switches to the progress display
     const store = new ModelStore(new IndexedDbPackCache(), new Downloader());

@@ -14,6 +14,11 @@ import { AppError, ErrorCode } from '../shared/errors';
 import { verifyChecksum } from './checksum';
 import { Downloader, type DownloadProgress } from './downloader';
 import { AtomicInstaller, type PackCache } from './installer';
+import {
+  STREAM_TO_NATIVE_THRESHOLD_BYTES,
+  defaultStreamToNativeInstall,
+  type StreamToNativeInstaller,
+} from './streamToNative';
 import { diagLog } from '../shared/diag';
 
 const META_PREFIX = 'meta:';
@@ -35,6 +40,13 @@ export class ModelStore {
     private readonly cache: PackCache,
     private readonly downloader: Downloader = new Downloader(),
     private readonly installer: AtomicInstaller | null = null,
+    /**
+     * Issue #65: the fused download-to-native-persist sink for BIG packs
+     * (>= STREAM_TO_NATIVE_THRESHOLD_BYTES). Default: the production sink
+     * (native plugin streaming; null => #46 buffer path). Tests inject a
+     * spy/fake or `null` to force the buffer path.
+     */
+    private readonly streamToNative: StreamToNativeInstaller | null = defaultStreamToNativeInstall,
   ) {}
 
   private get installer_(): AtomicInstaller {
@@ -70,6 +82,24 @@ export class ModelStore {
       if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
         const est = await navigator.storage.estimate();
         console.error(`[diag] storage: usage=${est.usage} quota=${est.quota}`);
+      }
+      // Issue #65 (jetsam fix): BIG packs NEVER pass through a JS buffer.
+      // The body is streamed chunk-by-chunk straight into the native persist
+      // (persistBegin/persistChunk/persistCommit) and the web cache adopts
+      // ONLY the meta entry — the same native-only state the #49 1.7B flow
+      // ends in (nativeModelStatus gate + meta = available, no web GGUF).
+      // When the sink is not applicable (no native plugin) it returns null
+      // and the #46 buffer path runs unchanged below.
+      if (this.streamToNative && pack.bytes >= STREAM_TO_NATIVE_THRESHOLD_BYTES) {
+        const nativeMeta = await this.streamToNative({ pack, onProgress });
+        if (nativeMeta) {
+          diagLog(`stream-to-native: ${pack.id} adopted natively (${nativeMeta.bytes} bytes) — meta-only web entry`);
+          await this.cache.put(
+            `${META_PREFIX}${pack.id}`,
+            new TextEncoder().encode(JSON.stringify(nativeMeta)),
+          );
+          return nativeMeta;
+        }
       }
       // Issue #46 (AC-DL-L2/L3): prefer the STREAMING download, which verifies
       // the checksum incrementally over the chunks and returns the verified

@@ -120,3 +120,48 @@
 2. `run.mjs` `summarize()` declares the `clips` key twice (the per-clip array overwrites the count) — cosmetic; aggregates unaffected.
 3. whisper arms ran **native arm64, not WASM**, and with greedy (default) decoding — both documented in README/REPORT; the gate fails by 13+ WER points on de, far beyond what beam/quant tuning could plausibly recover for base (small, same config, reaches 10.8% de-fleurs).
 4. No PR this round — matches the dev note (benchmark-only deliverable, gate failed).
+
+---
+
+## Dev Implementation — Round 2 (device-podcast benchmark)
+
+- **Branch:** `feat/issue-51-device-podcast` (off `main`)
+- **Stage:** Benchmark round 2 complete — gate NO-GO on this evidence (reference circularity); integration still NOT started
+- **Round scope honored:** scripts-only; `git diff main -- src` empty (0 lines). No PR existed for round 1; this round ships the round-2 benchmark addendum as a PR for QA review.
+
+### Inputs (all pre-existing, verified — none re-created)
+- `scripts/asr-bench/fixtures/device-podcast/`: `de-podcast-01..10.wav` (25 s, 16 kHz mono PCM16, MacBook-speaker → MacBook-mic acoustic capture) + `de-podcast-01..10.txt` (whisper-small auto-drafts, user-approved as auto-generated references) + `sha256.txt`. All 10 wav digests re-computed and matched `sha256.txt` exactly (and are pinned as committed constants in `device-corpus.mjs`, re-verified on every corpus regeneration).
+- Pinned whisper models `/tmp/whisper-models/ggml-{base,small}-q5_1.bin` — shas recomputed, match README pins (`422f1ae4…`, `ae85e4a9…`).
+- tinyasr packs: reused `public/models/tinyasr-de.pack` + `public/wasm/tinyasr.wasm` (the round-1 ModelStore assets — figured from `run.mjs`, which loads them directly; no fetch needed, nothing missing locally).
+
+### Method
+1. `device-corpus.mjs` (NEW) — committed single source of the `device-podcast` class: 10 clips, references + per-wav sha256 pinned as constants (manifest deterministic + regenerate-safe WITHOUT local fixtures; local wavs digest-verified on regeneration). `corpus.mjs` imports it and appends the set → `corpus.json` now 77 clips (de: 57, vi: 20; bySet adds `device-podcast: 10`). Regenerated twice → byte-identical (sha `8865f1b9…`).
+2. `run-device.mjs` (NEW) — round-2 runner following `run.mjs` patterns (same tinyasr C-API path via `node --experimental-strip-types`, same `whisper-cli` 1.9.6 invocation, same pinned `wer.mjs`, same record/summarize shape), device-podcast class only, de only, all 4 arms → `results-device.json` (merges partial `--arms` re-runs, like run.mjs). Round-1 `results.json` untouched.
+3. `downstream-device.mjs` (NEW) — de→vi spot-checks on the device hyps through the round-1 `harness_v6_prod` #49 harness binary (Qwen3-1.7B-Q4) — reused verbatim, feasible, no blockers → `downstream-device.json` (10 clips × 3 inputs: asr-reference ceiling / tinyasr-beam1 / whisper-small).
+
+### Results (corpus WER, device-podcast class, de)
+| Arm | WER | garbled | p50/p95 latency |
+|---|---|---|---|
+| tinyasr-beam1 (control) | **24.1%** | 1 | 12.4 s / 13.1 s |
+| tinyasr-beam4 | 20.8% (−13.7% rel) | 1 | 13.0 s / 13.4 s |
+| whisper-base-q5_1 | 23.3% (−3.3% rel) | 0 | 0.61 s / 0.81 s |
+| whisper-small-q5_1 | 0.0% — **CIRCULAR** | 0 | 1.0 s / 1.1 s |
+
+**MANDATORY caveat (prominent in REPORT.md): the references are whisper-small auto-drafts** — whisper arms are graded against their own model family's errors (whisper WER optimistically biased, tinyasr WER likely OVERSTATED). whisper-small's 0.0% is the reference circularity, not quality.
+
+### Gate verdict (round 2): **NO-GO for whisper on this evidence**
+- whisper-base: −3.3% relative — fails the ≥30% bar outright.
+- whisper-small: formally −100% relative but DISQUALIFIED as gate evidence by the reference circularity.
+- Established instead: tinyasr degrades 8.9% (FLEURS) → 24.1% (real podcast audio) — the #49 environment is real; beam=4 is a config-only −13.7% rel lever; whisper-base is competitive on conversational speech (unlike read speech). Only an honest whisper-small-vs-tinyasr comparison with HUMAN-verified references can settle the whisper question.
+- vi control: explicitly out of this round (de-only device clips).
+
+### Regression gates (fresh runs, this session)
+| Gate | Result |
+|---|---|
+| `npm test` | PASS — 47 files / 593 tests green (incl. `asr-bench-wer.test.ts`; main advanced past round-1's 538 via other merged issues) |
+| `npm run lint` | PASS |
+| `npm run typecheck` | PASS |
+| `npm run build` | PASS |
+
+### PR
+- `[#51] Round 2 — device-podcast benchmark (real podcast audio, 4 arms)` — refs #51 (no "Closes"), READY for QA.

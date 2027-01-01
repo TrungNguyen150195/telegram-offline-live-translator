@@ -1,15 +1,16 @@
 {
-  "description": "Issue #51 fixed ASR benchmark corpus (AC-ASR-1). Audio fetched by fetch-corpus.mjs (gitignored); references committed.",
-  "license": "FLEURS test split, CC-BY-4.0 (https://huggingface.co/datasets/google/fleurs)",
-  "generatedBy": "scripts/asr-bench/corpus.mjs — deterministic TSV-order selection",
+  "description": "Issue #51 fixed ASR benchmark corpus (AC-ASR-1) + round-2 device-podcast class (AC-ASR-14 input). Audio fetched by fetch-corpus.mjs / captured locally (gitignored); references committed.",
+  "license": "FLEURS test split, CC-BY-4.0 (https://huggingface.co/datasets/google/fleurs); device-podcast clips = locally captured podcast audio, not redistributed",
+  "generatedBy": "scripts/asr-bench/corpus.mjs — deterministic TSV-order selection + device-corpus.mjs constants",
   "counts": {
-    "de": 47,
+    "de": 57,
     "vi": 20,
     "bySet": {
       "de-fleurs": 32,
       "de-podcast": 10,
       "de-frag": 5,
-      "vi-fleurs": 20
+      "vi-fleurs": 20,
+      "device-podcast": 10
     }
   },
   "clips": [
@@ -722,6 +723,106 @@
       "file": "8169511515360475095.wav",
       "reference": "Thanh giằng được biết đến khá sớm để giữ các ray tại vị trí, Tuy nhiên, dần dần người ta nhận ra các đường ray này sẽ làm việc hiệu quả hơn nếu có miếng kim loại nhỏ phần đầu.",
       "werReference": "thanh giằng được biết đến khá sớm để giữ các ray tại vị trí tuy nhiên dần dần người ta nhận ra các đường ray này sẽ làm việc hiệu quả hơn nếu có miếng kim loại nhỏ phần đầu"
+    },
+    {
+      "id": "de-podcast-01",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-01.wav",
+      "reference": "\"Die Schweizer sind sehr höflich.\" \"Du wolltest nicht mal sagen, dass Berlin dreckig ist.\" \"Nein, doch, dabei weiß das jeder.\" \"Bei mir, es ist aus weiß jeder. Doch doch doch, Berlin ist, ne, ich finde Berlin nicht dreckig, es hat einfach Ecken, die dreckig sind,",
+      "werReference": "\"Die Schweizer sind sehr höflich.\" \"Du wolltest nicht mal sagen, dass Berlin dreckig ist.\" \"Nein, doch, dabei weiß das jeder.\" \"Bei mir, es ist aus weiß jeder. Doch doch doch, Berlin ist, ne, ich finde Berlin nicht dreckig, es hat einfach Ecken, die dreckig sind,"
+    },
+    {
+      "id": "de-podcast-02",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-02.wav",
+      "reference": "dann auch. Im Chaos, aber dann hat es auch wieder Ecken, die ich gar nicht so dreckig finde, natürlich im Vergleich zu Zürich. Wobei ich ja sagen muss, ich bin ja auch ein Fan von diesem Entzorgungs-Warn, sage ich jetzt mal, in Zürich. Was heißt das? Das heißt, dass du zum Beispiel",
+      "werReference": "dann auch. Im Chaos, aber dann hat es auch wieder Ecken, die ich gar nicht so dreckig finde, natürlich im Vergleich zu Zürich. Wobei ich ja sagen muss, ich bin ja auch ein Fan von diesem Entzorgungs-Warn, sage ich jetzt mal, in Zürich. Was heißt das? Das heißt, dass du zum Beispiel"
+    },
+    {
+      "id": "de-podcast-03",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-03.wav",
+      "reference": "Papier. Das ist ein großer Kulturschock für euch gewesen. Hier gibt es Bündelis. Was ist das? Genau, die Papiere bündeln, die Zeitungen bündeln, die Bündelis nach draußen stellen.",
+      "werReference": "Papier. Das ist ein großer Kulturschock für euch gewesen. Hier gibt es Bündelis. Was ist das? Genau, die Papiere bündeln, die Zeitungen bündeln, die Bündelis nach draußen stellen."
+    },
+    {
+      "id": "de-podcast-04",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-04.wav",
+      "reference": "Da verpackt man die Zeitungen oder Karton und stellt das vor die Haustür. Und jede, also ich habe das auch, ein Entsorgungskalender. Ja. Und zum Beispiel am 23. Januar um 9 Uhr musst du die Karton- oder Papierbündel nachzusehen. Das war Karton- oder Papier, nicht Mischung.",
+      "werReference": "Da verpackt man die Zeitungen oder Karton und stellt das vor die Haustür. Und jede, also ich habe das auch, ein Entsorgungskalender. Ja. Und zum Beispiel am 23. Januar um 9 Uhr musst du die Karton- oder Papierbündel nachzusehen. Das war Karton- oder Papier, nicht Mischung."
+    },
+    {
+      "id": "de-podcast-05",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-05.wav",
+      "reference": "Nein, überhaupt nicht, da kommt der Nachbar. Kommt die Polizei. Ja, wenn's hochkommt, ruft der Nachbar die Polizei an. Da haben wir schon unseren ersten Zuschauerkommentar. Janusz, möchtest du mal nach vorne auf die Bühne kommen? Ja. Was kannst du zu dem Thema sagen? Und zwar gestern habe ich Interviews gemacht auf der Strasse und dort habe ich etwas Deutliches erlebt,",
+      "werReference": "Nein, überhaupt nicht, da kommt der Nachbar. Kommt die Polizei. Ja, wenn's hochkommt, ruft der Nachbar die Polizei an. Da haben wir schon unseren ersten Zuschauerkommentar. Janusz, möchtest du mal nach vorne auf die Bühne kommen? Ja. Was kannst du zu dem Thema sagen? Und zwar gestern habe ich Interviews gemacht auf der Strasse und dort habe ich etwas Deutliches erlebt,"
+    },
+    {
+      "id": "de-podcast-06",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-06.wav",
+      "reference": "erzählen möchte und zwar wenn wir die menschen fragen kann ich dir eine frage stellen sagen ganz viele nein ja kann passieren ungefähr 70 prozent der menschen sagen nein das sieht man in den videos natürlich nicht das kaufen wir nicht zu zeigen",
+      "werReference": "erzählen möchte und zwar wenn wir die menschen fragen kann ich dir eine frage stellen sagen ganz viele nein ja kann passieren ungefähr 70 prozent der menschen sagen nein das sieht man in den videos natürlich nicht das kaufen wir nicht zu zeigen"
+    },
+    {
+      "id": "de-podcast-07",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-07.wav",
+      "reference": "Das kann etwas stressig sein. Und was ich jetzt hier in Zürich erlebt habe, das war so süß, weil, ja, genau die gleiche Menge von Menschen haben uns abgesagt, ja, aber sie haben es lieb gemacht. Sie haben gesagt, nein, ich kann mich nicht mehr leidigen. Ja, und das ist, das ist so herzlich, das ist so wunderschön.",
+      "werReference": "Das kann etwas stressig sein. Und was ich jetzt hier in Zürich erlebt habe, das war so süß, weil, ja, genau die gleiche Menge von Menschen haben uns abgesagt, ja, aber sie haben es lieb gemacht. Sie haben gesagt, nein, ich kann mich nicht mehr leidigen. Ja, und das ist, das ist so herzlich, das ist so wunderschön."
+    },
+    {
+      "id": "de-podcast-08",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-08.wav",
+      "reference": "Deutschland, die beliebte Aussage ist, ich frage, kann ich dir eine Frage stellen? Ungern. Passiert. Ja, das ist ein schönes Beispiel. Umgerne. Und hier ist es echt, nein, ich bin nicht so gerne vor der Kamera. Wäre es okay, wenn Sie mich nicht aufnehmen, aber danke.",
+      "werReference": "Deutschland, die beliebte Aussage ist, ich frage, kann ich dir eine Frage stellen? Ungern. Passiert. Ja, das ist ein schönes Beispiel. Umgerne. Und hier ist es echt, nein, ich bin nicht so gerne vor der Kamera. Wäre es okay, wenn Sie mich nicht aufnehmen, aber danke."
+    },
+    {
+      "id": "de-podcast-09",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-09.wav",
+      "reference": "Leute, wir kommen zum nächsten Thema, die Sicherheit. Es gibt viele Leute, die geschrieben haben, dass sie sich sehr sicher fühlen, nicht nur das, dass sie richtige Kulturschocks hatten. Julia aus Italien zum Beispiel, hat geschrieben, dass einzig Mal, dass sie mich zutiefst schockiert hat,",
+      "werReference": "Leute, wir kommen zum nächsten Thema, die Sicherheit. Es gibt viele Leute, die geschrieben haben, dass sie sich sehr sicher fühlen, nicht nur das, dass sie richtige Kulturschocks hatten. Julia aus Italien zum Beispiel, hat geschrieben, dass einzig Mal, dass sie mich zutiefst schockiert hat,"
+    },
+    {
+      "id": "de-podcast-10",
+      "set": "device-podcast",
+      "lang": "de",
+      "source": "REAL device-podcast audio: German comedy/talk podcast played on MacBook speakers, re-captured by the MacBook mic (acoustic chain, 16 kHz mono PCM16, 25 s windows). Audio gitignored; digests pinned here.",
+      "fleursId": null,
+      "file": "de-podcast-10.wav",
+      "reference": "auf dem Weg zur Uni war. Da sah ich eine Gruppe von Kindern. Es müssen zehn bis 15 Kinder gewesen sein. Fünf oder sechs Jahre alt. Nicht älter. Hand in Hand sind sie mit reflektierenden Jacken. Alleine, irgendwo hingegangen. Wahrscheinlich in den Kindergarten oder in Grundschule. Ich wiederhole allein, ohne Begleitung. Sie hielten an der Ampel",
+      "werReference": "auf dem Weg zur Uni war. Da sah ich eine Gruppe von Kindern. Es müssen zehn bis 15 Kinder gewesen sein. Fünf oder sechs Jahre alt. Nicht älter. Hand in Hand sind sie mit reflektierenden Jacken. Alleine, irgendwo hingegangen. Wahrscheinlich in den Kindergarten oder in Grundschule. Ich wiederhole allein, ohne Begleitung. Sie hielten an der Ampel"
     }
   ]
 }

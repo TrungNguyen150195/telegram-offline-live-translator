@@ -92,3 +92,88 @@ node scripts/asr-bench/fetch-corpus.mjs
 node --experimental-strip-types scripts/asr-bench/run.mjs --arms tinyasr-beam1,tinyasr-beam4,whisper-base-q5_1,whisper-small-q5_1 --langs de,vi
 node scripts/asr-bench/downstream.mjs
 ```
+
+---
+
+# Round 2 — device-podcast (AC-ASR-14 honest input)
+
+**The round-1 conclusion held: only REAL device-podcast audio can separate the arms — that audio now exists.**
+Round 2 re-ran the SAME 4 arms with the SAME pinned `wer.mjs` over the new `device-podcast` class:
+10 x 25 s clips of a German comedy/talk podcast played on MacBook **speakers** and re-captured by the
+MacBook **mic** (acoustic chain, 16 kHz mono PCM16; real conversational speech + audience laughter).
+Run of record: `results-device.json` + `downstream-device.json` (de→vi spot-checks). Manifest: the
+`device-podcast` set in `corpus.json` (references + per-clip sha256 digests committed via
+`device-corpus.mjs`; audio stays gitignored).
+
+## ⚠️ MANDATORY caveat — read before ANY headline number below
+
+**The references are whisper-small AUTO-DRAFTS of the device audio (user-approved as auto-generated
+references for this round, not human-verified).** The whisper arms are therefore graded against
+errors of their own model family: whatever whisper-small got wrong at draft time is "correct" in the
+reference. **whisper WER on this class is optimistically biased; tinyasr WER is likely OVERSTATED.**
+The whisper-small 0.0% below is not a transcription achievement — it is circularity (the reference
+*is* whisper-small's output). Nothing in this round can be read as an absolute-quality claim for
+any arm; only the tinyasr-vs-tinyasr comparison (beam1 vs beam4) is reference-independent in
+*direction*, since both suffer the same reference bias.
+
+## Headline (corpus WER over the 10 device-podcast clips, de)
+
+| Arm | device-podcast WER | garbled clips | p50 / p95 latency* |
+|---|---|---|---|
+| **tinyasr beam=1 (control)** | **24.1%** | 1 | 12.4 s / 13.1 s |
+| tinyasr beam=4 | 20.8% (**−13.7% rel**) | 1 | 13.0 s / 13.4 s |
+| whisper base q5_1 | 23.3% (−3.3% rel) | 0 | 0.61 s / 0.81 s |
+| whisper small q5_1 | 0.0% (−100% rel) — **CIRCULAR, see caveat** | 0 | 1.0 s / 1.1 s |
+
+\* Latency caveats identical to round 1: tinyasr = single-threaded WASM decode wall-time in Node
+(real C-API path); whisper = native arm64 wall time INCLUDING per-clip model load. Neither is
+device latency (AC-ASR-4b/13).
+
+Per-clip WER (clips in manifest order 01..10):
+- tinyasr-beam1: 0.49 0.09 0.86 0.20 0.23 0.07 0.21 0.20 0.29 0.09
+- tinyasr-beam4: 0.47 0.09 0.75 0.22 0.20 0.07 0.14 0.09 0.27 0.07
+- whisper-base:  0.33 0.08 0.04 0.33 0.33 0.09 0.12 0.43 0.47 0.09
+- whisper-small: 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 (circular — see caveat)
+
+## Gate question for this round: does ANY whisper arm reach ≥30% relative de WER improvement over tinyasr-beam1 on THIS class?
+
+- **whisper-base: NO** — 23.3% vs 24.1% is −3.3% relative, far below the 30% bar. On real
+  conversational speech whisper-base is roughly TIED with the tinyasr control (round 1 on FLEURS:
+  +155% relative WORSE) — but most of that "improvement" is the reference bias above, not the model.
+- **whisper-small: formally yes (−100% rel) — but the number is DISQUALIFIED as gate evidence** by
+  the mandatory caveat: the references ARE whisper-small drafts, so a near-zero WER is guaranteed
+  by construction and says nothing about real quality. A credible whisper-small claim needs
+  human-verified references (or a different model family's drafts as reference).
+- **Gate verdict (round 2): NO-GO on this evidence.** No whisper arm demonstrates a real ≥30%
+  relative improvement over the control on device-podcast audio once the reference circularity is
+  discounted. What the round DID establish: (1) tinyasr degrades 8.9% (FLEURS) → 24.1% (device
+  podcast) on real conversational speech — the #49 garble environment is real and large;
+  (2) beam=4 helps −13.7% relative on this class (vs −3.6% on FLEURS) — a config-only lever, no
+  new model, no new download; (3) whisper-base is competitive on conversational speech (unlike
+  on read speech) — a whisper-small-vs-tinyasr comparison with human-verified references is the
+  only remaining honest test.
+
+## de→vi downstream spot-checks (downstream-device.json, round-1 harness binaries reused verbatim)
+
+All 10 device clips × 3 inputs (asr-reference ceiling / tinyasr-beam1 / whisper-small) through
+`harness_v6_prod` (Qwen3-1.7B-Q4, temp 0.1). Qualitative: translations of tinyasr hyps are
+comparable in fluency to the asr-reference rows; tinyasr's conversational errors propagate
+("Uni" → "Universe" in clip 10), whisper-small rows track the asr-reference rows closely —
+expected, same circularity as above. No garbled-echo/invented-translation rows observed in
+either arm on this set; MT is not the differentiator on this class.
+
+## Scope notes
+
+- Capture chain = MacBook speaker → MacBook mic, the available stand-in for true phone-mic
+  far-field conditions (room reverberation + speaker distortion present; phone-specific
+  codecs/AGC absent). AC-ASR-13 device verification still required before any flip.
+- **vi control explicitly out of this round** (device clips are de-only; vi unchanged from round 1).
+- Scripts-only round honored: `git diff main -- src` empty; changed files are `scripts/asr-bench/*`
+  (+ `corpus.json`, `results-device.json`, `downstream-device.json`) and docs only.
+
+## Reproduce (round 2)
+```sh
+node scripts/asr-bench/corpus.mjs                                        # includes device-podcast class
+node --experimental-strip-types scripts/asr-bench/run-device.mjs         # 4 arms, de only
+node scripts/asr-bench/downstream-device.mjs                             # de->vi spot-checks
+```

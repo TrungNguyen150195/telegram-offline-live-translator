@@ -60,11 +60,47 @@ function engineWith(runtime: ScriptedLlmRuntime, packBytes: Uint8Array | null = 
 describe('LLM prompt construction (AC-LLM-2)', () => {
   it('system instruction restricts output to the translation only, per direction', () => {
     expect(buildLlmSystemInstruction('de', 'vi')).toBe(
-      "You are a translation engine. Translate the user's German text to Vietnamese. Output ONLY the translation, nothing else.",
+      "You are a translation engine. Translate the user's German text to Vietnamese. " +
+        'Output ONLY the translation, nothing else.\n\n' +
+        'Examples:\n' +
+        'German: Guten Morgen! Wie geht es dir heute?\n' +
+        'Vietnamese: Chào buổi sáng! Hôm nay bạn thế nào?\n' +
+        'German: Vergiss nicht, die Tür abzuschließen, wenn du gehst.\n' +
+        'Vietnamese: Đừng quên khóa cửa khi bạn ra ngoài.',
     );
     expect(buildLlmSystemInstruction('vi', 'de')).toBe(
-      "You are a translation engine. Translate the user's Vietnamese text to German. Output ONLY the translation, nothing else.",
+      "You are a translation engine. Translate the user's Vietnamese text to German. " +
+        'Output ONLY the translation, nothing else.\n\n' +
+        'Examples:\n' +
+        'Vietnamese: Đừng quên khóa cửa khi bạn ra ngoài.\n' +
+        'German: Vergessen Sie nicht, die Tür abzuschließen, wenn Sie hinausgehen.\n' +
+        'Vietnamese: Bác sĩ khuyên tôi nên ngủ sớm hơn và uống nhiều nước.\n' +
+        'German: Der Arzt rät mir, früher zu schlafen und mehr Wasser zu trinken.',
     );
+  });
+
+  it('few-shot examples are direction-specific (de->vi vs vi->de) and keep the only-translation contract', () => {
+    const deVi = buildLlmSystemInstruction('de', 'vi');
+    const viDe = buildLlmSystemInstruction('vi', 'de');
+    // each direction carries exactly its OWN verified example pairs
+    expect(deVi).toContain('Examples:\nGerman: Guten Morgen! Wie geht es dir heute?');
+    expect(deVi).toContain('Vietnamese: Đừng quên khóa cửa khi bạn ra ngoài.');
+    expect(deVi).not.toContain('Der Arzt rät mir'); // vi->de example must not leak into de->vi
+    expect(viDe).toContain('Examples:\nVietnamese: Đừng quên khóa cửa khi bạn ra ngoài.');
+    expect(viDe).toContain('German: Der Arzt rät mir, früher zu schlafen und mehr Wasser zu trinken.');
+    expect(viDe).not.toContain('Guten Morgen');
+    // the base contract survives (both directions)
+    for (const s of [deVi, viDe]) {
+      expect(s).toContain('Output ONLY the translation, nothing else.');
+    }
+  });
+
+  it('non-LLM directions (en pairs use Bergamot) get the bare instruction without examples', () => {
+    const enDe = buildLlmSystemInstruction('en', 'de');
+    expect(enDe).toBe(
+      "You are a translation engine. Translate the user's English text to German. Output ONLY the translation, nothing else.",
+    );
+    expect(enDe).not.toContain('Examples:');
   });
 
   it('prompt marks context sentences and the sentence to translate (AC-LLM-2b/2c)', () => {
@@ -136,7 +172,7 @@ describe('LlmMtEngine output contract (AC-LLM-3 edge cases)', () => {
   it('loadPair rejects en pairs (Bergamot keeps them) and missing packs are actionable', async () => {
     const engine = engineWith(new ScriptedLlmRuntime(), null);
     await expect(engine.loadPair('de->en')).rejects.toThrow(/de<->vi/);
-    await expect(engine.loadPair('de->vi')).rejects.toThrow(/llm-qwen3-0.6b-q4/);
+    await expect(engine.loadPair('de->vi')).rejects.toThrow(/llm-qwen3-1.7b-q4/);
   });
 
   it('runtime load failure is retryable on the next loadPair (no poisoned cache)', async () => {

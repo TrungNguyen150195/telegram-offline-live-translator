@@ -6,5 +6,6 @@ class MainViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
         bridge?.registerPluginInstance(TranslationBridgePlugin())
+        bridge?.registerPluginInstance(LlamaCppPlugin()) // #49: native llama.cpp runtime
     }
 }

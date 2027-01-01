@@ -1,11 +1,12 @@
 /**
  * Issue #44 — LLM translator feature flag.
  *
- * DEFAULT: OFF — the AC-LLM-12 Vietnamese quality gate has not passed on
- * device yet, and until then the LLM engine must NOT be the de<->vi default
- * in a release build. Enable it with a build-time default (VITE_LLM_MT=on —
- * how the device QA spike runs) or per user/storage override (localStorage
- * 'llm-mt.v1' = 'on'), which always wins over the build default.
+ * DEFAULT: ON (issue #49, AC-NLM-13) — the #44 de<->vi quality gate passed
+ * and the native llama.cpp runtime (plus the wllama fallback chain) is the
+ * de<->vi default whenever the pack + a runtime are available. Opt-out: the
+ * persisted override localStorage 'llm-mt.v1' = 'off' or the build-time
+ * default VITE_LLM_MT=off (release builds can force it off independently);
+ * a stored 'on' always wins over a build-time off.
  */
 import type { LangPair } from '../../shared/types';
 import { isLlmPair } from '../../models/packIds';
@@ -15,11 +16,10 @@ export const LLM_MT_FLAG_KEY = 'llm-mt.v1';
 export type FlagStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
 /**
- * Build-time default: OFF until the AC-LLM-12 quality gate passes; a device
- * QA build opts in with VITE_LLM_MT=on (release builds can force it off with
- * VITE_LLM_MT=off independently of the storage override flip).
+ * Build-time default: ON since #49 (AC-NLM-13); force it off with
+ * VITE_LLM_MT=off. The storage override always wins over the build default.
  */
-export const LLM_MT_ENABLED_DEFAULT: boolean = import.meta.env.VITE_LLM_MT === 'on';
+export const LLM_MT_ENABLED_DEFAULT: boolean = import.meta.env.VITE_LLM_MT !== 'off';
 
 function safeStorage(): FlagStorage | null {
   try {

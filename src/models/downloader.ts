@@ -5,7 +5,7 @@
  * Uint8Array(totalBytes) written chunk-by-chunk, and the SHA-256 is computed
  * INCREMENTALLY over the stream chunks while they arrive. The previous
  * accumulate-all-chunks -> concat -> full-buffer crypto.subtle pipeline
- * tripled the peak heap (~1.45 GB for the 484 MB LLM pack) and jetsamed
+ * tripled the peak heap (~1.45 GB for the ~1.3 GB LLM pack) and jetsamed
  * WKWebView right at the end of the download. The peak is now exactly one
  * totalBytes buffer; the pathological cases (unknown/lying totalBytes) grow
  * the buffer geometrically instead of accumulating a chunks array.

@@ -8,8 +8,11 @@
  *   MT:   bergamot-<from>-<to>      (directional — de->en needs bergamot-de-en)
  *   Pivot (de<->vi): two directional MT packs via English, e.g.
  *         de->vi needs bergamot-de-en + bergamot-en-vi.
- *   LLM (#44): llm-qwen3-0.6b-q4 — one instruct GGUF serving BOTH directions
+ *   LLM (#44): llm-qwen3-1.7b-q4 — one instruct GGUF serving BOTH directions
  *         of a de<->vi pair in a single direct pass (no English pivot).
+ *         (#49 rework: upgraded from llm-qwen3-0.6b-q4 — 0.6B scored 2/10 vs
+ *         1.7B 10/10 on the same 10-sentence translation battery; the old
+ *         entry stays in the manifest so existing installs keep history.)
  *
  * Note: manifest sha256 checksums remain 000…0 placeholders until the real
  * GitHub Release artifacts ship (declared v1 boundary); the ids, however, are
@@ -19,12 +22,14 @@ import type { Lang, LangPair } from '../shared/types';
 import { isDirectPair, parsePair } from '../shared/languages';
 
 /**
- * Issue #44: the on-device LLM translator pack (Qwen3-0.6B-Instruct Q4_K_M
- * GGUF, ~460 MB, official lmstudio-community Hugging Face build). One GGUF
- * serves BOTH de->vi and vi->de (and the WebGPU + Wllama-CPU runtimes), so a
- * de<->vi session needs only the source-language ASR pack + this pack.
+ * Issue #44: the on-device LLM translator pack (Qwen3-1.7B Q4_K_M GGUF,
+ * ~1.3 GB, official lmstudio-community Hugging Face build; #49 rework round 3
+ * switched from Qwen3-0.6B — measured translation quality 10/10 vs 2/10 on
+ * the same battery). One GGUF serves BOTH de->vi and vi->de (and the
+ * WebGPU + Wllama-CPU runtimes), so a de<->vi session needs only the
+ * source-language ASR pack + this pack.
  */
-export const LLM_MT_PACK_ID = 'llm-qwen3-0.6b-q4';
+export const LLM_MT_PACK_ID = 'llm-qwen3-1.7b-q4';
 
 /**
  * True when the pair is German <-> Vietnamese — the LLM engine's direct

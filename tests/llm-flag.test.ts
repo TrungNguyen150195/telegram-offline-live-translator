@@ -1,7 +1,8 @@
 /**
- * Issue #44 (QA note) — LLM feature-flag unit tests: the default-OFF gate
- * (AC-LLM-12: LLM must not be the de<->vi release default until the quality
- * gate passes), the persisted override, and the pair scoping.
+ * Issue #49 (AC-NLM-13) — LLM feature-flag tests after the DEFAULT ON flip:
+ * the persisted opt-out override, junk values, pair scoping, and the throwing
+ * storage degradation. (The pre-#49 default-OFF gate, AC-LLM-12, is replaced
+ * by the ON default now that the #44 quality gate has passed.)
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -27,17 +28,17 @@ function fakeStorage(initial: Record<string, string> = {}, throwing = false): Fl
   };
 }
 
-describe('llmFlag (#44 opt-in gate)', () => {
-  it('defaults OFF when no override exists (AC-LLM-12: not the de<->vi release default)', () => {
-    expect(isLlmMtEnabled(fakeStorage())).toBe(false);
-    expect(isLlmMtEnabled(null)).toBe(false); // no storage at all
+describe('llmFlag (#49 default-ON gate, AC-NLM-13)', () => {
+  it('defaults ON when no override exists (LLM is the de<->vi default)', () => {
+    expect(isLlmMtEnabled(fakeStorage())).toBe(true);
+    expect(isLlmMtEnabled(null)).toBe(true); // no storage at all
   });
 
   it("persisted 'on' enables, 'off' disables — override wins over the default", () => {
     expect(isLlmMtEnabled(fakeStorage({ [LLM_MT_FLAG_KEY]: 'on' }))).toBe(true);
     expect(isLlmMtEnabled(fakeStorage({ [LLM_MT_FLAG_KEY]: 'off' }))).toBe(false);
-    // junk values fall back to the default (OFF)
-    expect(isLlmMtEnabled(fakeStorage({ [LLM_MT_FLAG_KEY]: 'yes' }))).toBe(false);
+    // junk values fall back to the default (ON since #49)
+    expect(isLlmMtEnabled(fakeStorage({ [LLM_MT_FLAG_KEY]: 'yes' }))).toBe(true);
   });
 
   it('setLlmMtEnabled persists the override; a throwing storage never crashes', () => {
@@ -52,13 +53,14 @@ describe('llmFlag (#44 opt-in gate)', () => {
 
   it('llmMtForPair: flag AND de<->vi pair (en pairs never take the LLM path)', () => {
     const on = fakeStorage({ [LLM_MT_FLAG_KEY]: 'on' });
-    const off = fakeStorage();
+    const off = fakeStorage({ [LLM_MT_FLAG_KEY]: 'off' });
     expect(llmMtForPair('de->vi', on)).toBe(true);
     expect(llmMtForPair('vi->de', on)).toBe(true);
     expect(llmMtForPair('de->en', on)).toBe(false);
     expect(llmMtForPair('en->de', on)).toBe(false);
+    // explicit opt-out restores Bergamot-only behavior for de<->vi (AC-NLM-13)
     expect(llmMtForPair('de->vi', off)).toBe(false);
-    // a throwing storage degrades to the default (OFF) — never throws
-    expect(llmMtForPair('de->vi', fakeStorage({}, true))).toBe(false);
+    // a throwing storage degrades to the default (ON) — never throws
+    expect(llmMtForPair('de->vi', fakeStorage({}, true))).toBe(true);
   });
 });

@@ -16,14 +16,42 @@ import { toSentenceLine } from '../context';
 const LANG_NAMES: Record<Lang, string> = { de: 'German', en: 'English', vi: 'Vietnamese' };
 
 /**
+ * Verified few-shot example pairs (issue #49 quality validation: the Qwen3-1.7B
+ * scored de->vi 10/10 and vi->de ~9/10 WITH these examples vs. semantic
+ * inversions without them — e.g. "somm hon" -> "früher", "lock the door").
+ * Only the de<->vi directions are keyed: en pairs use Bergamot (no LLM).
+ * Keys are `from->to` pairs.
+ */
+const FEW_SHOT_EXAMPLES: Record<string, Array<[string, string]>> = {
+  'de->vi': [
+    ['Guten Morgen! Wie geht es dir heute?', 'Chào buổi sáng! Hôm nay bạn thế nào?'],
+    ['Vergiss nicht, die Tür abzuschließen, wenn du gehst.', 'Đừng quên khóa cửa khi bạn ra ngoài.'],
+  ],
+  'vi->de': [
+    ['Đừng quên khóa cửa khi bạn ra ngoài.', 'Vergessen Sie nicht, die Tür abzuschließen, wenn Sie hinausgehen.'],
+    ['Bác sĩ khuyên tôi nên ngủ sớm hơn và uống nhiều nước.', 'Der Arzt rät mir, früher zu schlafen und mehr Wasser zu trinken.'],
+  ],
+};
+
+/**
  * System instruction (AC-LLM-2a): restrict the model to exactly one
- * translation output — no explanations, no context echo.
+ * translation output — no explanations, no context echo. For the de<->vi
+ * directions the instruction carries TWO verified few-shot example pairs
+ * (issue #49 quality validation): they anchor the small model's semantics
+ * while keeping the "Output ONLY the translation" contract.
  */
 export function buildLlmSystemInstruction(from: Lang, to: Lang): string {
-  return (
+  const base =
     `You are a translation engine. Translate the user's ${LANG_NAMES[from]} text to ` +
-    `${LANG_NAMES[to]}. Output ONLY the translation, nothing else.`
-  );
+    `${LANG_NAMES[to]}. Output ONLY the translation, nothing else.`;
+  const examples = FEW_SHOT_EXAMPLES[`${from}->${to}`];
+  if (!examples || examples.length === 0) return base;
+  const lines = ['Examples:'];
+  for (const [src, dst] of examples) {
+    lines.push(`${LANG_NAMES[from]}: ${src}`);
+    lines.push(`${LANG_NAMES[to]}: ${dst}`);
+  }
+  return `${base}\n\n${lines.join('\n')}`;
 }
 
 /** One LLM prompt: system + user message handed to the runtime. */

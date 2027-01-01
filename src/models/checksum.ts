@@ -3,7 +3,7 @@
  *
  * Issue #46 (AC-DL-L2/L4): hashing is done with the pure-JS incremental
  * implementation over BOUNDED SLICES of the input (views — no copies).
- * `crypto.subtle.digest` on a full 484 MB buffer makes WebKit hold an extra
+ * `crypto.subtle.digest` on a full ~1.3 GB buffer makes WebKit hold an extra
  * full copy (~1.45 GB peak) and jetsamed WKWebView; the sliced incremental
  * form keeps the peak at one buffer. The async signatures are kept so every
  * call site (Downloader, AtomicInstaller, ModelStore.load) is memory-bounded

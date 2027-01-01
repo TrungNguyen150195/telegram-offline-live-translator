@@ -17,16 +17,19 @@ import { FallbackMtEngine } from '../mt/llm/llmFallback';
 import { NativeMtEngine } from '../mt/native/nativeEngine';
 import { LlmMtEngine } from '../mt/llm/llmEngine';
 import { createWllamaLlmRuntime } from '../mt/llm/wllamaRuntime';
-import type { LlmRuntimeFactory } from '../mt/llm/runtime';
-import { isLlmPair } from '../models/packIds';
+import { createNativeLlamaRuntime } from '../mt/llm/nativeLlama';
+import { deleteNativeModel, getNativeModelHandle } from '../models/nativePersist';
+import type { LlmModelHandle, LlmRuntimeFactory } from '../mt/llm/runtime';
+import { isLlmPair, LLM_MT_PACK_ID } from '../models/packIds';
 import type { ModelStore } from '../models/store';
 import { parsePair } from '../shared/languages';
 import { defaultRuntimeAssets, type EngineMode, type LlmEngineKind, type RuntimeAssets } from './selection';
 import { assetUrl } from '../shared/assetUrl';
 import type { MtWorkerLike } from '../mt/real';
 
-/** UI label per LLM engine kind (#44 AC-LLM-5/13). */
+/** UI label per LLM engine kind (#44 AC-LLM-5/13; #49 adds 'llm-native'). */
 export const LLM_ENGINE_LABELS: Record<LlmEngineKind, string> = {
+  'llm-native': 'LLM · Native',
   native: 'Apple · Native',
   'llm-webgpu': 'LLM · WebGPU',
   'llm-cpu': 'LLM · CPU',
@@ -149,6 +152,120 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
       },
     });
 
+  // ---------------------------------------------------------------------------
+  // Issue #49: native llama.cpp chain for de<->vi (mtEngineKind 'llm-native',
+  // OQ-1): native llama.cpp (mmap'd sandbox file) -> Apple Translation bridge
+  // (demoted, still working) -> wllama WebGPU -> wllama CPU -> Bergamot.
+  // Each tier engages only when its dependency is available and every switch
+  // is visible (onFallback + indicator).
+  // ---------------------------------------------------------------------------
+  const nativeLlmKind = mtEngineKind === 'llm-native';
+
+  /** Expected GGUF sha256 from the pack meta (integrity checks + persist). */
+  const nativeMetaSha = async (): Promise<string | undefined> => (await opts.store.getMeta(LLM_MT_PACK_ID))?.sha256;
+
+  /**
+   * AC-NLM-2: path reference for the persisted native GGUF (NO bytes over the
+   * bridge on load). Undefined when the native file is missing/corrupt — the
+   * engine then falls to the bytes path (one-time persist recovery).
+   */
+  const loadNativeModelHandle = async (packId: string): Promise<LlmModelHandle | undefined> => {
+    const sha = (await opts.store.getMeta(packId))?.sha256;
+    return sha ? getNativeModelHandle(packId, sha) : undefined;
+  };
+
+  /**
+   * AC-NLM-8: when the web cache entry is evicted as corrupt, the native
+   * sandbox file for that pack is deleted too (no orphaned ~460 MB file).
+   */
+  const loadPackBytesWithNativeEviction = async (packId: string): Promise<Uint8Array | undefined> => {
+    try {
+      return await opts.store.load(packId);
+    } catch (err) {
+      await deleteNativeModel(packId);
+      throw err;
+    }
+  };
+  const loadPackFileWithNativeEviction = async (packId: string): Promise<File | undefined> => {
+    try {
+      return await opts.store.loadFile(packId);
+    } catch (err) {
+      await deleteNativeModel(packId);
+      throw err;
+    }
+  };
+
+  /** Tier 3: wllama WebGPU (same runtime as today's 'llm-webgpu' flavor). */
+  const createWllamaWebEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new LlmMtEngine({
+        createRuntime:
+          opts.createLlmRuntime ??
+          (() =>
+            createWllamaLlmRuntime({ gpuLayers: -1 })),
+        loadPackBytes: loadPackBytesWithNativeEviction,
+        loadPackFile: loadPackFileWithNativeEviction,
+      }),
+      createFallback: () => createWllamaCpuEngine(),
+      onFallback: (reason) => {
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS['llm-cpu']);
+        opts.onEngineError?.(`LLM WebGPU runtime unavailable (${reason}) — falling back to the CPU runtime.`);
+      },
+    });
+
+  /** Tier 4: wllama CPU -> Tier 5: Bergamot (unchanged AC-LLM-7/8 semantics). */
+  const createWllamaCpuEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new LlmMtEngine({
+        createRuntime:
+          opts.createLlmRuntime ??
+          (() =>
+            createWllamaLlmRuntime({ gpuLayers: 0 })),
+        loadPackBytes: loadPackBytesWithNativeEviction,
+        loadPackFile: loadPackFileWithNativeEviction,
+      }),
+      createFallback: () => createBergamot(),
+      onFallback: (reason) => {
+        opts.onMtEngineChange?.('Bergamot');
+        opts.onEngineError?.(
+          `LLM translation unavailable (${reason}) — switched to Bergamot.`,
+        );
+      },
+    });
+
+  /** Tier 2: the Apple system bridge (#44 Option A), demoted but intact. */
+  const createAppleTierEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new NativeMtEngine(),
+      createFallback: () => createWllamaWebEngine(),
+      onFallback: (reason) => {
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS['llm-webgpu']);
+        opts.onEngineError?.(`Apple bridge unavailable (${reason}) — falling back to the wllama runtime.`);
+      },
+    });
+
+  /** Tier 1: the native llama.cpp plugin (mmap'd weights, off-thread). */
+  const createLlamaNativeEngine = (): FallbackMtEngine =>
+    new FallbackMtEngine({
+      primary: new LlmMtEngine({
+        createRuntime:
+          opts.createLlmRuntime ??
+          (async () =>
+            createNativeLlamaRuntime({
+              packId: LLM_MT_PACK_ID,
+              expectedSha256: await nativeMetaSha(),
+            })),
+        loadPackBytes: loadPackBytesWithNativeEviction,
+        loadPackFile: loadPackFileWithNativeEviction,
+        loadPackHandle: loadNativeModelHandle,
+      }),
+      createFallback: () => createAppleTierEngine(),
+      onFallback: (reason) => {
+        opts.onMtEngineChange?.(LLM_ENGINE_LABELS.native);
+        opts.onEngineError?.(`Native LLM translation unavailable (${reason}) — falling back to the Apple bridge.`);
+      },
+    });
+
   if (!mtEngineKind) {
     // Bergamot-only session (en pairs, or de<->vi with the LLM path disabled):
     // unchanged #43 behavior — one shared worker, eager boot.
@@ -194,7 +311,7 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
           bergamotEngine.dispose();
           bergamotEngine = null;
         }
-        if (!llmFallbackEngine) llmFallbackEngine = createLlmFirstEngine();
+        if (!llmFallbackEngine) llmFallbackEngine = nativeLlmKind ? createLlamaNativeEngine() : createLlmFirstEngine();
         lastMtRoute = 'llm';
         await llmFallbackEngine.loadPair(pair);
         return llmFallbackEngine;

@@ -143,6 +143,16 @@ export class ModelStore {
     return JSON.parse(new TextDecoder().decode(raw)) as PackMeta;
   }
 
+  /**
+   * Issue #49 (OQ-2): delete ONLY the cached GGUF bytes and KEEP the meta
+   * entry — after the verified one-time native persist the web copy is
+   * redundant (the native runtime mmaps the sandbox file), but the meta's
+   * sha256/bytes remain needed for integrity checks + the storage indicator.
+   */
+  async deletePackBytes(packId: string): Promise<void> {
+    await this.cache.delete(`${PACK_PREFIX}${packId}`);
+  }
+
   /** Storage indicator (AC-10): installed packs + total bytes. */
   async listInstalled(): Promise<PackMeta[]> {
     const metas: PackMeta[] = [];

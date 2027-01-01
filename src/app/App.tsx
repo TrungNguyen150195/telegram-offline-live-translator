@@ -21,23 +21,33 @@ import {
   selectEngineMode,
   webGpuProbe as probeWebGpu,
   type EngineMode,
+  type SelectionResult,
 } from '../engines/selection';
 import { ModelStore } from '../models/store';
 import { IndexedDbPackCache } from '../models/idbPackCache';
+import { clearAllWithNative, persistLlmPackToNative } from '../models/nativePersist';
 import { Downloader } from '../models/downloader';
 import { LatencyRecorder } from '../shared/latency';
 import { ErrorCode, toAppError } from '../shared/errors';
 import type { Caption, LangPair } from '../shared/types';
-import { CaptionsView, DownloadConsent, LanguageSelector, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
+import { CaptionsView, DownloadConsent, LanguageSelector, NativeLlmOffer, NeuralVoiceOffer, OfflineBanner, SpeechRateSlider, SpeechToggle, StoragePanel } from './components';
 import { ensureModelsForPair, gateErrorMessage, planModelsForPair, type PlannedPack } from './modelGate';
 import { hotSwitchPair } from './pairSwitch';
+import {
+  adoptNativeLlmEngine,
+  installNativeLlmPack,
+  NativeLlmOfferGuard,
+  shouldOfferNativeLlm,
+} from './nativeLlmOffer';
+import { nativeLlamaSupported } from '../mt/llm/nativeLlama';
+import { nativeLlmPackAvailable } from '../models/nativePersist';
 import { assetUrl } from '../shared/assetUrl';
 import { parsePair } from '../shared/languages';
 import { createSpeaker } from '../speech/tts';
 import { clampSpeechRate, readSpeechRate, writeSpeechRate, type SpeechRateStorage } from '../speech/speechRate';
 import { createAdaptiveSpeaker, createNeuralTtsSpeaker, type NeuralTtsSpeaker } from '../speech/neural';
 import { fetchManifestWithLocalOverride } from '../models/planner';
-import { isLlmPair, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
+import { isLlmPair, LLM_MT_PACK_ID, neuralTtsPackId, requiredPackIds, requiredPackIdsForLlm } from '../models/packIds';
 import { llmMtForPair } from '../mt/llm/llmFlag';
 import { LLM_ENGINE_LABELS } from '../engines/context';
 import { CAPTION_WINDOW_CAP } from '../session/sessionStore';
@@ -143,6 +153,14 @@ export function App() {
   const [speakOn, setSpeakOn] = useState<boolean | null>(null);
   const [speechHint, setSpeechHint] = useState<string | null>(null);
   const [neuralOffer, setNeuralOffer] = useState<{ lang: Lang; bytes: number } | null>(null);
+  // Issue #49 rework round 1 (user-approved): non-blocking, DISMISSIBLE offer
+  // of the one-time 484 MB on-device LLM download while a de<->vi session
+  // runs on a device with the native llama.cpp plugin. Modeled on the
+  // neural-voice offer above (session-scoped guard, never blocks start).
+  const [nativeLlmOffer, setNativeLlmOffer] = useState<{ bytes: number } | null>(null);
+  const nativeLlmOfferRef = useRef<{ bytes: number } | null>(null);
+  nativeLlmOfferRef.current = nativeLlmOffer;
+  const nativeLlmOfferGuardRef = useRef(new NativeLlmOfferGuard());
   // Issue #10 (AC-DL-1..4): pending download consent. The banner's Download
   // button continues the interrupted start/switch; Cancel just clears the
   // state (no download, current session/pair untouched, retry = try again).
@@ -201,6 +219,10 @@ export function App() {
   const effectiveSpeakOn = speakOn ?? speaker.enabled;
   const [mtError, setMtError] = useState<string | null>(null);
   const engineRef = useRef<EngineContext | null>(null);
+  // D1 fix (QA rework round 2): live pair reference — installNativeLlm's
+  // adopt continuation must never apply a pair the user already left.
+  const pairRef = useRef<LangPair>(pair);
+  pairRef.current = pair;
   /** Telegram WebApp instance captured at boot (AC-16 backgrounding events). */
   const webAppRef = useRef<ReturnType<typeof initTelegramApp>['webApp']>(null);
 
@@ -311,6 +333,107 @@ export function App() {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Issue #49 rework round 1: non-blocking LLM pack offer (user-approved).
+  // The #44 zero-download instant start stays intact; when a de<->vi session
+  // runs on a device with the native plugin and the LLM pack is neither
+  // natively persisted nor web-cached (device evidence: packIdsForPair never
+  // offered it, so the native tier could never engage), a dismissible banner
+  // proposes the one-time download. Offline / flag-off / plugin-absent /
+  // dismissed -> no offer. The blocking consent modal is NOT reused.
+  // ---------------------------------------------------------------------------
+  async function maybeOfferNativeLlm(target: LangPair): Promise<void> {
+    const guard = nativeLlmOfferGuardRef.current;
+    if (!guard.canOffer() || guard.offerShown || nativeLlmOfferRef.current || downloadRef.current) return;
+    if (!pipelineRef.current) return; // offer only while a session is running
+    try {
+      const decision = shouldOfferNativeLlm(
+        {
+          llmEnabled: llmMtForPair(target),
+          nativeSupported: await nativeLlamaSupported(),
+          packAvailable: await nativeLlmPackAvailable(new ModelStore(new IndexedDbPackCache()), LLM_MT_PACK_ID),
+          online: typeof navigator === 'undefined' ? false : navigator.onLine !== false,
+        },
+        target,
+      );
+      if (decision !== 'offer') return;
+      const manifest = await fetchManifestWithLocalOverride(fetch);
+      const pack = manifest.find((p) => p.id === LLM_MT_PACK_ID);
+      if (!pack) return; // not in the release manifest — nothing to offer
+      guard.markOffered();
+      setNativeLlmOffer({ bytes: pack.bytes });
+    } catch {
+      /* manifest failure (offline) — no offer, session continues */
+    }
+  }
+
+  function dismissNativeLlmOffer(): void {
+    nativeLlmOfferGuardRef.current.dismiss(); // never re-offer this session
+    setNativeLlmOffer(null);
+  }
+
+  /** Accept: stream-download -> native persist (OQ-2) -> hot-switch engine. */
+  async function installNativeLlm(): Promise<void> {
+    if (!nativeLlmOfferRef.current) return;
+    setNativeLlmOffer(null); // the banner switches to the progress display
+    const store = new ModelStore(new IndexedDbPackCache(), new Downloader());
+    const result = await installNativeLlmPack({
+      store,
+      onProgress: (p) => setDownload({ id: LLM_MT_PACK_ID, fraction: p.fraction }),
+    });
+    setDownload(null);
+    if (!result.ok) {
+      // Existing error taxonomy (AC-15); the shown memo was never dismissed,
+      // so the offer may re-fire on the next opportunity.
+      nativeLlmOfferGuardRef.current.resetForRetry();
+      setDownloadError(result.error);
+      return;
+    }
+    await refreshStorage();
+    // D1 fix (belt): the user may have switched pair during the multi-minute
+    // download — never revert the pipeline to the accepted (stale) pair.
+    if (pairRef.current !== pair) {
+      diagLog('native-llm offer: pair changed during the download — engine switch skipped');
+      return;
+    }
+    await adoptNativeLlmEngine({
+      pair,
+      currentPair: () => pairRef.current, // D1 fix (suspenders): re-checked inside adopt
+      selectMode: (p) => selectEngines(new ModelStore(new IndexedDbPackCache()), p),
+      rebuildContext: (mode, selection) => rebuildEngineContext(mode, selection, pair),
+      applyEngineRebuild: async (p) => {
+        // Same-pair engine rebuild: AC-TTS-4 cancel + fresh dedupe, then the
+        // pipeline's switchPair — generation bump + stale drop, so in-flight
+        // segments of the OLD engine never double-fire onTranslated (AC-8).
+        speaker.reset(parsePair(p).to);
+        await pipelineRef.current?.switchPair(p);
+      },
+      reportError: setDownloadError,
+    });
+  }
+
+  /**
+   * Shared engine-context rebuild (pairSwitch's rebuildContext closure AND
+   * the native-LLM adopt path): dispose + recreate with the selected kind.
+   */
+  function rebuildEngineContext(mode: EngineMode, selection: SelectionResult, fallbackPair: LangPair): void {
+    setEngineMode(mode);
+    setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
+    engineRef.current?.dispose();
+    engineRef.current = createEngineContext({
+      mode,
+      store: new ModelStore(new IndexedDbPackCache()),
+      onEngineError: setEngineError,
+      mtEngineKind: selection.mtEngine,
+      onMtEngineChange: (label) => {
+        setMtEngineLabel(label);
+        // `fallbackPair` (not the stale `pair` state): the fallback fires
+        // during a switch to the NEW pair.
+        if (label === 'Bergamot') void ensureModels(fallbackPair);
+      },
+    });
+  }
+
   // AC-NTTS-2: one-click neural-voice download offer. Fired (once per
   // language) when TTS speaks but the tts-<lang> pack is missing; offline
   // manifest failures keep the Web Speech fallback with no offer.
@@ -416,6 +539,18 @@ export function App() {
         store,
         onProgress: (id, p) => setDownload({ id, fraction: p.fraction }),
         packIds: packIdsForPair, // #44: LLM-aware required set for de<->vi
+        // #49 (AC-NLM-4/OQ-2): after the verified LLM-pack install the bytes
+        // are handed to the native llama.cpp plugin exactly once and the web
+        // GGUF copy is deleted (meta kept) — add-on, never blocks the gate.
+        afterPackInstall: async (packId) => {
+          // Device-QA defect #3 (issue #49), call-site belt: ONLY the LLM pack
+          // may cross into the native persist (whose OQ-2 step deletes web
+          // bytes). ASR/MT/TTS packs are web-cache-only — persisting one
+          // natively + deleting its web bytes killed the ASR engine on device.
+          // (persistLlmPackToNative now also guards internally.)
+          if (packId !== LLM_MT_PACK_ID) return;
+          await persistLlmPackToNative(store, packId);
+        },
       },
       targetPair,
     );
@@ -558,6 +693,9 @@ export function App() {
       await pipeline.start();
       const session = await capture.start((chunk) => pipeline.handleAudioChunk(chunk));
       captureRef.current = session;
+      // Issue #49 rework round 1: session running — offer the one-time LLM
+      // download when the native plugin + missing pack + online (non-blocking).
+      void maybeOfferNativeLlm(pair);
     } catch (err) {
       const appErr = toAppError(err);
       // AC-12: explicit re-enable instructions, app stays navigable.
@@ -619,23 +757,7 @@ export function App() {
           // #44 D1 fix: rebuild also when the MT engine kind changes
           // (Bergamot <-> LLM) — not only on real<->mock mode flips.
           currentMtEngine: engineRef.current?.mtEngineKind,
-          rebuildContext: (mode, selection) => {
-            setEngineMode(mode);
-            setMtEngineLabel(selection.mtEngine ? LLM_ENGINE_LABELS[selection.mtEngine] : null);
-            engineRef.current?.dispose();
-            engineRef.current = createEngineContext({
-              mode,
-              store: new ModelStore(new IndexedDbPackCache()),
-              onEngineError: setEngineError,
-              mtEngineKind: selection.mtEngine,
-              onMtEngineChange: (label) => {
-                setMtEngineLabel(label);
-                // `next` (not the stale `pair` state): the fallback fires
-                // during the switch to the NEW pair.
-                if (label === 'Bergamot') void ensureModels(next);
-              },
-            });
-          },
+          rebuildContext: (mode, selection) => rebuildEngineContext(mode, selection, next),
           applySwitch: async (nextPair) => {
             // AC-TTS-4: cancel speech + fresh dedupe for the new pair. Issue
             // #26 (AC-2): the NEW target language is forwarded so the neural
@@ -651,6 +773,9 @@ export function App() {
         next,
         pair,
       );
+      // Issue #49 rework round 1: a successful switch INTO a de<->vi pair
+      // re-evaluates the (non-blocking) LLM pack offer.
+      void maybeOfferNativeLlm(next);
     } finally {
       switchingRef.current = false;
       setSwitchingPair(false);
@@ -675,7 +800,9 @@ export function App() {
 
   async function clearModels() {
     const store = new ModelStore(new IndexedDbPackCache());
-    await store.clearAll(); // never touches transcripts (separate namespace)
+    // #49 (AC-NLM-8): clears the web model cache AND the native llama.cpp
+    // sandbox files (no orphaned ~460 MB file); transcripts are untouched.
+    await clearAllWithNative(store);
     await refreshStorage();
   }
 
@@ -815,10 +942,23 @@ export function App() {
       {effectiveSpeakOn && neuralOffer && !download && (
         <NeuralVoiceOffer bytes={neuralOffer.bytes} onDownload={() => void installNeuralVoice()} />
       )}
+      {/* Issue #49 rework round 1: non-blocking LLM pack offer (dismissible,
+          session-scoped; never blocks the running session). */}
+      {nativeLlmOffer && !download && (
+        <NativeLlmOffer
+          bytes={nativeLlmOffer.bytes}
+          onDownload={() => void installNativeLlm()}
+          onDismiss={dismissNativeLlmOffer}
+        />
+      )}
       <div class="row">
+        {/* D1 fix: switching pair during an active download (the consent flow
+            or the #49 LLM offer) raced the download continuations — the
+            selector stays disabled while a download is active, same as the
+            consent modal. */}
         <LanguageSelector
           pair={pair}
-          enabled={!switchingPair && !pendingConsent}
+          enabled={!switchingPair && !pendingConsent && !download}
           onSelect={(p) => void switchPair(p)}
         />
         <SpeechToggle

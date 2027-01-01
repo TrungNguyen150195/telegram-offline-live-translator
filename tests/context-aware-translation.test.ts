@@ -147,6 +147,15 @@ describe('context-aware MT helpers (issue #42)', () => {
     expect(() => stripContextTranslation('c1 satz merged', 1)).toThrow(/could not be stripped/);
     expect(() => stripContextTranslation('c1\nc2', 2)).toThrow(/could not be stripped/);
   });
+
+  it('stripContextTranslation is LENIENT on extra lines: the LAST line (the fresh translation) wins (device-QA, issue #49)', () => {
+    // model translated the context too (2 context -> 5 lines): recoverable
+    expect(stripContextTranslation('c1-übersetzt\nc2-übersetzt\nZwischensatz.\nNoch einer.\nsatz', 2)).toBe('satz');
+    // model split the sentence into two lines: the last fragment is returned
+    expect(stripContextTranslation('c1\nsatz-fragment-1\nsatz-fragment-2', 1)).toBe('satz-fragment-2');
+    // exact-count output is unchanged (last line == segment N's line)
+    expect(stripContextTranslation('c1\nc2\nc3\nsatz', 3)).toBe('satz');
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -37,7 +37,8 @@ export type SessionPhase =
 export interface ModelPackDescriptor {
   /**
    * Stable id, e.g. "tinyasr-de", "bergamot-en-de" or "tts-vi" (neural voice, issue #9).
-   * #44: "llm-qwen3-0.6b-q4" (on-device LLM translator, kind "llm").
+   * #44: "llm-qwen3-1.7b-q4" (on-device LLM translator, kind "llm"; the
+   * retired "llm-qwen3-0.6b-q4" entry remains in the manifest for history).
    */
   id: string;
   kind: 'asr' | 'mt' | 'tts' | 'llm';

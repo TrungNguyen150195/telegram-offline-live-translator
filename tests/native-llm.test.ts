@@ -28,8 +28,9 @@ import { FallbackMtEngine } from '../src/mt/llm/llmFallback';
 import { createEngineContext, LLM_ENGINE_LABELS } from '../src/engines/context';
 import { selectEngineMode } from '../src/engines/selection';
 import { packsReadyOrOffline } from '../src/models/planner';
+import { ensureModelsForPair, planModelsForPair } from '../src/app/modelGate';
 import { ModelStore } from '../src/models/store';
-import { LLM_MT_PACK_ID } from '../src/models/packIds';
+import { LLM_MT_PACK_ID, requiredPackIdsForLlm } from '../src/models/packIds';
 import { packFiles } from '../src/models/packArchive';
 import { translateWithTimings } from '../src/mt/translator';
 import type { MtWorkerLike, MtWorkerOutMsg } from '../src/mt/real';
@@ -400,6 +401,97 @@ describe('persistLlmPackToNative — web bytes deleted after verified persist (O
     setLlamaCppBridgeForTests(bridge);
     const { store, cache } = await storeWith(llmPacks());
     expect(await persistLlmPackToNative(store)).toBe(false);
+    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes); // untouched
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Device-QA defect #3 (issue #49) — non-LLM packs must NEVER be natively
+// persisted / lose their web bytes
+// ---------------------------------------------------------------------------
+describe('persistLlmPackToNative — non-LLM pack guard (device-QA defect #3)', () => {
+  it('(a) an ASR pack id is rejected BEFORE any side effect: no persist, web bytes intact', async () => {
+    const bridge = new FakeLlamaBridge();
+    setLlamaCppBridgeForTests(bridge);
+    const { store, cache } = await storeWith([['tinyasr-de', bytesOf('tinyasr-de'), 'asr', ['de']]]);
+    expect(await persistLlmPackToNative(store, 'tinyasr-de')).toBe(false);
+    expect(bridge.methodCalls('persistBegin')).toBe(0); // no native persist attempt
+    expect(bridge.files.size).toBe(0);
+    // the ASR engine consumes the pack from the WEB cache only — it must survive
+    expect(await cache.get('pack:tinyasr-de')).toEqual(bytesOf('tinyasr-de'));
+    expect(await store.load('tinyasr-de')).toEqual(bytesOf('tinyasr-de'));
+  });
+
+  it('(b) the LLM pack persists + deletes its web bytes (OQ-2 unchanged, explicit id)', async () => {
+    const bridge = new FakeLlamaBridge();
+    setLlamaCppBridgeForTests(bridge);
+    const { store, cache } = await storeWith(llmPacks());
+    expect(await persistLlmPackToNative(store, LLM_MT_PACK_ID)).toBe(true);
+    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes);
+    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toBeUndefined(); // OQ-2
+    expect(await store.getMeta(LLM_MT_PACK_ID)).toBeDefined(); // meta kept
+  });
+
+  it('(c) end-to-end gate install of the ASR pack keeps its web bytes loadable (pre-fix wiring)', async () => {
+    const bridge = new FakeLlamaBridge();
+    setLlamaCppBridgeForTests(bridge);
+    const cache = new FakePackCache();
+    const manifest = [descriptor('tinyasr-de', bytesOf('tinyasr-de'), 'asr', ['de'])];
+    const fetchFn = (async () => new Response(JSON.stringify(manifest), { status: 200 })) as unknown as typeof fetch;
+    const downloader = { download: async () => bytesOf('tinyasr-de') } as unknown as ConstructorParameters<typeof ModelStore>[1];
+    const store = new ModelStore(cache, downloader);
+    // The PRE-FIX App wiring shape: the hook fires for EVERY gate-installed pack.
+    const result = await ensureModelsForPair(
+      {
+        store,
+        fetchFn,
+        packIds: () => ['tinyasr-de'],
+        afterPackInstall: async (id) => {
+          await persistLlmPackToNative(store, id);
+        },
+      },
+      'de->en',
+    );
+    expect(result.ok).toBe(true);
+    // the ASR pack was NOT natively persisted and its web bytes still load
+    expect(bridge.methodCalls('persistBegin')).toBe(0);
+    expect(await store.load('tinyasr-de')).toEqual(bytesOf('tinyasr-de'));
+  });
+
+  it('(d) a failed OQ-2 web-bytes delete does NOT fail the handoff (native persist already verified)', async () => {
+    const bridge = new FakeLlamaBridge();
+    setLlamaCppBridgeForTests(bridge);
+    const { store, cache } = await storeWith(llmPacks());
+    const realDelete = store.deletePackBytes.bind(store);
+    void realDelete;
+    (store as unknown as { deletePackBytes: (id: string) => Promise<void> }).deletePackBytes = async () => {
+      throw new Error('simulated IDB delete failure'); // bytes RETAINED
+    };
+    // the expensive verified native persist SUCCEEDED — the handoff is true
+    expect(await persistLlmPackToNative(store)).toBe(true);
+    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes);
+    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes); // retained, reclaimed later
+  });
+});
+
+describe('planModelsForPair — redundant web-copy cleanup at the gate (device-QA defect #3)', () => {
+  it('a web-cached LLM pack that is ALSO natively persisted loses its web copy on the next gate', async () => {
+    const bridge = new FakeLlamaBridge();
+    setLlamaCppBridgeForTests(bridge);
+    const { store, cache } = await storeWith(llmPacks());
+    await persistLlmPackToNative(store); // persist + delete web bytes (OQ-2)
+    await cache.put(`pack:${LLM_MT_PACK_ID}`, llmBytes); // simulate the copy that survived on device
+    const plan = await planModelsForPair({ store, packIds: (pair) => requiredPackIdsForLlm(pair) }, 'de->vi');
+    expect(plan.complete).toBe(true); // nothing missing: native file + ASR web bytes
+    expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toBeUndefined(); // stale copy DROPPED
+    expect(bridge.files.get(LLM_MT_PACK_ID)).toEqual(llmBytes); // native file still the storage of record
+    expect(await store.load('tinyasr-de')).toEqual(bytesOf('tinyasr-de')); // ASR web bytes untouched
+  });
+
+  it('a web-cached LLM pack WITHOUT the native file keeps its web copy (control)', async () => {
+    setLlamaCppBridgeForTests(new FakeLlamaBridge()); // supported probe, no native files
+    const { store, cache } = await storeWith(llmPacks());
+    await planModelsForPair({ store, packIds: (pair) => requiredPackIdsForLlm(pair) }, 'de->vi');
     expect(await cache.get(`pack:${LLM_MT_PACK_ID}`)).toEqual(llmBytes); // untouched
   });
 });

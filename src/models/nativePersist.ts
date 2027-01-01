@@ -168,24 +168,55 @@ export async function nativeLlmPackAvailable(store: ModelStore, packId: string =
  * bytes to the plugin exactly once, then delete the web GGUF bytes (OQ-2),
  * keeping the meta entry. Best-effort: on any failure the web copy stays and
  * the session falls back to the wllama path (never blocks the download).
+ *
+ * Device-QA defect #3 guard (issue #49): ONLY the LLM pack may ever cross
+ * into the native persist — this hook is wired as a generic afterPackInstall
+ * (planner.ts fires it for EVERY gate-installed pack), and the ASR/MT/TTS
+ * engines consume their packs from the WEB cache only. Persisting a non-LLM
+ * pack natively AND deleting its web bytes kills that engine entirely
+ * ("Real ASR unavailable" + the native LLM tier refusing for the missing
+ * ASR pack). Non-LLM ids are rejected before ANY side effect.
  */
 export async function persistLlmPackToNative(store: ModelStore, packId: string = LLM_MT_PACK_ID): Promise<boolean> {
   try {
+    if (packId !== LLM_MT_PACK_ID) {
+      diagLog(`native persist: ${packId} is not the LLM pack — skipped (web-cache-only pack)`);
+      return false;
+    }
     if (!(await nativeLlamaSupported())) return false;
     const meta = await store.getMeta(packId);
     if (!meta) return false;
     if (await isNativeModelPersisted(packId, meta.sha256)) {
-      await store.deletePackBytes(packId); // already persisted — web bytes redundant
+      await deleteWebBytesBestEffort(store, packId); // already persisted — web bytes redundant
       return true;
     }
     const bytes = await store.load(packId); // checksum-verified read (#46 pipeline unchanged)
     if (!bytes) return false;
     await new NativeModelPersistor().persistModel({ packId, sha256: meta.sha256, source: bytes });
-    await store.deletePackBytes(packId); // OQ-2: web GGUF bytes deleted after VERIFIED persist
+    await deleteWebBytesBestEffort(store, packId); // OQ-2: web GGUF bytes deleted after VERIFIED persist
     return true;
   } catch (err) {
     diagLog(`native persist: handoff failed (web copy kept, wllama fallback): ${err instanceof Error ? err.message : String(err)}`);
     return false;
+  }
+}
+
+/**
+ * OQ-2 delete, isolated: a failed web-bytes deletion must NOT fail the
+ * handoff — the expensive verified native persist already SUCCEEDED and the
+ * native tier is live; the redundant web copy is only reclaimed storage.
+ * Logged distinctly so a device diag session can pinpoint a stuck web copy
+ * (device-QA defect #3 follow-up: the 1.7B web copy survived the first
+ * on-device handoff — either this delete failed (then caught here, handoff
+ * previously reported as failed) or the storage reading was stale; both are
+ * now observable and non-fatal, and the next gate drops a redundant copy —
+ * see planModelsForPair).
+ */
+async function deleteWebBytesBestEffort(store: ModelStore, packId: string): Promise<void> {
+  try {
+    await store.deletePackBytes(packId);
+  } catch (err) {
+    diagLog(`native persist: OQ-2 web-bytes delete failed for ${packId} — web copy retained: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

@@ -16,7 +16,7 @@ import { AppError, ErrorCode, toAppError } from '../shared/errors';
 import type { LangPair } from '../shared/types';
 import type { ModelStore } from '../models/store';
 import { ensurePairModels, fetchManifestWithLocalOverride, requiredPackIds } from '../models/planner';
-import { nativeLlmPackAvailable } from '../models/nativePersist';
+import { isNativeModelPersisted, nativeLlmPackAvailable } from '../models/nativePersist';
 import { LLM_MT_PACK_ID } from '../models/packIds';
 import type { DownloadProgress } from '../models/downloader';
 import { diagLog } from '../shared/diag';
@@ -150,6 +150,25 @@ export async function planModelsForPair(
       const webCached = await deps.store.load(id);
       const nativeAvailable = !webCached && id === LLM_MT_PACK_ID && (await nativeLlmPackAvailable(deps.store, id));
       if (!webCached && !nativeAvailable) missingIds.push(id);
+      // Device-QA defect #3 cleanup (issue #49): when the LLM pack is BOTH
+      // web-cached AND natively persisted, the web copy is redundant (OQ-2 —
+      // the native sandbox file is the storage of record). This per-session
+      // planning gate is the "next persist opportunity" that drops a copy
+      // whose OQ-2 delete was missed (e.g. the stale ~1.2 GB web copy the
+      // failed on-device handoff left behind). Same semantics as
+      // persistLlmPackToNative's early branch; best-effort — a failure only
+      // means the copy is reclaimed on a later gate.
+      if (webCached && id === LLM_MT_PACK_ID) {
+        try {
+          const meta = await deps.store.getMeta(id);
+          if (meta && (await isNativeModelPersisted(id, meta.sha256))) {
+            await deps.store.deletePackBytes(id);
+            diagLog(`model gate: dropped the redundant web copy of ${id} (natively persisted, OQ-2)`);
+          }
+        } catch {
+          /* best-effort — the copy is reclaimed on a later gate */
+        }
+      }
     }
   } catch (err) {
     return { complete: false, offline: false, missing: [], totalBytes: 0, error: gateErrorMessage(toAppError(err)) };

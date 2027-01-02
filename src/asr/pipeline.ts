@@ -28,6 +28,7 @@ import {
 import { isFragmentMergeEnabled } from './fragmentFlag';
 import { isAsrRolloverEnabled } from './rolloverFlag';
 import { isStableTailEnabled } from './stableTailFlag';
+import { diagLog } from '../shared/diag';
 
 export interface PipelineDeps {
   /** Factory must wire the callbacks into the engine. */
@@ -108,6 +109,30 @@ export interface PipelineDeps {
    */
   rolloverFlushTimeoutMs?: number;
   /**
+   * AC-RO-12a: deadline (ms) for the swapped-in engine's FIRST FINAL (or
+   * first PARTIAL — both prove the engine is producing recognition output)
+   * after a rollover; default ROLLOVER_HEALTH_WINDOW_MS (10 000 ms).
+   */
+  rolloverHealthWindowMs?: number;
+  /**
+   * AC-RO-12b: recovery retries when the health window elapses without
+   * output; default ROLLOVER_RECOVERY_RETRIES (2). Retries exhausted falls
+   * back to a fresh old-engine-type instance (Q3: keep recording, fail loud).
+   */
+  rolloverRecoveryRetries?: number;
+  /**
+   * #75 rework 1: delay (ms) between recovery attempts (default
+   * ROLLOVER_RECOVERY_BACKOFF_MS = 2 000) — an immediate re-init under
+   * memory pressure fails repeatedly on device.
+   */
+  rolloverRecoveryBackoffMs?: number;
+  /**
+   * AC-RO-14: watchdog threshold (ms) of consecutive audio time without a
+   * FINAL while recording; default FINAL_WATCHDOG_SILENCE_MS (30 000 ms).
+   * The watchdog is armed ONLY while the rollover flag is ON.
+   */
+  finalWatchdogSilenceMs?: number;
+  /**
    * Issue #69 Part 3 (AC-ST-1) explicit policy override for the
    * stable-tail partial mask: when provided it wins over the kill-switch
    * flag (headless tests pin the policy deterministically); when absent
@@ -130,8 +155,47 @@ const PROVISIONAL_MIN_LENGTH_DELTA = 8;
  * Issue #69 (AC-RO-2): silent ASR rollover period (~10 min per the issue)
  * and bounded finish-flush wait (AC-RO-4). Both injectable via deps.
  */
-export const ROLLOVER_INTERVAL_MS = 600_000;
+export const ROLLOVER_INTERVAL_MS = import.meta.env.VITE_ROLLOVER_INTERVAL_MS
+  ? Number(import.meta.env.VITE_ROLLOVER_INTERVAL_MS)
+  : 600_000; // TEMP instrumented: env-overridable for the device A/B experiment
 export const ROLLOVER_FLUSH_TIMEOUT_MS = 2_000;
+
+/**
+ * AC-RO-12a: deadline for a freshly swapped-in engine to prove productivity
+ * (first FINAL or first PARTIAL). Injectable via deps.rolloverHealthWindowMs.
+ */
+export const ROLLOVER_HEALTH_WINDOW_MS = 10_000;
+
+/**
+ * AC-RO-12b: how many times the pipeline retries new-engine creation when the
+ * swapped-in engine misses its health window. After the retries are exhausted
+ * the pipeline falls back to a fresh instance of the OLD (known-good) engine
+ * type — never left without a wired engine while phase === 'recording'.
+ */
+export const ROLLOVER_RECOVERY_RETRIES = 2;
+
+/**
+ * AC-RO-14: consecutive-audio-seconds-without-a-FINAL threshold for the
+ * FINAL-production watchdog (armed ONLY while the rollover flag is ON).
+ * Injectable via deps.finalWatchdogSilenceMs.
+ */
+export const FINAL_WATCHDOG_SILENCE_MS = 30_000;
+
+/**
+ * AC-RO-11b: the un-finalized window is retained per (pair, generation) and
+ * re-fed into the replacement engine after a swap so that exactly ONE FINAL
+ * eventually covers it. Capped to ROLLOVER_REFEED_WINDOW_MS of chunk
+ * timestamps; the oldest chunks beyond the cap are dropped fail-loud
+ * (`pipeline: rollover window-cap drop` diag lines).
+ */
+export const ROLLOVER_REFEED_WINDOW_MS = 120_000;
+
+/**
+ * #75 rework 1: delay between recovery attempts — immediate re-init under
+ * memory pressure fails repeatedly (measured: every init hung back-to-back).
+ * Injectable via deps.rolloverRecoveryBackoffMs.
+ */
+export const ROLLOVER_RECOVERY_BACKOFF_MS = 2_000;
 
 /**
  * Issue #24: per-segment bookkeeping caps. A multi-hour session must not
@@ -217,6 +281,42 @@ export class AsrPipeline {
    */
   private rolloverTimer: ReturnType<typeof setInterval> | null = null;
   private rolloverInFlight = false;
+  private dbgChunkCount = 0;
+
+  /**
+   * AC-RO-11b: the un-finalized window — every audio chunk fed to the CURRENT
+   * engine since its last FINAL (tracked only while the rollover flag is ON).
+   * On a swap the whole window is re-fed into the replacement engine so
+   * exactly ONE FINAL eventually covers it (zero silent abandonment, zero
+   * loss); bounded by ROLLOVER_REFEED_WINDOW_MS (fail-loud cap drop).
+   */
+  private rolloverWindow: PcmChunk[] = [];
+  /** AC-RO-11c: chunks dropped by the re-feed window cap (fail-loud diag). */
+  private rolloverWindowDropped = 0;
+
+  /**
+   * AC-RO-12: first-output health check for the freshly swapped-in engine —
+   * SINGLE deadline timer (never accumulated), cleared by stop/pair-switch/
+   * pause/dispose and by a productive engine.
+   */
+  private healthTimer: ReturnType<typeof setTimeout> | null = null;
+  private healthEngine: AsrEngine | null = null;
+  /** Engines created for the current (pair, generation): 1 = the swap engine. */
+  private healthAttempt = 0;
+  /** Any engine output (partial or final) since the last swap marks health. */
+  private healthProductive = false;
+
+  /**
+   * AC-RO-14: FINAL-production watchdog — counts consecutive audio seconds
+   * without a FINAL while the rollover flag is ON (any engine); armed with
+   * the rollover timer, cleared by stop/pause/dispose. Flag OFF: no timer.
+   */
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogLastFinalAt = 0;
+  private watchdogNoFinalCount = 0;
+  /** Rollover swap timestamp for the first-FINAL latency diag (AC-RO-13). */
+  private rolloverSwappedAt = 0;
+  private rolloverFirstFinalLogged = false;
 
   constructor(private readonly deps: PipelineDeps) {
     // Honor the caller's (user's) pre-Start pair selection; 'de->en' stays the
@@ -269,33 +369,113 @@ export class AsrPipeline {
     return this.stopped || this.state.generation !== generation || this.state.pair !== pair;
   }
 
-  /** Callbacks capture the pair/generation of THEIR engine instance (AC-8). */
-  private wireCallbacks(pair: LangPair, generation: number): AsrCallbacks {
+  /**
+   * Callbacks capture the pair/generation of THEIR engine instance (AC-8) —
+   * AND the engine identity itself (AC-RO-12e): once the engine is swapped
+   * out / disposed, its late worker messages are dropped here so they can
+   * never emit into the new state (unwire-before-dispose semantics).
+   */
+  private wireCallbacks(
+    engineBox: { engine: AsrEngine | null },
+    pair: LangPair,
+    generation: number,
+    dropLateMessages: boolean,
+  ): AsrCallbacks {
     return {
       // Issue #69 Part 3 (AC-ST-2): the optional stable/unstable split is
       // forwarded additively — engines that do not provide it (undefined)
       // keep today's full-text rendering everywhere downstream.
-      onPartial: (id, text, ts, stableText) => this.handlePartial(id, text, ts, pair, generation, stableText),
-      onFinal: (id, text, startMs, endMs) =>
-        void this.handleFinal(id, text, startMs, endMs, pair, generation),
+      onPartial: (id, text, ts, stableText) => {
+        if (dropLateMessages && this.engine !== engineBox.engine) return; // AC-RO-12e
+        this.markEngineOutput();
+        this.handlePartial(id, text, ts, pair, generation, stableText);
+      },
+      onFinal: (id, text, startMs, endMs) => {
+        if (dropLateMessages && this.engine !== engineBox.engine) return; // AC-RO-12e
+        this.markEngineOutput(true);
+        void this.handleFinal(id, text, startMs, endMs, pair, generation);
+      },
     };
+  }
+
+  /**
+   * AC-RO-12e-safe engine creation: the factory receives callbacks that are
+   * bound to the CREATED engine (resolved after the factory returns), so a
+   * message arriving after the engine was swapped out is dropped, never
+   * emitted into the new state.
+   */
+  private createEngine(pair: LangPair, generation: number): AsrEngine {
+    const engineBox: { engine: AsrEngine | null } = { engine: null };
+    // AC-RO-15: with the flag OFF the late-message guard is INERT — every
+    // code path stays byte-identical to the pre-fix build.
+    const dropLateMessages = this.rolloverEnabled();
+    const engine = this.deps.getAsrEngine(
+      pair,
+      generation,
+      this.wireCallbacks(engineBox, pair, generation, dropLateMessages),
+    );
+    engineBox.engine = engine;
+    return engine;
+  }
+
+  /** AC-RO-12a/13: any engine output proves the swapped-in engine alive. */
+  private markEngineOutput(isFinal = false): void {
+    const now = (this.deps.now ?? Date.now)();
+    this.healthProductive = true;
+    if (isFinal) this.watchdogLastFinalAt = now;
+    if (
+      isFinal &&
+      this.rolloverSwappedAt !== 0 &&
+      !this.rolloverFirstFinalLogged &&
+      this.engine !== null &&
+      this.engine === this.healthEngine
+    ) {
+      this.rolloverFirstFinalLogged = true;
+      diagLog(`pipeline: rollover first-final latencyMs=${Math.round(now - this.rolloverSwappedAt)}`);
+    }
   }
 
   async start(): Promise<void> {
     this.stopped = false;
     const { pair, generation } = this.state;
-    this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
+    this.engine = this.createEngine(pair, generation);
     this.dispatch({ type: 'START' });
     this.armRolloverTimer();
+    this.armWatchdog();
   }
 
   /** Feed one PCM chunk from the capture layer (AC-3). */
   handleAudioChunk(chunk: PcmChunk): void {
+    // DEBUG-FILTER instrument: chunk receipt counter — drops between the worklet and here become visible
+    this.dbgChunkCount = (this.dbgChunkCount ?? 0) + 1;
+    if (this.dbgChunkCount % 100 === 1) diagLog(`audio: chunk #${this.dbgChunkCount} t=${Date.now() % 100000}`);
+    // AC-RO-11b/12c: retain every chunk of the CURRENT engine's un-finalized
+    // window (flag ON only — with the flag OFF nothing is tracked and every
+    // code path stays byte-identical, AC-RO-15). Recovery re-feeds the whole
+    // window into the replacement engine, so no chunk is ever lost to a swap.
+    if (this.rolloverEnabled() && !this.stopped) this.trackRolloverWindow(chunk);
     if (this.stopped || !this.engine) return;
     // AudioContext.currentTime shares its origin with performance.now(), so
     // chunk timestamps are comparable with recorder "now" (AC-11 hooks).
     this.deps.latency.markAudioSpoken('live', chunk.timestampMs);
     this.engine.feed(chunk.samples, chunk.timestampMs);
+  }
+
+  /** AC-RO-11b: remember one chunk in the un-finalized window. */
+  private trackRolloverWindow(chunk: PcmChunk): void {
+    this.rolloverWindow.push(chunk);
+    // AC-RO-11c: bounded buffer (default 120 s of chunk timestamps); the
+    // oldest overflow is dropped FAIL-LOUD, never fail-silent.
+    while (
+      this.rolloverWindow.length > 1 &&
+      chunk.timestampMs - this.rolloverWindow[0].timestampMs > ROLLOVER_REFEED_WINDOW_MS
+    ) {
+      this.rolloverWindow.shift();
+      this.rolloverWindowDropped += 1;
+      if (this.rolloverWindowDropped === 1 || this.rolloverWindowDropped % 100 === 0) {
+        diagLog(`pipeline: rollover window-cap drop droppedChunks=${this.rolloverWindowDropped}`);
+      }
+    }
   }
 
   private handlePartial(
@@ -427,6 +607,9 @@ export class AsrPipeline {
     generation: number,
   ): Promise<void> {
     if (this.isStale(generation, pair)) return;
+    // AC-RO-11b: a dispatched FINAL covers every chunk fed since the previous
+    // FINAL — the un-finalized window restarts empty from here.
+    this.rolloverWindow = [];
     // From here on, the FINAL owns this segment: any in-flight or later
     // provisional result is dead and must not overwrite the final (AC-PT-2).
     this.finalizedSegments.add(segmentId);
@@ -434,6 +617,12 @@ export class AsrPipeline {
     // never revisited that far back in a live session).
     pruneSetOldest(this.finalizedSegments, PIPELINE_BOOKKEEPING_CAP);
     this.dispatch({ type: 'FINAL', segmentId, text, pair, generation });
+    // TEMP instrumented: FINAL timeline on the console bridge — words/chars per
+    // finalized segment, to quantify capture loss against known clip refs.
+    try {
+      const w = text.trim().split(/\s+/).filter(Boolean).length;
+      console.log(`[diag] ${new Date().toISOString().slice(11, 23)} asr: FINAL words=${w} chars=${text.length} text=${text.slice(0, 70)}`);
+    } catch { /* instrument only */ }
 
     // Issue #42 (edge case): an empty/whitespace-only FINAL neither enters the
     // context buffer nor triggers MT — it would only burn an MT pass on ''.
@@ -593,18 +782,35 @@ export class AsrPipeline {
     const oldEngine = this.engine;
     if (!oldEngine) return false;
     const { pair, generation } = this.state;
+    const now = this.deps.now ?? Date.now;
     this.rolloverInFlight = true;
     try {
       console.debug(`pipeline: silent asr rollover (${reason})`);
+      // AC-RO-13: machine-greppable START line (reason, pair, old engine).
+      diagLog(
+        `pipeline: rollover start reason=${reason} pair=${pair} generation=${generation} oldEngine=${this.engineTag(oldEngine)}`,
+      );
       const flushTimeoutMs = this.deps.rolloverFlushTimeoutMs ?? ROLLOVER_FLUSH_TIMEOUT_MS;
+      const flushStartedAt = now();
+      let flushTimedOut = false;
       try {
         await withTimeout(
           oldEngine.flush?.() ?? Promise.resolve(),
           flushTimeoutMs,
           `rollover flush did not complete within ${Math.round(flushTimeoutMs / 1000)}s`,
         );
-      } catch {
-        /* bounded wait elapsed (or flush failed): proceed, open partial abandoned */
+      } catch (err) {
+        // AC-RO-11b: a flush timeout/failure is NO LONGER a silent abandonment
+        // — the un-finalized window stays buffered in `rolloverWindow` and is
+        // re-fed into the replacement engine below (exactly ONE FINAL covers
+        // it through the normal path).
+        flushTimedOut = true;
+        diagLog(
+          `pipeline: rollover flush outcome=timed-out elapsedMs=${Math.round(now() - flushStartedAt)} error="${err instanceof Error ? err.message : String(err)}"`,
+        );
+      }
+      if (!flushTimedOut) {
+        diagLog(`pipeline: rollover flush outcome=completed elapsedMs=${Math.round(now() - flushStartedAt)}`);
       }
       // AC-RO-7: a pair switch / stop / dispose landed during the flush wait
       // — it owns the engine lifecycle; this rollover is a NO-OP (never a
@@ -612,11 +818,196 @@ export class AsrPipeline {
       if (this.engine !== oldEngine) return false;
       if (this.stopped || this.state.phase !== 'recording') return false;
       if (this.state.pair !== pair || this.state.generation !== generation) return false;
-      oldEngine.dispose();
-      this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
+      // (2) dispose the old engine (exactly once, AC-RO-6); a dispose/
+      // terminate race must never escape as an unhandled rejection
+      // (AC-RO-12e) and its late callbacks are dead (identity guard).
+      this.disposeEngineQuietly(oldEngine);
+      // #75 rework 1: chunks tracked FROM HERE ON were never delivered to the
+      // old engine (it is disposed — its feed drops them). A takeover engine
+      // (persistent shared worker) only needs this undelivered TAIL: the
+      // chunks BEFORE the mark are already in the continuing worker session
+      // and are covered by the handoff reset-final — re-feeding them would
+      // duplicate recognition. A terminate-mode engine re-feeds everything.
+      const undeliveredFrom = this.rolloverWindow.length;
+      this.rolloverSwappedAt = now();
+      this.rolloverFirstFinalLogged = false;
+      this.engine = this.createEngine(pair, generation);
+      // Arm BEFORE the re-feed: a replacement that synchronously produces
+      // output for the re-fed window is immediately productive (AC-RO-12a).
+      this.armEngineHealthCheck(this.engine, pair, generation, 1);
+      const refeed = this.refeedFor(this.engine, undeliveredFrom);
+      diagLog(
+        `pipeline: rollover end status=swapped reason=${reason} durationMs=${Math.round(now() - flushStartedAt)} refeedChunks=${refeed} undeliveredFrom=${undeliveredFrom} takeover=${(this.engine as { takesOverUpstreamAudio?: boolean }).takesOverUpstreamAudio === true} windowDropped=${this.rolloverWindowDropped}`,
+      );
       return true;
     } finally {
       this.rolloverInFlight = false;
+    }
+  }
+
+  /** AC-RO-13 helper: greppable engine identity (type + language). */
+  private engineTag(engine: AsrEngine): string {
+    const type = (engine as { constructor?: { name?: string } }).constructor?.name ?? 'unknown';
+    return `${type}:${engine.language}`;
+  }
+
+  /** AC-RO-12e: a throwing dispose/terminate must never escape the swap. */
+  private disposeEngineQuietly(engine: AsrEngine): void {
+    try {
+      engine.dispose();
+    } catch (err) {
+      diagLog(
+        `pipeline: rollover dispose-error engine=${this.engineTag(engine)} error="${err instanceof Error ? err.message : String(err)}"`,
+      );
+    }
+  }
+
+  /**
+   * #75 rework 1: takeover engines (persistent shared worker — the session's
+   * already-consumed audio is covered by the handoff reset-final) only get
+   * the UNDELIVERED tail re-fed; terminate-mode engines get the whole window
+   * (unchanged pre-rework behavior).
+   */
+  private refeedFor(engine: AsrEngine, undeliveredFrom: number): number {
+    const takeover = (engine as { takesOverUpstreamAudio?: boolean }).takesOverUpstreamAudio === true;
+    return takeover
+      ? this.refeedRolloverWindowFrom(engine, undeliveredFrom)
+      : this.refeedRolloverWindow(engine);
+  }
+
+  private refeedRolloverWindowFrom(engine: AsrEngine, fromIndex: number): number {
+    const tail = this.rolloverWindow.slice(fromIndex);
+    for (const chunk of tail) engine.feed(chunk.samples, chunk.timestampMs);
+    return tail.length;
+  }
+
+  /**
+   * AC-RO-11b/12c: feed the retained un-finalized window into `engine` (in
+   * arrival order, BEFORE any live chunk reaches it). The window is NOT
+   * cleared here: it clears only when a covering FINAL is dispatched
+   * (handleFinal) — a replacement engine that ALSO hangs re-feeds the same
+   * audio forward, so no chunk is ever lost, and since every dead engine is
+   * disposed before the next re-feed, exactly ONE FINAL ever covers it.
+   */
+  private refeedRolloverWindow(engine: AsrEngine): number {
+    const window = this.rolloverWindow;
+    for (const chunk of window) engine.feed(chunk.samples, chunk.timestampMs);
+    return window.length;
+  }
+
+  /**
+   * AC-RO-12a: arm the SINGLE first-output health check for `engine` — it
+   * must emit its first FINAL (or first PARTIAL; both prove the engine is
+   * producing recognition output) within the health window, measured from
+   * the swap (creation), not from rollover start. Never accumulated.
+   */
+  private armEngineHealthCheck(engine: AsrEngine, pair: LangPair, generation: number, attempt: number): void {
+    this.clearHealthCheck();
+    this.healthEngine = engine;
+    this.healthAttempt = attempt;
+    this.healthProductive = false;
+    const windowMs = this.deps.rolloverHealthWindowMs ?? ROLLOVER_HEALTH_WINDOW_MS;
+    this.healthTimer = setTimeout(() => {
+      this.healthTimer = null;
+      this.onEngineHealthDeadline(engine, pair, generation);
+    }, windowMs);
+  }
+
+  private clearHealthCheck(): void {
+    if (this.healthTimer !== null) {
+      clearTimeout(this.healthTimer);
+      this.healthTimer = null;
+    }
+  }
+
+  /**
+   * AC-RO-12b: the health window elapsed without ANY engine output. Recover
+   * in order: (1) dispose the hung engine (worker terminated exactly once —
+   * the AC-RO-6 rule extends to recovery), (2) retry new-engine creation up
+   * to `rolloverRecoveryRetries` times, (3) fall back to a fresh instance of
+   * the OLD (known-good) engine type; never leave the pipeline unwired while
+   * phase === 'recording'. Stop / pair-switch / generation-bump abort
+   * cleanly with the AC-RO-7 guards (AC-RO-12d).
+   */
+  private onEngineHealthDeadline(engine: AsrEngine, pair: LangPair, generation: number): void {
+    if (this.stopped || this.engine !== engine) return; // lifecycle moved on
+    if (this.healthProductive) return; // engine proved itself within the window
+    if (this.state.phase !== 'recording' || this.state.pair !== pair || this.state.generation !== generation) {
+      return; // AC-RO-12d: no recovery for a stale pair/generation/phase
+    }
+    const retries = this.deps.rolloverRecoveryRetries ?? ROLLOVER_RECOVERY_RETRIES;
+    // healthAttempt = engines created for this episode (1 = the swap engine).
+    // Allowed: 1 swap + `retries` plain retries + 1 old-type fallback; once
+    // the fallback ALSO misses its window, stop (Q3: keep recording, fail
+    // loud) — never an infinite recovery loop.
+    if (this.healthAttempt >= retries + 2) {
+      diagLog(
+        `pipeline: rollover fail status=recovery-exhausted attempts=${this.healthAttempt} pair=${pair} generation=${generation}`,
+      );
+      return;
+    }
+    const kind = this.healthAttempt <= retries ? 'retry' : 'fallback-old-type';
+    const attempt = this.healthAttempt;
+    const backoffMs = this.deps.rolloverRecoveryBackoffMs ?? ROLLOVER_RECOVERY_BACKOFF_MS;
+    diagLog(
+      `pipeline: rollover recovery attempt=${attempt}/${retries} outcome=dispose-hung kind=${kind} backoffMs=${backoffMs} engine=${this.engineTag(engine)}`,
+    );
+    // #75 rework 1: chunks tracked FROM HERE ON were never delivered to the
+    // hung engine (it is disposed below) — only this undelivered tail is
+    // re-fed to the replacement (takeover-aware; see refeedFor).
+    const undeliveredFrom = this.rolloverWindow.length;
+    this.disposeEngineQuietly(engine); // exactly once per hung engine
+    // #75 rework 1: BACKOFF before the replacement — an immediate re-init
+    // under memory pressure fails repeatedly (measured: every init hung
+    // back-to-back). The same lifecycle guards re-run when it elapses.
+    this.healthTimer = setTimeout(() => {
+      this.healthTimer = null;
+      if (this.stopped || this.engine !== engine) return; // lifecycle moved on
+      if (this.state.phase !== 'recording' || this.state.pair !== pair || this.state.generation !== generation) {
+        return; // AC-RO-12d: no recovery for a stale pair/generation/phase
+      }
+      const replacement = this.createEngine(pair, generation);
+      this.engine = replacement;
+      // Arm BEFORE the re-feed (same reason as in requestRollover).
+      this.armEngineHealthCheck(replacement, pair, generation, attempt + 1);
+      const refeed = this.refeedFor(replacement, undeliveredFrom);
+      diagLog(
+        `pipeline: rollover recovery attempt=${attempt}/${retries} outcome=created-replacement kind=${kind} refeedChunks=${refeed} undeliveredFrom=${undeliveredFrom} engine=${this.engineTag(replacement)}`,
+      );
+    }, backoffMs);
+  }
+
+  /** AC-RO-14 observability: FINAL-production watchdog counter (QA/rig). */
+  noFinalWatchdogCount(): number {
+    return this.watchdogNoFinalCount;
+  }
+
+  /**
+   * AC-RO-14: arm the FINAL-production watchdog — armed for ALL engines but
+   * ONLY when the rollover flag is ON (flag OFF: no timer exists at all,
+   * byte-identical, AC-RO-15). Counts consecutive audio seconds without a
+   * FINAL; past `finalWatchdogSilenceMs` it emits a diag line per second and
+   * increments the exposed counter (fail-loud, never fail-silent).
+   */
+  private armWatchdog(): void {
+    this.clearWatchdog();
+    if (!this.rolloverEnabled()) return; // AC-RO-15: flag OFF => no timer
+    const silenceMs = this.deps.finalWatchdogSilenceMs ?? FINAL_WATCHDOG_SILENCE_MS;
+    this.watchdogLastFinalAt = (this.deps.now ?? Date.now)();
+    this.watchdogTimer = setInterval(() => {
+      if (this.stopped || this.state.phase !== 'recording') return;
+      const silentMs = (this.deps.now ?? Date.now)() - this.watchdogLastFinalAt;
+      if (silentMs >= silenceMs) {
+        this.watchdogNoFinalCount += 1;
+        diagLog(`asr: watchdog no-final for ${Math.round(silentMs / 1000)}s count=${this.watchdogNoFinalCount}`);
+      }
+    }, 1_000);
+  }
+
+  private clearWatchdog(): void {
+    if (this.watchdogTimer !== null) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
     }
   }
 
@@ -778,6 +1169,8 @@ export class AsrPipeline {
     this.stopped = true;
     this.clearFragmentFlushTimer();
     this.clearRolloverTimer(); // AC-RO-2/7: no orphan rollover timer after stop
+    this.clearHealthCheck(); // AC-RO-12d: stop aborts recovery cleanly
+    this.clearWatchdog(); // AC-RO-14: no watchdog timer after stop
     this.resetEphemeralState();
     this.dispatch({ type: 'STOP' });
   }
@@ -797,6 +1190,9 @@ export class AsrPipeline {
     this.clearFragmentFlushTimer();
     // Issue #69 (AC-RO-2): suspend the rollover timer too (AC-CX-10 parity).
     this.clearRolloverTimer();
+    // AC-RO-12d/14: suspend the health check + watchdog with the session.
+    this.clearHealthCheck();
+    this.clearWatchdog();
     if (this.state.phase === 'recording') this.dispatch({ type: 'PAUSE' });
   }
 
@@ -809,6 +1205,12 @@ export class AsrPipeline {
       }
       // Re-arm the (single) rollover timer for the resumed session (AC-RO-2).
       this.armRolloverTimer();
+      this.armWatchdog(); // AC-RO-14: watchdog resumes with the session
+      // AC-RO-12a: an engine swapped in before the pause that never proved
+      // productive re-arms its (single) health check on resume.
+      if (this.healthEngine !== null && this.healthEngine === this.engine && !this.healthProductive) {
+        this.armEngineHealthCheck(this.engine, this.state.pair, this.state.generation, this.healthAttempt);
+      }
     }
   }
 
@@ -816,17 +1218,22 @@ export class AsrPipeline {
   async switchPair(pair: LangPair): Promise<void> {
     this.resetEphemeralState(); // in-flight provisional work is stale (AC-PT-4)
     this.clearRolloverTimer(); // AC-RO-7: a fire during the transition is a NO-OP anyway
+    this.clearHealthCheck(); // AC-RO-12d: pair switch aborts recovery cleanly
+    this.clearWatchdog(); // AC-RO-14: re-armed below for the new pair
     this.dispatch({ type: 'SWITCH_PAIR', pair });
     const generation = this.state.generation;
-    this.engine = this.deps.getAsrEngine(pair, generation, this.wireCallbacks(pair, generation));
+    this.engine = this.createEngine(pair, generation);
     await this.engine.reset();
     // Re-arm the rollover timer for the NEW pair/generation (AC-RO-7).
     this.armRolloverTimer();
+    this.armWatchdog();
   }
 
   dispose(): void {
     this.resetEphemeralState();
     this.clearRolloverTimer(); // AC-RO-2/7: no orphan rollover timer after dispose
+    this.clearHealthCheck(); // AC-RO-12d: dispose aborts recovery cleanly
+    this.clearWatchdog(); // AC-RO-14: no watchdog timer after dispose
     this.engine?.dispose();
     this.engine = null;
   }
@@ -847,5 +1254,9 @@ export class AsrPipeline {
     // AC-8 by construction; dispose: dropped, no MT call) and the timer.
     this.fragmentBuffer = [];
     this.clearFragmentFlushTimer();
+    // AC-RO-11b: the un-finalized window is (pair, generation)-scoped — a
+    // stop / pair switch / dispose discards it (re-fed audio must never
+    // cross pairs or outlive the session).
+    this.rolloverWindow = [];
   }
 }

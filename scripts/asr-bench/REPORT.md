@@ -177,3 +177,101 @@ node scripts/asr-bench/corpus.mjs                                        # inclu
 node --experimental-strip-types scripts/asr-bench/run-device.mjs         # 4 arms, de only
 node scripts/asr-bench/downstream-device.mjs                             # de->vi spot-checks
 ```
+
+---
+
+# Round 3 — capture-completeness gate (issue #75)
+
+Round 3 re-analyzes the SAME 4 arms over the SAME committed round-2 device-podcast
+record (`results-device.json`) under the round-3 gate: **capture-completeness is the
+PRIMARY metric, WER demoted to secondary.** No audio is re-decoded — the runner is a
+pure analysis pass over the committed per-clip hypotheses and references.
+
+## Gate (AC-ASR-4 as amended for round 3)
+
+PRIMARY metric per arm (macro-averaged over the 10 device-podcast clips):
+
+| Arm | sentenceCaptureRate (PRIMARY) | contentRecall (SECONDARY) |
+|---|---|---|
+| **tinyasr-beam1 (control)** | **91.4%** | **91.4%** |
+| tinyasr-beam4 | 91.2% (−0.2 pt) | 91.2% (−0.2 pt) |
+| whisper-base-q5_1 | 84.7% (−7.4% rel) | 84.7% (−7.4% rel) |
+| whisper-small-q5_1 | **100%** (circular — refs ARE whisper-small drafts) | 100% (circular) |
+
+Gate question: does ANY challenger reach ≥30% relative improvement in
+capture-completeness over the tinyasr-beam1 control on THIS class?
+
+- **tinyasr-beam4**: 91.2% vs 91.4% — statistically indistinguishable from the control.
+- **whisper-base-q5_1**: 84.7% vs 91.4% — −7.4% relative, WORSE than the control.
+- **whisper-small-q5_1**: 100% — **DISQUALIFIED as gate evidence by the reference
+  circularity** (see the round-2 caveat: the references are whisper-small drafts of
+  the device audio, so whisper-small trivially "recovers" everything its own family
+  got right and everything the other arms got wrong).
+- **Gate verdict (round 3): NO-GO for the whisper-swap integration round.** No arm
+  beats the beam1 control by ≥30% relative on the primary metric; the only formally
+  "perfect" arm is circular by construction.
+
+---
+
+# Round 3 — capture-completeness gate (issue #75)
+
+Round 3 re-analyzes the SAME 4 arms over the SAME committed round-2 device-podcast
+record (`results-device.json`) under the round-3 gate: **capture-completeness is the
+PRIMARY metric, WER demoted to secondary.** No audio is re-decoded — the runner is a
+pure analysis pass over the committed per-clip hypotheses and references.
+
+## Gate (AC-ASR-4 as amended for round 3)
+
+PRIMARY metric per arm (macro-averaged over the 10 device-podcast clips):
+
+| Arm | sentenceCaptureRate (PRIMARY) | contentRecall (SECONDARY) |
+|---|---|---|
+| **tinyasr-beam1 (control)** | **91.4%** | **91.4%** |
+| tinyasr-beam4 | 91.2% (−0.2 pt) | 91.2% (−0.2 pt) |
+| whisper-base-q5_1 | 84.7% (−7.4% rel) | 84.7% (−7.4% rel) |
+| whisper-small-q5_1 | **100%** (circular — refs ARE whisper-small drafts) | 100% (circular) |
+
+Gate question: does ANY challenger reach ≥30% relative improvement in
+capture-completeness over the tinyasr-beam1 control on THIS class?
+
+- **tinyasr-beam4**: 91.2% vs 91.4% — statistically indistinguishable from the control.
+- **whisper-base-q5_1**: 84.7% vs 91.4% — −7.4% relative, WORSE than the control.
+- **whisper-small-q5_1**: 100% — **DISQUALIFIED as gate evidence by the reference
+  circularity** (see the round-2 caveat: the references are whisper-small drafts of
+  the device audio, so whisper-small trivially "recovers" everything its own family
+  got right and everything the other arms got wrong).
+- **Gate verdict (round 3): NO-GO for the whisper-swap integration round.** No arm
+  beats the beam1 control by ≥30% relative on the primary metric; the only formally
+  "perfect" arm is circular by construction.
+
+## Round-3 capture-completeness table (device-podcast class, de, 10 clips x 4 arms)
+
+Metrics (deterministic, order-insensitive, computed over the committed per-clip
+hypotheses in `results-device.json`):
+
+- **sentenceCaptureRate (PRIMARY gate metric)** — fraction of reference SENTENCES
+  whose content tokens are >=60% contained in the arm hypothesis (fuzzy set
+  containment, order-insensitive, after normalizeForWer).
+- **contentRecall (SECONDARY)** — |set(refTokens) ∩ set(hypTokens)| / |set(refTokens)|
+  per clip, macro-averaged over the 10 device-podcast clips.
+- **contentRecallStrict (SECONDARY)** — same, restricted to non-stopword tokens.
+
+| Arm | sentenceCaptureRate (PRIMARY) | contentRecall (SECONDARY) |
+|---|---|---|
+| **tinyasr-beam1 (control)** | **91.4%** | **91.4%** |
+| tinyasr-beam4 | 91.2% (−0.2 pt) | 91.2% (−0.2 pt) |
+| whisper-base-q5_1 | 84.7% (−7.4% rel) | 84.7% (−7.4% rel) |
+| whisper-small-q5_1 | **100%** (circular — refs ARE whisper-small drafts) | 100% (circular) |
+
+Gate question: does ANY challenger reach ≥30% relative improvement in
+capture-completeness over the tinyasr-beam1 control on THIS class?
+
+- **tinyasr-beam4**: 91.2% vs 91.4% — statistically indistinguishable from the control.
+- **whisper-base-q5_1**: 84.7% vs 91.4% — −7.4% relative, WORSE than the control.
+- **whisper-small-q5_1**: 100% — **DISQUALIFIED as gate evidence by the reference
+  circularity** (see the round-2 caveat: the references are whisper-small drafts of
+  the device audio, so whisper-small trivially "recovers" everything its own family
+  got right and everything the other arms got wrong).
+- **Gate verdict (round 3): NO-GO for the whisper-swap integration round.** No arm
+  beats the beam1 control by ≥30% relative on the primary metric; the only formally
+  "perfect" arm is circular by construction.

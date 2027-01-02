@@ -23,6 +23,9 @@ try {
 
 export function diagLog(message: string): void {
   const line = `${new Date().toISOString().slice(11, 23)} ${message}`;
+  // TEMP instrumented: mirror every diag line to the console so the USB
+  // console bridge (devicectl --console) sees it, not just the overlay.
+  console.log(`[diag] ${line}`);
   buffer.push(line);
   if (buffer.length > 8) buffer.shift();
   lastLine = line;

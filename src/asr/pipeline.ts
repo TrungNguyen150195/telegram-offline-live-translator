@@ -121,6 +121,12 @@ export interface PipelineDeps {
    */
   rolloverRecoveryRetries?: number;
   /**
+   * #75 rework 1: delay (ms) between recovery attempts (default
+   * ROLLOVER_RECOVERY_BACKOFF_MS = 2 000) — an immediate re-init under
+   * memory pressure fails repeatedly on device.
+   */
+  rolloverRecoveryBackoffMs?: number;
+  /**
    * AC-RO-14: watchdog threshold (ms) of consecutive audio time without a
    * FINAL while recording; default FINAL_WATCHDOG_SILENCE_MS (30 000 ms).
    * The watchdog is armed ONLY while the rollover flag is ON.
@@ -183,6 +189,13 @@ export const FINAL_WATCHDOG_SILENCE_MS = 30_000;
  * (`pipeline: rollover window-cap drop` diag lines).
  */
 export const ROLLOVER_REFEED_WINDOW_MS = 120_000;
+
+/**
+ * #75 rework 1: delay between recovery attempts — immediate re-init under
+ * memory pressure fails repeatedly (measured: every init hung back-to-back).
+ * Injectable via deps.rolloverRecoveryBackoffMs.
+ */
+export const ROLLOVER_RECOVERY_BACKOFF_MS = 2_000;
 
 /**
  * Issue #24: per-segment bookkeeping caps. A multi-hour session must not
@@ -809,20 +822,22 @@ export class AsrPipeline {
       // terminate race must never escape as an unhandled rejection
       // (AC-RO-12e) and its late callbacks are dead (identity guard).
       this.disposeEngineQuietly(oldEngine);
-      // (3) swap in the replacement for the SAME pair + generation; the
-      // un-finalized window (all chunks since the old engine's last FINAL —
-      // including the flush-timeout partial) is re-fed so exactly ONE FINAL
-      // eventually covers it (AC-RO-11b/12c), then the first-output health
-      // check arms (AC-RO-12a).
+      // #75 rework 1: chunks tracked FROM HERE ON were never delivered to the
+      // old engine (it is disposed — its feed drops them). A takeover engine
+      // (persistent shared worker) only needs this undelivered TAIL: the
+      // chunks BEFORE the mark are already in the continuing worker session
+      // and are covered by the handoff reset-final — re-feeding them would
+      // duplicate recognition. A terminate-mode engine re-feeds everything.
+      const undeliveredFrom = this.rolloverWindow.length;
       this.rolloverSwappedAt = now();
       this.rolloverFirstFinalLogged = false;
       this.engine = this.createEngine(pair, generation);
       // Arm BEFORE the re-feed: a replacement that synchronously produces
       // output for the re-fed window is immediately productive (AC-RO-12a).
       this.armEngineHealthCheck(this.engine, pair, generation, 1);
-      const refeed = this.refeedRolloverWindow(this.engine);
+      const refeed = this.refeedFor(this.engine, undeliveredFrom);
       diagLog(
-        `pipeline: rollover end status=swapped reason=${reason} durationMs=${Math.round(now() - flushStartedAt)} refeedChunks=${refeed} windowDropped=${this.rolloverWindowDropped}`,
+        `pipeline: rollover end status=swapped reason=${reason} durationMs=${Math.round(now() - flushStartedAt)} refeedChunks=${refeed} undeliveredFrom=${undeliveredFrom} takeover=${(this.engine as { takesOverUpstreamAudio?: boolean }).takesOverUpstreamAudio === true} windowDropped=${this.rolloverWindowDropped}`,
       );
       return true;
     } finally {
@@ -845,6 +860,25 @@ export class AsrPipeline {
         `pipeline: rollover dispose-error engine=${this.engineTag(engine)} error="${err instanceof Error ? err.message : String(err)}"`,
       );
     }
+  }
+
+  /**
+   * #75 rework 1: takeover engines (persistent shared worker — the session's
+   * already-consumed audio is covered by the handoff reset-final) only get
+   * the UNDELIVERED tail re-fed; terminate-mode engines get the whole window
+   * (unchanged pre-rework behavior).
+   */
+  private refeedFor(engine: AsrEngine, undeliveredFrom: number): number {
+    const takeover = (engine as { takesOverUpstreamAudio?: boolean }).takesOverUpstreamAudio === true;
+    return takeover
+      ? this.refeedRolloverWindowFrom(engine, undeliveredFrom)
+      : this.refeedRolloverWindow(engine);
+  }
+
+  private refeedRolloverWindowFrom(engine: AsrEngine, fromIndex: number): number {
+    const tail = this.rolloverWindow.slice(fromIndex);
+    for (const chunk of tail) engine.feed(chunk.samples, chunk.timestampMs);
+    return tail.length;
   }
 
   /**
@@ -914,18 +948,33 @@ export class AsrPipeline {
     }
     const kind = this.healthAttempt <= retries ? 'retry' : 'fallback-old-type';
     const attempt = this.healthAttempt;
+    const backoffMs = this.deps.rolloverRecoveryBackoffMs ?? ROLLOVER_RECOVERY_BACKOFF_MS;
     diagLog(
-      `pipeline: rollover recovery attempt=${attempt}/${retries} outcome=dispose-hung kind=${kind} engine=${this.engineTag(engine)}`,
+      `pipeline: rollover recovery attempt=${attempt}/${retries} outcome=dispose-hung kind=${kind} backoffMs=${backoffMs} engine=${this.engineTag(engine)}`,
     );
+    // #75 rework 1: chunks tracked FROM HERE ON were never delivered to the
+    // hung engine (it is disposed below) — only this undelivered tail is
+    // re-fed to the replacement (takeover-aware; see refeedFor).
+    const undeliveredFrom = this.rolloverWindow.length;
     this.disposeEngineQuietly(engine); // exactly once per hung engine
-    const replacement = this.createEngine(pair, generation);
-    this.engine = replacement;
-    // Arm BEFORE the re-feed (same reason as in requestRollover).
-    this.armEngineHealthCheck(replacement, pair, generation, attempt + 1);
-    const refeed = this.refeedRolloverWindow(replacement);
-    diagLog(
-      `pipeline: rollover recovery attempt=${attempt}/${retries} outcome=created-replacement kind=${kind} refeedChunks=${refeed} engine=${this.engineTag(replacement)}`,
-    );
+    // #75 rework 1: BACKOFF before the replacement — an immediate re-init
+    // under memory pressure fails repeatedly (measured: every init hung
+    // back-to-back). The same lifecycle guards re-run when it elapses.
+    this.healthTimer = setTimeout(() => {
+      this.healthTimer = null;
+      if (this.stopped || this.engine !== engine) return; // lifecycle moved on
+      if (this.state.phase !== 'recording' || this.state.pair !== pair || this.state.generation !== generation) {
+        return; // AC-RO-12d: no recovery for a stale pair/generation/phase
+      }
+      const replacement = this.createEngine(pair, generation);
+      this.engine = replacement;
+      // Arm BEFORE the re-feed (same reason as in requestRollover).
+      this.armEngineHealthCheck(replacement, pair, generation, attempt + 1);
+      const refeed = this.refeedFor(replacement, undeliveredFrom);
+      diagLog(
+        `pipeline: rollover recovery attempt=${attempt}/${retries} outcome=created-replacement kind=${kind} refeedChunks=${refeed} undeliveredFrom=${undeliveredFrom} engine=${this.engineTag(replacement)}`,
+      );
+    }, backoffMs);
   }
 
   /** AC-RO-14 observability: FINAL-production watchdog counter (QA/rig). */

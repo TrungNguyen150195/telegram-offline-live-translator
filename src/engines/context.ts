@@ -6,10 +6,10 @@
  * The context owns the shared Bergamot worker (one runtime, many directions)
  * and disposes the previous ASR worker when the pair switches (AC-8).
  */
-import type { LangPair } from '../shared/types';
+import type { Lang, LangPair } from '../shared/types';
 import type { AsrCallbacks, AsrEngine } from '../asr/engine';
 import { MockAsrEngine } from '../asr/engine';
-import { RealAsrEngine, createTinyAsrWorker, type AsrWorkerFactory } from '../asr/real';
+import { RealAsrEngine, createTinyAsrWorker, type AsrWorkerFactory, type AsrWorkerLike, type RealPendingChunk } from '../asr/real';
 import { type MtEngine } from '../mt/translator';
 import { BergamotMtEngine, type MtWorkerFactory } from '../mt/real';
 import { MockMtEngine } from '../mt/mock';
@@ -118,6 +118,18 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
   }
 
   let asrEngine: AsrEngine | null = null;
+
+  /**
+   * #75 rework 1: ONE PERSISTENT tinyasr worker per source language, reused
+   * across silent rollovers. The measured device failure (AC-RO-17 run 2):
+   * every worker-create/WASM-instantiate/terminate cycle leaks until ~14
+   * swaps make every new init hang (WebKit does not reclaim the WASM heap /
+   * thread deterministically). Re-initing the model INSIDE the same worker
+   * (the load message is a no-op once loaded; the session handoff reset
+   * flushes the open segment) eliminates the leak class entirely. The map
+   * is per-LANGUAGE because the model pack differs per language.
+   */
+  const persistentAsrWorkers = new Map<Lang, AsrWorkerLike>();
 
   // ---------------------------------------------------------------------------
   // Issue #44: LLM MT path (de<->vi direct single-pass) with a lazily-created
@@ -363,11 +375,23 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
     mtEngineKind,
 
     createAsr(pair, callbacks): AsrEngine {
-      // Dispose the previous ASR worker (hot language switch, AC-8).
+      // Dispose the previous ASR engine (hot language switch / rollover, AC-8
+      // + #69): in the persistent-worker mode below the dispose DETACHES from
+      // the shared worker (never terminates it — the #75 rework-1 leak).
       asrEngine?.dispose();
       const source = parsePair(pair).from;
+      // #75 rework 1: drain the previous engine's never-delivered pending
+      // queue so the swap is lossless even when the previous engine was
+      // never ready (hung init) — the replacement flushes it once ready.
+      const previous = asrEngine as { takePendingQueue?: () => RealPendingChunk[] } | null;
+      const inheritedPending = typeof previous?.takePendingQueue === 'function' ? previous.takePendingQueue() : [];
+      let worker = persistentAsrWorkers.get(source);
+      if (!worker) {
+        worker = (opts.createAsrWorker ?? createTinyAsrWorker)();
+        persistentAsrWorkers.set(source, worker);
+      }
       const engine = new RealAsrEngine(source, callbacks, {
-        createWorker: opts.createAsrWorker ?? createTinyAsrWorker,
+        createWorker: () => worker as AsrWorkerLike,
         wasmUrl: runtime.tinyasrWasm,
         loadPackBytes: async () => {
           const container = await opts.store.load(`tinyasr-${source}`);
@@ -377,6 +401,11 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
           return container;
         },
         onError: opts.onEngineError,
+        // #75 rework 1: DETACH on dispose — the persistent worker (and its
+        // loaded WASM model) is reused by the next engine; the session
+        // handoff reset flushes the open segment so no audio is abandoned.
+        disposeMode: 'detach',
+        inheritedPending,
       });
       asrEngine = engine;
       return engine;
@@ -426,6 +455,10 @@ export function createEngineContext(opts: EngineContextOptions): EngineContext {
     dispose() {
       asrEngine?.dispose();
       asrEngine = null;
+      // #75 rework 1: teardown the PERSISTENT ASR workers with the context
+      // (session end / pair-switch context rebuild).
+      for (const worker of persistentAsrWorkers.values()) worker.terminate();
+      persistentAsrWorkers.clear();
       llmFallbackEngine?.dispose();
       llmFallbackEngine = null;
       bergamotEngine?.dispose();

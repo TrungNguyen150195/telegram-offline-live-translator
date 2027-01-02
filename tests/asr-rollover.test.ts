@@ -33,6 +33,11 @@ class ScriptedAsrEngine implements AsrEngine {
   disposeCount = 0;
   flushCount = 0;
   flushBehavior: FlushBehavior = 'immediate';
+  /**
+   * #75 rework 1: persistent-worker takeover flag (mirrors RealAsrEngine) —
+   * the pipeline re-feeds only the undelivered tail for takeover engines.
+   */
+  takesOverUpstreamAudio = false;
   /** When true, reset() hangs until releaseReset() — a mid-transition switch. */
   hangReset = false;
   /** AC-RO-16: timestamps of every feed() — re-feed assertions (zero loss). */
@@ -123,6 +128,8 @@ interface Setup {
   rolloverHealthWindowMs?: number;
   /** AC-RO-12b: recovery retries (default 2). */
   rolloverRecoveryRetries?: number;
+  /** #75 rework 1: delay between recovery attempts (default 2 000 ms). */
+  rolloverRecoveryBackoffMs?: number;
   /** AC-RO-14: watchdog threshold (flag ON only). */
   finalWatchdogSilenceMs?: number;
   /**
@@ -131,6 +138,11 @@ interface Setup {
    * engine finalizing the re-fed window exactly once).
    */
   finalOnFirstFeed?: { fromEngine: number; text: string };
+  /**
+   * #75 rework 1: engines report `takesOverUpstreamAudio` (persistent shared
+   * worker) — the pipeline re-feeds only the undelivered tail.
+   */
+  takesOver?: boolean;
   fragmentPolicy?: boolean;
   mt?: ScriptedMt;
   provisionalThrottleMs?: number;
@@ -154,6 +166,7 @@ function makePipeline(opts: Setup = {}) {
       if (opts.finalOnFirstFeed && engines.length >= opts.finalOnFirstFeed.fromEngine) {
         engine.finalOnFirstFeed = opts.finalOnFirstFeed.text;
       }
+      if (opts.takesOver) engine.takesOverUpstreamAudio = true;
       engines.push(engine);
       return engine;
     },
@@ -166,6 +179,7 @@ function makePipeline(opts: Setup = {}) {
     rolloverFlushTimeoutMs: opts.rolloverFlushTimeoutMs,
     rolloverHealthWindowMs: opts.rolloverHealthWindowMs,
     rolloverRecoveryRetries: opts.rolloverRecoveryRetries,
+    rolloverRecoveryBackoffMs: opts.rolloverRecoveryBackoffMs,
     finalWatchdogSilenceMs: opts.finalWatchdogSilenceMs,
     fragmentPolicy: opts.fragmentPolicy,
     provisionalThrottleMs: opts.provisionalThrottleMs,
@@ -673,11 +687,13 @@ describe('lossless rollover: re-feed + health check + recovery (AC-RO-11/12, iss
       await pipeline.requestRollover('test'); // -> hung engine1 (attempt 1)
       expect(engines.length).toBe(2);
       pipeline.handleAudioChunk(chunk(1_100)); // arrives while engine1 is hung
-      await vi.advanceTimersByTimeAsync(500); // health deadline -> retry (engine2)
+      await vi.advanceTimersByTimeAsync(500); // health deadline -> hung disposed, backoff armed
+      expect(engines.length).toBe(2); // no immediate re-init (#75 rework 1: backoff)
+      await vi.advanceTimersByTimeAsync(2_000); // backoff elapses -> retry (engine2)
       expect(engines.length).toBe(3);
       expect(engines[1].disposeCount).toBe(1); // hung engine disposed exactly once
       pipeline.handleAudioChunk(chunk(1_700));
-      await vi.advanceTimersByTimeAsync(500); // deadline -> fallback-old-type (engine3)
+      await vi.advanceTimersByTimeAsync(2_500); // deadline + backoff -> fallback-old-type (engine3)
       expect(engines.length).toBe(4);
       expect(engines[2].disposeCount).toBe(1);
       expect(engines[3].disposeCount).toBe(0);
@@ -710,7 +726,9 @@ describe('lossless rollover: re-feed + health check + recovery (AC-RO-11/12, iss
       await pipeline.start();
       await pipeline.requestRollover('test'); // -> engine1 never emits
       expect(engines.length).toBe(2);
-      await vi.advanceTimersByTimeAsync(500); // deadline -> retry engine2
+      await vi.advanceTimersByTimeAsync(500); // deadline -> hung disposed, backoff armed
+      expect(engines.length).toBe(2); // no immediate re-init (backoff)
+      await vi.advanceTimersByTimeAsync(2_000); // backoff elapses -> retry engine2
       expect(engines.length).toBe(3);
       expect(engines[1].disposeCount).toBe(1);
       engines[2].emitPartial('p1', 'jetzt produktiv'); // first output -> healthy
@@ -836,6 +854,91 @@ describe('lossless rollover: lifecycle + watchdog + flag OFF (AC-RO-12d/14/15)',
       expect(lines.join('\n')).not.toContain('pipeline: rollover');
     } finally {
       setIntervalSpy.mockRestore();
+      restore();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #75 REWORK 1 — persistent-worker takeover + recovery backoff
+// ---------------------------------------------------------------------------
+describe('#75 rework 1 — persistent-worker takeover + recovery backoff', () => {
+  it('takeover engines re-feed ONLY the undelivered tail (session-consumed audio is covered by the handoff final)', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines, spoken } = makePipeline({
+        rollover: true,
+        rolloverFlushTimeoutMs: 500,
+        rolloverHealthWindowMs: 1_000_000_000, // health not under test here
+        takesOver: true, // persistent shared worker
+        finalOnFirstFeed: { fromEngine: 1, text: 'Übernommen.' },
+      });
+      await pipeline.start();
+      pipeline.handleAudioChunk(chunk(0));
+      pipeline.handleAudioChunk(chunk(127)); // delivered to engine0 -> in the session
+      engines[0].flushBehavior = 'hang';
+      const rolling = pipeline.requestRollover('test');
+      await vi.advanceTimersByTimeAsync(500); // flush timeout
+      expect(await rolling).toBe(true);
+      expect(engines.length).toBe(2);
+      // the session-CONSUMED window is NOT re-fed (would duplicate recognition);
+      // the handoff reset-final covers it exactly once through the new engine.
+      expect(engines[1].fedTimestamps).toEqual([]);
+      pipeline.handleAudioChunk(chunk(300)); // arrives after the swap
+      expect(engines[1].fedTimestamps).toEqual([300]); // live chunk, fed directly
+      await flushAsync();
+      expect(spoken).toHaveLength(1); // exactly ONE covering FINAL
+      const diag = lines.join('\n');
+      expect(diag).toContain('takeover=true');
+      expect(diag).toContain('refeedChunks=0');
+    } finally {
+      restore();
+    }
+  });
+
+  it('recovery backoff: the replacement is created only after the delay, not immediately', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines } = makePipeline({
+        rollover: true,
+        rolloverIntervalMs: 1_000_000_000,
+        rolloverHealthWindowMs: 500,
+        rolloverRecoveryBackoffMs: 1_000,
+      });
+      await pipeline.start();
+      await pipeline.requestRollover('test'); // engine1 never emits
+      await vi.advanceTimersByTimeAsync(500); // health deadline: hung disposed, backoff armed
+      expect(engines[1].disposeCount).toBe(1);
+      expect(engines.length).toBe(2); // NO immediate re-init
+      await vi.advanceTimersByTimeAsync(999);
+      expect(engines.length).toBe(2); // still inside the backoff
+      await vi.advanceTimersByTimeAsync(1);
+      expect(engines.length).toBe(3); // replacement created after the backoff
+      expect(engines[2].disposeCount).toBe(0);
+      expect(lines.join('\n')).toContain('outcome=dispose-hung kind=retry backoffMs=1000');
+    } finally {
+      restore();
+    }
+  });
+
+  it('stop during the recovery backoff aborts cleanly (no replacement, no orphan timer)', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines } = makePipeline({
+        rollover: true,
+        rolloverIntervalMs: 1_000_000_000,
+        rolloverHealthWindowMs: 500,
+        rolloverRecoveryBackoffMs: 1_000,
+      });
+      await pipeline.start();
+      await pipeline.requestRollover('test'); // engine1 never emits
+      await vi.advanceTimersByTimeAsync(500); // deadline: hung disposed, backoff armed
+      expect(engines[1].disposeCount).toBe(1);
+      await pipeline.stop(); // lifecycle lands DURING the backoff
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(engines.length).toBe(2); // aborted — no replacement for a stopped session
+      expect(lines.join('\n')).not.toContain('outcome=created-replacement');
+    } finally {
       restore();
     }
   });

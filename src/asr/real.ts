@@ -37,6 +37,9 @@ interface QueuedChunk {
   timestampMs: number;
 }
 
+/** Chunks drained from a previous engine for worker handover (#75 rework 1). */
+export type RealPendingChunk = QueuedChunk;
+
 export interface RealAsrDeps {
   /** Worker factory (Vite module worker in the app, fake worker in tests). */
   createWorker: AsrWorkerFactory;
@@ -47,6 +50,22 @@ export interface RealAsrDeps {
   /** Called when the engine cannot start (missing/corrupt pack, no WASM). */
   onError?: (message: string) => void;
   now?: () => number;
+  /**
+   * #75 rework 1 (dispose-path leak): 'terminate' (DEFAULT — byte-identical)
+   * destroys the worker; 'detach' leaves the worker ALIVE for reuse by the
+   * next engine (the repeated worker-create/WASM-instantiate/terminate cycle
+   * exhausted device resources — after ~14 swaps every new init hung). In
+   * 'detach' mode the session HANDOFF (a reset on the next engine's first
+   * ready) flushes the inherited open segment and starts a fresh session in
+   * the SAME worker — the model is never re-instantiated.
+   */
+  disposeMode?: 'terminate' | 'detach';
+  /**
+   * #75 rework 1: chunks drained from the PREVIOUS engine that shares this
+   * worker but were never delivered to it (its pending queue). Flushed to
+   * the worker once this engine becomes ready.
+   */
+  inheritedPending?: RealPendingChunk[];
 }
 
 const ASR_PACK_MODEL_FILE = 'model.tzf';
@@ -56,7 +75,7 @@ export class RealAsrEngine implements AsrEngine {
   readonly language: Lang;
   private readonly cb: AsrCallbacks;
   private readonly deps: RealAsrDeps;
-  private readonly worker: AsrWorkerLike;
+  private worker: AsrWorkerLike | null;
   private readonly pending: QueuedChunk[] = [];
   private ready = false;
   private disposed = false;
@@ -65,6 +84,21 @@ export class RealAsrEngine implements AsrEngine {
   private readonly now: () => number;
   /** Resolves the in-flight flush() callers when the worker's `final` reply lands. */
   private pendingFlushes: Array<() => void> = [];
+  /**
+   * #75 rework 1 ('detach' mode): the worker holds a session from the PREVIOUS
+   * engine — the engine must hand it over (reset: flush the open segment as a
+   * final delivered HERE, then a fresh session) before going productive.
+   */
+  private needsSessionHandoff: boolean;
+  /**
+   * #75 rework 1: the pipeline's rollover re-feed SKIPS the retained window for
+   * takeover engines — every chunk the old engine DELIVERED while ready is
+   * already in the (continuing) worker session and is covered by the handoff
+   * reset-final; re-feeding it would duplicate recognition. Undelivered audio
+   * (old pending + post-dispose tail) is covered by the pending handover and
+   * the pipeline's own re-feed.
+   */
+  readonly takesOverUpstreamAudio: boolean;
 
   constructor(language: Lang, cb: AsrCallbacks, deps: RealAsrDeps) {
     this.language = language;
@@ -72,6 +106,9 @@ export class RealAsrEngine implements AsrEngine {
     this.deps = deps;
     this.now = deps.now ?? (() => performance.now());
     this.worker = deps.createWorker();
+    this.needsSessionHandoff = (deps.disposeMode ?? 'terminate') === 'detach';
+    this.takesOverUpstreamAudio = this.needsSessionHandoff;
+    if (deps.inheritedPending) this.pending.push(...deps.inheritedPending);
     this.worker.onmessage = (ev) => this.onWorkerMessage(ev.data);
     void this.startLoading();
   }
@@ -90,7 +127,7 @@ export class RealAsrEngine implements AsrEngine {
       const files = unpackPack(pack);
       const model = pickAsrFile(files, [ASR_PACK_MODEL_FILE, 'asr.tzf'], 'TinyASR model');
       const vad = pickAsrFile(files, [ASR_PACK_VAD_FILE, 'vad.onnx.gz'], 'Silero VAD');
-      if (this.disposed) return;
+      if (this.disposed || !this.worker) return;
       const modelBuf = toArrayBuffer(model);
       const vadBuf = toArrayBuffer(vad);
       this.worker.postMessage(
@@ -106,7 +143,7 @@ export class RealAsrEngine implements AsrEngine {
   }
 
   feed(samples: Float32Array, timestampMs: number): void {
-    if (this.disposed || samples.length === 0) return;
+    if (this.disposed || !this.worker || samples.length === 0) return;
     if (!this.ready) {
       // Buffer until the model is loaded so no speech is lost; the worker
       // session only exists once 'ready' arrived.
@@ -117,6 +154,7 @@ export class RealAsrEngine implements AsrEngine {
   }
 
   private sendAudio(samples: Float32Array): void {
+    if (!this.worker) return;
     const copy = samples.slice();
     this.worker.postMessage({ type: 'audio', pcm: copy }, [copy.buffer]);
   }
@@ -129,10 +167,22 @@ export class RealAsrEngine implements AsrEngine {
   }
 
   async reset(): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || !this.worker) return;
     this.pending.length = 0;
     this.segmentId = nextSegmentId();
     if (this.ready) this.worker.postMessage({ type: 'reset' });
+  }
+
+  /**
+   * #75 rework 1: hand the never-delivered pending queue to the NEXT engine
+   * that reuses this worker (EngineContext.createAsr drains the previous
+   * engine before constructing the replacement) — undelivered audio is never
+   * dropped on an engine swap.
+   */
+  takePendingQueue(): RealPendingChunk[] {
+    const taken = this.pending.slice();
+    this.pending.length = 0;
+    return taken;
   }
 
   /**
@@ -146,7 +196,7 @@ export class RealAsrEngine implements AsrEngine {
    * Concurrent flush callers share the one `finish` (all waiters resolve).
    */
   flush(): Promise<void> {
-    if (this.disposed || !this.ready) return Promise.resolve();
+    if (this.disposed || !this.ready || !this.worker) return Promise.resolve();
     const done = new Promise<void>((resolve) => {
       this.pendingFlushes.push(resolve);
     });
@@ -154,20 +204,56 @@ export class RealAsrEngine implements AsrEngine {
     return done;
   }
 
+  /** Release any bounded flush waiters (#75 rework 1: dispose never wedges them). */
+  private resolveFlushWaiters(): void {
+    if (this.pendingFlushes.length === 0) return;
+    const waiters = this.pendingFlushes;
+    this.pendingFlushes = [];
+    for (const resolve of waiters) resolve();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.pendingFlushes = [];
+    // #75 rework 1: a dispose must never wedge the pipeline's bounded flush
+    // wait — release them immediately (they can no longer be served).
+    this.resolveFlushWaiters();
+    if (!this.worker) return;
+    this.worker.onmessage = null; // unwire callbacks: late worker messages drop
+    if ((this.deps.disposeMode ?? 'terminate') === 'detach') {
+      // PERSISTENT-WORKER mode: the worker (and its instantiated WASM model)
+      // is reused by the next engine — never terminated here. The repeated
+      // worker-create/WASM-instantiate/terminate cycle exhausted device
+      // resources (issue #75 rework 1: every new init hung after ~14 swaps).
+      // The session handoff (reset on the next engine's first ready) flushes
+      // the open segment and starts a fresh session in the same worker. The
+      // pending queue is RETAINED for the handover (takePendingQueue).
+      return;
+    }
     this.pending.length = 0;
-    this.worker.onmessage = null;
     this.worker.postMessage({ type: 'finish' });
     this.worker.terminate();
+    // Drop the worker reference: the terminated thread and its WASM heap are
+    // reclaimable — nothing in this engine retains it.
+    this.worker = null;
   }
 
   private onWorkerMessage(msg: AsrWorkerOutMsg): void {
     if (this.disposed) return;
     switch (msg.type) {
       case 'ready':
+        if (this.ready) break;
+        if (this.needsSessionHandoff) {
+          // #75 rework 1: PERSISTENT-WORKER handoff — the worker already
+          // holds the previous engine's session. 'reset' stops that session
+          // (its open segment is flushed as a `final`, delivered HERE so the
+          // inherited audio is finalized EXACTLY ONCE through the normal
+          // path) and starts a fresh session; the reset's own `ready`
+          // completes this engine's readiness.
+          this.needsSessionHandoff = false;
+          this.worker?.postMessage({ type: 'reset' });
+          break;
+        }
         this.ready = true;
         this.flushPending();
         break;

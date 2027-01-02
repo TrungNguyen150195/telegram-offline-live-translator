@@ -155,4 +155,52 @@ describe('createEngineContext', () => {
     expect(created).toEqual(['asr-worker']);
     ctx.dispose();
   });
+
+  it('#75 rework 1: rollover create/dispose cycles REUSE one persistent worker per language; context dispose terminates it', async () => {
+    const workers: Array<{ terminated: boolean; postMessage: () => undefined; onmessage: null }> = [];
+    const ctx = createEngineContext({
+      mode: 'real',
+      store: await storeWith(deEnPacks()),
+      createAsrWorker: () => {
+        const w = {
+          terminated: false,
+          postMessage: () => undefined,
+          onmessage: null,
+          terminate: () => {
+            w.terminated = true;
+          },
+        } as {
+          terminated: boolean;
+          postMessage: () => undefined;
+          onmessage: null;
+          terminate: () => void;
+        };
+        workers.push(w);
+        return w as unknown as { postMessage: () => undefined; onmessage: null; terminate: () => void };
+      },
+      createMtWorker: () => ({
+        postMessage: () => undefined,
+        onmessage: null,
+        terminate: () => undefined,
+      }),
+      runtime: { tinyasrWasm: '/wasm/tinyasr.wasm', bergamotWasm: '/wasm/bergamot-translator-worker.wasm' },
+    });
+    const cb = { onPartial: () => undefined, onFinal: () => undefined };
+    // The silent-rollover swap pattern: dispose the previous engine, create a
+    // replacement for the SAME pair — must NOT create/terminate workers.
+    const e1 = ctx.createAsr('de->en', cb);
+    const e2 = ctx.createAsr('de->en', cb); // rollover swap
+    const e3 = ctx.createAsr('de->en', cb); // recovery replacement
+    expect(workers).toHaveLength(1); // ONE persistent worker reused across all three engines
+    e1.dispose();
+    e2.dispose();
+    expect(workers[0].terminated).toBe(false); // detach — worker stays alive for reuse
+    // undelivered pending is handed over: e1 fed chunks while not ready -> e3 drains
+    e3.dispose();
+    const eEn = ctx.createAsr('en->de', cb); // different language -> own worker (own model pack)
+    expect(workers).toHaveLength(2);
+    eEn.dispose();
+    ctx.dispose(); // session teardown terminates the persistent workers
+    expect(workers.map((w) => w.terminated)).toEqual([true, true]);
+  });
 });

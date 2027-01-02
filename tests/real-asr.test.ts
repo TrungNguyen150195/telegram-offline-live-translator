@@ -222,3 +222,131 @@ describe('tinyasr mapping helpers', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #75 rework 1 — dispose-path hygiene + persistent-worker mode
+//
+// Measured device failure: every worker-create/WASM-instantiate/terminate
+// cycle leaks until ~14 swaps make every new init hang. The dispose path
+// must drop ALL references (worker, callbacks reachability, pending state)
+// and — in persistent-worker mode — reuse ONE worker across swaps with an
+// in-worker session handoff instead of recreating it.
+// ---------------------------------------------------------------------------
+import type { RealPendingChunk } from '../src/asr/real';
+
+function setupMode(
+  disposeMode: 'terminate' | 'detach',
+  worker: FakeAsrWorker,
+  inheritedPending: RealPendingChunk[] = [],
+) {
+  stubWasmFetch();
+  const finals: Array<{ id: string; text: string }> = [];
+  const partials: string[] = [];
+  const engine = new RealAsrEngine(
+    'de',
+    {
+      onPartial: (id, text) => partials.push(`${id}:${text}`),
+      onFinal: (id, text) => finals.push({ id, text }),
+    },
+    {
+      createWorker: () => worker,
+      wasmUrl: '/wasm/tinyasr.wasm',
+      loadPackBytes: async () => PACK_BYTES,
+      disposeMode,
+      inheritedPending,
+      now: () => 1234,
+    },
+  );
+  return { engine, finals, partials };
+}
+
+describe('RealAsrEngine dispose hygiene + persistent worker (#75 rework 1)', () => {
+  it('terminate mode (default): dispose terminates the worker exactly once, unwires onmessage, clears pending, resolves flush waiters, idempotent', async () => {
+    const { engine, worker } = setup(); // default deps = terminate mode
+    await vi.waitFor(() => expect(worker.sent.length).toBe(1)); // load posted
+    worker.emit({ type: 'ready' });
+    const flushPromise = engine.flush(); // bounded rollover wait is in flight
+    engine.dispose();
+    await expect(flushPromise).resolves.toBeUndefined(); // never wedges the wait
+    expect(worker.terminated).toBe(true); // thread + WASM heap reclaimable
+    expect(worker.onmessage).toBeNull(); // late worker messages drop
+    expect(worker.sent).toHaveLength(3); // load + finish (flush) + finish (dispose) — protocol unchanged
+    engine.dispose(); // idempotent — no double terminate
+    expect(worker.terminated).toBe(true);
+    engine.feed(new Float32Array(4), 0); // disposed engine drops everything
+    expect(worker.sent).toHaveLength(3);
+  });
+
+  it('create/dispose cycles: each engine owns its worker, terminates exactly once, and retains nothing shared', async () => {
+    const workers: FakeAsrWorker[] = [];
+    stubWasmFetch();
+    for (let i = 0; i < 5; i += 1) {
+      const w = new FakeAsrWorker();
+      workers.push(w);
+      const engine = new RealAsrEngine(
+        'de',
+        { onPartial: () => undefined, onFinal: () => undefined },
+        {
+          createWorker: () => w, // fresh worker per cycle (the OLD leak pattern)
+          wasmUrl: '/wasm/tinyasr.wasm',
+          loadPackBytes: async () => PACK_BYTES,
+        },
+      );
+      engine.feed(new Float32Array(4), i); // buffered until ready
+      engine.dispose();
+      expect(w.terminated).toBe(true); // no lingering thread
+      expect(w.onmessage).toBeNull(); // no lingering callback wiring
+      engine.dispose(); // idempotent
+      expect(w.terminated).toBe(true);
+    }
+    expect(workers).toHaveLength(5); // each cycle had its OWN worker (no sharing in terminate mode)
+  });
+
+  it('detach mode: dispose NEVER terminates the persistent worker, unwires onmessage, retains pending for handover', async () => {
+    const worker = new FakeAsrWorker();
+    const { engine } = setupMode('detach', worker);
+    await vi.waitFor(() => expect(worker.sent.length).toBe(1)); // load posted
+    engine.feed(new Float32Array(4), 7); // buffered (not ready) -> pending
+    engine.dispose();
+    expect(worker.terminated).toBe(false); // THE FIX: worker + WASM model stay alive
+    expect(worker.onmessage).toBeNull(); // late messages drop
+    expect(worker.sent).toHaveLength(1); // NO finish post (the handoff owns the session)
+    expect(engine.takePendingQueue()).toEqual([{ samples: new Float32Array(4), timestampMs: 7 }]); // handover intact
+    expect(engine.takePendingQueue()).toEqual([]); // drained exactly once
+  });
+
+  it('detach handoff: first ready resets the inherited session; the reset-final is delivered; second ready completes readiness', async () => {
+    const worker = new FakeAsrWorker();
+    const inherited: RealPendingChunk[] = [
+      { samples: new Float32Array([0.1]), timestampMs: 0 },
+      { samples: new Float32Array([0.2]), timestampMs: 127 },
+    ];
+    const { engine, finals } = setupMode('detach', worker, inherited);
+    await vi.waitFor(() => expect(worker.sent.length).toBe(1)); // load (no-op in a loaded worker)
+    worker.emit({ type: 'ready' }); // first ready
+    expect(worker.sent[1]?.msg).toEqual({ type: 'reset' }); // SESSION HANDOFF posted
+    // the handoff reset flushes the previous session's open segment as a
+    // final — delivered through THIS engine (the inherited audio is
+    // finalized exactly once, through the normal path).
+    worker.emit({ type: 'final', events: [{ type: 'commit', words: [{ text: 'übernommen' }] }] });
+    expect(finals.map((f) => f.text)).toEqual(['Übernommen.']);
+    worker.emit({ type: 'ready' }); // second ready completes the handoff
+    // the inherited pending (never delivered to the worker) flushes now
+    await vi.waitFor(() => {
+      const audio = worker.sent.filter((s) => (s.msg as { type: string }).type === 'audio');
+      expect(audio).toHaveLength(2);
+    });
+    engine.feed(new Float32Array(4), 500); // live audio flows after readiness
+    const audio = worker.sent.filter((s) => (s.msg as { type: string }).type === 'audio');
+    expect(audio).toHaveLength(3);
+  });
+
+  it('takesOverUpstreamAudio is true only in detach mode (pipeline re-feed contract)', async () => {
+    const persistent = new FakeAsrWorker();
+    const { engine: detached } = setupMode('detach', persistent);
+    expect(detached.takesOverUpstreamAudio).toBe(true);
+    const owned = new FakeAsrWorker();
+    const { engine: terminating } = setupMode('terminate', owned);
+    expect(terminating.takesOverUpstreamAudio).toBe(false);
+  });
+});

@@ -22,10 +22,41 @@
 - **GitHub PR:**
 
 ## QA Verification
-- **Verdict:** PENDING | PASS | FAIL
-- **AC Verification Notes:**
-- **Regression Suite Status:**
-- **Failure Details (if FAIL):**
+- **Verdict:** PASS *(AC-RO-17 PENDING-COORDINATOR — see below; all headless ACs verified independently, Dev claims not trusted)*
+- **QA Retry Count:** 0
+- **Verified at:** commit `e5da341` (working tree clean except untracked `scripts/asr-bench/capture.d.mts` — bench artifact, not part of the fix; typecheck passes with it present)
+
+### AC Verification Matrix
+| AC | Result | Evidence (independently re-verified) |
+|---|---|---|
+| **AC-RO-11a** (flush completes = non-regression) | **PASS** | `tests/asr-rollover.test.ts:352` "flush-before-swap … EXACTLY ONCE" green; `requestRollover()` still runs the bounded `withTimeout(oldEngine.flush?.())` before the swap. |
+| **AC-RO-11b** (flush timeout never silently abandons; re-feed → exactly ONE FINAL) | **PASS** | Code: flush catch no longer abandons — window stays in `rolloverWindow`, old engine disposed (`disposeEngineQuietly`) BEFORE re-feed, window re-fed into replacement before any live chunk (`refeedRolloverWindow`, pipeline.ts:~865); window clears only in `handleFinal` on a dispatched FINAL (pipeline.ts:~642) so a replacement that also hangs re-feeds forward without loss/duplication. Late old-engine messages dropped via identity-bound callbacks (`wireCallbacks(dropLateMessages)`, AC-RO-12e guard) — no double-finalization, no stale-guard drop. Test AC-RO-16c (:620): `engines[1].fedTimestamps == [0,127]`, exactly 1 spoken FINAL, `engines[0].disposeCount == 1`. |
+| **AC-RO-11c** (120s bounded re-feed buffer + fail-loud cap drop) | **PASS** | `trackRolloverWindow` caps at `ROLLOVER_REFEED_WINDOW_MS = 120_000` of chunk timestamps, drops oldest with `pipeline: rollover window-cap drop droppedChunks=N` diag. Test :729: 0s+121s chunks → engine2 re-fed `[121_000]`, cap-drop diag asserted. |
+| **AC-RO-12a** (10s health window, deps-injectable, starts at creation) | **PASS** | `ROLLOVER_HEALTH_WINDOW_MS = 10_000`, dep `rolloverHealthWindowMs`; `armEngineHealthCheck` called right after `createEngine` BEFORE the re-feed (window not double-counted with flush). Deviation accepted: first PARTIAL also counts as productive (a partial IS visible output; recorded in PR body). |
+| **AC-RO-12b** (dispose-exactly-once → ≤2 retries → old-type fallback; never unwired while recording) | **PASS** | `onEngineHealthDeadline`: stale/phase guards → `healthAttempt >= retries+2` stop (Q3 fail-loud `status=recovery-exhausted`, keep recording) → else dispose hung engine exactly once, create replacement (retry, then `kind=fallback-old-type`), re-feed window, re-arm health. Test AC-RO-16a (:658): engine1 hung → disposed ×1 → engine2 → disposed ×1 → fallback engine3 receives EVERY episode chunk in order `[0, 1100, 1700]`, exactly ONE FINAL, no `recovery-exhausted` line. Test AC-RO-16b (:701): init-OK-never-emits recovered; productive replacement stops the chain. Note: a hung INIT promise is indistinguishable at pipeline level from never-emits (no output within window) and recovers through the identical path — AC-RO-16a's mechanism is covered. |
+| **AC-RO-12c** (audio continuity during recovery; zero loss/dup) | **PASS** | Chunks during the flush wait/recovery are fed to the still-wired engine AND tracked in the window (flag ON); after dispose-before-refeed every chunk yields exactly one FINAL. Asserted in 16a/16b/16c (`fedTimestamps` + single-FINAL assertions). |
+| **AC-RO-12d** (lifecycle aborts clean, no orphan timers/stale engines) | **PASS** | `stop()`/`pause()`/`switchPair()`/`dispose()` all `clearHealthCheck()` + `clearWatchdog()`; `resetEphemeralState` discards the (pair,generation)-scoped window; `onEngineHealthDeadline` re-checks stopped/pair/generation/phase; `rolloverInFlight` cleared via existing `finally`. Tests :756 (stop) and :779 (pair switch): no recovery engine, no recovery diag after abort, no orphan timer. |
+| **AC-RO-12e** (dispose/terminate race never throws into new state; unwire-before-dispose) | **PASS** | `disposeEngineQuietly` catches and diag-logs dispose errors (never escapes `requestRollover`); callbacks are identity-bound to their engine box, so a late post-swap worker message is dropped, not emitted. `withTimeout` races both promises (a late flush rejection is consumed by the race, no unhandled rejection). |
+| **AC-RO-13** (greppable rollover diag: start/flush/end/first-final/recovery, flag-ON only) | **PASS** | Lines in code, asserted in tests: `pipeline: rollover start reason=… pair=… oldEngine=…`, `flush outcome=completed|timed-out elapsedMs=`, `end status=swapped … durationMs= refeedChunks= windowDropped=`, `rollover first-final latencyMs=`, `rollover recovery attempt=N/M outcome=… kind=…`, `rollover fail status=recovery-exhausted`. All behind `requestRollover`/`markEngineOutput` (first-final only when a swap happened) → flag-ON only. Mirrored to console via `diag.ts` console.log (TEMP mirror KEPT per coordinator note). |
+| **AC-RO-14** (30s no-FINAL watchdog, all engines, flag-ON only, exposed counter) | **PASS** | `FINAL_WATCHDOG_SILENCE_MS = 30_000`, dep `finalWatchdogSilenceMs`; `armWatchdog` early-returns when flag OFF (no timer); armed in start/resume/switchPair (all engines, not just post-rollover); `asr: watchdog no-final for Ns count=N`, counter exposed via `noFinalWatchdogCount()` and reset by FINALs. Deviation accepted: emits 1 line/sec past threshold ("counts consecutive audio seconds"). Test :800. |
+| **AC-RO-15** (flag OFF byte-identical; VITE_ROLLOVER_INTERVAL_MS default 600_000) | **PASS** | Flag OFF: no window tracking (`rolloverEnabled()` guard in `handleAudioChunk`), no watchdog/health timers (`armWatchdog`/`armRolloverTimer` early-return), late-message guard inert, no rollover diag lines. Test :822 asserts `setIntervalSpy` NOT called at all while recording (AC-RO-15's new assertion), zero watchdog count, no `pipeline: rollover` diag. Legacy AC-RO-1 suites green. `ROLLOVER_INTERVAL_MS` = env override else 600_000 (TEMP comment kept — legitimate: AC-RO-17 re-measure still pending; per BA spec the seam may only be cleaned if QA re-measures with explicit override). |
+| **AC-RO-16** (headless vitest: hung init, hung first-FINAL, flush timeout, lifecycle aborts; recovery in bounds, zero FINAL loss/dups, diag asserted) | **PASS** | 8 new tests in `tests/asr-rollover.test.ts` (:620–860), same fake-engine harness (new seams: `fedTimestamps`, `finalOnFirstFeed`, new deps forwarded). All four required scenarios + watchdog + cap-drop + flag-OFF present and green. (a) hung-init is exercised through the identical no-output-within-window mechanism as 16a/16b — see AC-RO-12b note. |
+| **AC-RO-17** (device re-run on coordinator rig) | **PENDING-COORDINATOR** | NOT attempted (per instruction — no device access). Rig needs its own unattended launcher since App.tsx auto-start was removed. Recovery-diag grep keywords: `pipeline: rollover start|flush outcome|end status=|recovery|fail|first-final|window-cap drop`, `asr: watchdog no-final`. |
+
+### Regression Check (all run in this QA session, outputs grepped not exit-codes trusted)
+- `npm test` → **57 files / 743 tests passed, 0 failed** (matches Dev's claim; +8 = the new AC-RO-11..16 suites; 1 legacy AC-RO-6 test pinned with `rolloverHealthWindowMs: 1_000_000_000` with an explanatory comment — legitimate, it pins disposal semantics only and recovery now correctly replaces silent engines).
+- Targeted regression re-run: `fragment-merge`, `pair-switch`, `provisional-translation`, `stable-tail`, `pipeline`, `asr-rollover` → **6 files / 107 tests passed** (fragment-merge policy, switch-pair, provisional throttling all green).
+- `npm run typecheck` → 0 errors. `npm run lint` → 0 errors, 0 warnings. `npm run build` → built successfully; the only output warning is the pre-existing `nativePersist` dynamic-vs-static import notice (not introduced by this branch).
+- Scope: `git diff main...HEAD` touches only `src/asr/pipeline.ts`, `src/shared/diag.ts` (code), `tests/asr-rollover.test.ts`, bench docs/scripts from the earlier round-3 commits. **App.tsx: zero branch commits, zero diff vs main, no auto-start present** — the TEMP auto-start was never committed and is confirmed gone; **diag console mirror + `audio: chunk #` counter + `asr: FINAL` instrument lines all KEPT** as required.
+- Git hygiene: `5ddb646`/`7fe71b7`/`e5da341` are NOT ancestors of (origin/)main — main still at `fb8c1ec` (PR #74 merge). PR #76 verified via `gh pr view 76`: OPEN, **draft**, base `main`, head `feat/issue-75-capture-gate`, body contains **"Closes #75"**.
+- Non-regression ACs from BA scope explicitly re-checked green: AC-RO-1 (byte-identical flag OFF), AC-RO-3 (no generation bump/fragment retention, suite :285/:488), AC-RO-5 (exactly-once, :421/:444/:464), AC-RO-6 (dispose exactly once, :510/:529), AC-RO-7 (lifecycle matrix, :541+).
+
+### Defects Found
+None blocking. Two minor observations for Dev (non-blocking, do not gate the PR):
+1. Legacy test title at `tests/asr-rollover.test.ts:376` ("flush timeout ⇒ the open partial is ABANDONED") is now semantically stale — with the fix, abandonment only describes the no-audio-fed case of that test (no `handleAudioChunk` calls, so the window is empty and nothing can be re-fed). Behavior is correct; consider renaming the test in a follow-up so future readers are not misled.
+2. `handleFinal` unconditionally assigns `this.rolloverWindow = []` even with the flag OFF (always empty there) — behaviorally inert, flagged only for strictness of the "byte-identical" claim.
+
+- **Failure Details (if FAIL):** n/a — PASS. Only outstanding item: AC-RO-17 device re-measurement, owned by the coordinator.
 
 ---
 
@@ -298,3 +329,49 @@ Routing to Dev now. User will device-test after wake.
 ### Handoff to QA
 - AC-RO-17 (device re-measurement with the coordinator rig: flag ON + `VITE_ROLLOVER_INTERVAL_MS=45000`, ≥6 rollovers, 10 clips ≥3 FINALs each, zero chunk drops, START/END or RECOVERY diag lines, no unexplained watchdog lines) is intentionally left to the coordinator rig — the auto-start harness was removed from the build per this round's instruction, so the rig needs its own unattended launcher.
 - Note for device runs: recovery diag keywords to grep: `pipeline: rollover start|flush outcome|end status=|recovery|fail|first-final|window-cap drop` and `asr: watchdog no-final`.
+
+---
+
+## Dev — rework 1 (QA FAIL on AC-RO-17 run 2 — per-swap worker leak)
+
+**Branch:** `feat/issue-75-capture-gate` (commit 2f6672e) | **Stage:** rework complete, draft PR #76 updated (QA re-run next).
+
+### Evidence note
+The "## Coordinator — AC-RO-17 device verification" section referenced in the rework request was NOT present in this handoff file at rework time (file ends at the round-1 Dev section); the findings below are implemented from the rework request's evidence summary (run 1 PASS; run 2: from 10:49:01 EVERY new engine hangs at init; recovery chain fired exactly as specced attempt=1/2→2/2→fallback, refeed 161→239 chunks, windowDropped 200/551/903, watchdog count=241). Coordinator: please append the full section so QA has the rig evidence inline.
+
+### Root cause (dispose-path audit, file:line)
+- `src/asr/real.ts` `RealAsrEngine.dispose()`: the worker was terminated but the per-swap cycle **creates a brand-new worker + WebAssembly module instance + linear memory + model copy every rollover** (`createAsr` → `new RealAsrEngine` → `deps.createWorker()` → `instantiateTinyAsr`), and WebKit does not deterministically reclaim the terminated thread's WASM heap. After ~14 cycles every new init hangs — resource exhaustion, exactly as the rig measured. The engine also kept the `worker` reference and never resolved bounded flush waiters on dispose.
+- This leak predates #69's recovery: the pair-switch path (`switchPair` → `ctx.createAsr`) used the same create/terminate cycle — rollovers merely multiplied it (45s interval = ~14 swaps in run 2's session).
+- Not leaks (verified): `pending`/`pendingFlushes` were cleared; `onmessage` was unwired; model bytes are transferred (detached) into the worker.
+
+### The fix — single persistent worker + in-worker re-init (leak class eliminated)
+1. **`src/asr/real.ts`** — `RealAsrEngine`:
+   - `disposeMode?: 'terminate' | 'detach'` (default `'terminate'` = byte-identical for every existing caller/test). `'detach'`: dispose NEVER terminates the worker — it unwires `onmessage`, resolves the bounded flush waiters, and RETAINS the pending queue for handover.
+   - `takePendingQueue()`: drains chunks never delivered to the worker (hung-init engines) — `src/engines/context.ts` `createAsr` drains the previous engine and passes them as `inheritedPending`; the replacement flushes them once ready. Undelivered audio is never dropped on a swap.
+   - Session handoff: a detach engine's FIRST `ready` posts `reset` — the worker flushes the PREVIOUS session's open segment as a `final` (delivered through the NEW engine → the inherited window is finalized EXACTLY ONCE through the normal path) and starts a fresh session in the SAME worker. The model is never re-instantiated. `takesOverUpstreamAudio: true` (detach only) tells the pipeline the session audio is retained.
+   - Dispose hygiene (both modes): `worker` is nullable and NULLED after terminate; idempotent dispose; `feed/reset/flush` guarded.
+2. **`src/engines/context.ts`** — ONE persistent tinyasr worker per source language (`Map<Lang, AsrWorkerLike>`) reused across all rollovers/recoveries of a session; a pair switch to another language lazily gets its own worker (own model pack); `ctx.dispose()` terminates all persistent workers. No worker is created or terminated during in-session rollovers at all.
+3. **`src/asr/pipeline.ts`** —
+   - Recovery BACKOFF (`deps.rolloverRecoveryBackoffMs`, default 2 000 ms): the replacement engine is created only after the delay; the same lifecycle guards re-run when it elapses (stop/pair-switch aborts cleanly — covered by test). Immediate re-init under memory pressure failed repeatedly on device.
+   - TAKEOVER-AWARE re-feed: a takeover engine receives ONLY the undelivered tail (chunks fed after the old engine's dispose — `undeliveredFrom` mark); the session-consumed window is covered by the handoff reset-final, and re-feeding it would duplicate recognition. Terminate-mode engines keep the whole-window re-feed (round-1 behavior, AC-RO-11b unchanged). Diag lines now carry `refeedChunks=`, `undeliveredFrom=`, `takeover=`, `backoffMs=`.
+
+### Files changed
+- `src/asr/real.ts` — dispose modes, nullable worker, flush-waiter resolution, takePendingQueue, session handoff, `takesOverUpstreamAudio`, inheritedPending.
+- `src/engines/context.ts` — persistent per-language workers, pending handover, detach mode, context-dispose teardown.
+- `src/asr/pipeline.ts` — `ROLLOVER_RECOVERY_BACKOFF_MS`, backoff-armed recovery, takeover-aware re-feed + diag fields.
+- `tests/real-asr.test.ts` — new suite: terminate-mode hygiene (terminate exactly once, onmessage null, flush waiters resolved, idempotent), create/dispose ×5 cycles, detach no-terminate + pending handover, handoff reset→final→ready protocol, `takesOverUpstreamAudio` contract.
+- `tests/engine-selection.test.ts` — create/dispose/rollover cycles reuse ONE worker per language; context dispose terminates them.
+- `tests/asr-rollover.test.ts` — takeover re-feed-tail test, backoff timing test, stop-during-backoff abort test.
+
+### Headless assertions for the leak class (task 4)
+- Fake-worker create/dispose ×5 cycles: each worker terminated exactly once, `onmessage` null, pending dropped, dispose idempotent (no shared/retained references).
+- Persistent mode: 3 engines → 1 worker, no terminate on dispose, pending handed over, context dispose terminates.
+- Pipeline: replacement created only after the backoff; the takeover engine's `fedTimestamps` excludes the session-consumed window; stop during backoff creates nothing.
+
+### Gates (grepped, not exit codes)
+- `npm test` → **57 files / 752 tests passed, 0 failed** (+9 rework tests).
+- `npm run typecheck` → 0 errors. `npm run lint` → 0 errors/warnings. `npm run build` → ✓ built.
+
+### Expected device behavior for the QA re-run (AC-RO-17)
+- Rollogovers no longer create/terminate workers: `rollover end status=swapped ... takeover=true refeedChunks=0|tail` per swap; NO new init latency (model stays loaded); the recovery chain should never fire for healthy rollovers. If a worker genuinely wedges, recovery escalates through backoff-spaced attempts and ends in `rollover fail status=recovery-exhausted` (Q3: keep recording, fail loud) — the persistent worker cannot be replaced without a fresh worker; escalation-to-fresh-worker is deliberately NOT built (it re-opens the leak class) and is recorded as a known limitation.
+- PR #76 comment posted with the rework summary.

@@ -9,6 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AsrPipeline, ROLLOVER_FLUSH_TIMEOUT_MS, ROLLOVER_INTERVAL_MS } from '../src/asr/pipeline';
+import type { PcmChunk } from '../src/audio/capture';
 import type { AsrCallbacks, AsrEngine } from '../src/asr/engine';
 import type { MtEngine } from '../src/mt/translator';
 import type { Caption, Lang, LangPair } from '../src/shared/types';
@@ -34,13 +35,28 @@ class ScriptedAsrEngine implements AsrEngine {
   flushBehavior: FlushBehavior = 'immediate';
   /** When true, reset() hangs until releaseReset() — a mid-transition switch. */
   hangReset = false;
+  /** AC-RO-16: timestamps of every feed() — re-feed assertions (zero loss). */
+  readonly fedTimestamps: number[] = [];
+  /**
+   * AC-RO-11b: when set, the engine emits this text as ONE covering FINAL on
+   * its first feed — models "the replacement engine finalizes the re-fed
+   * window exactly once". `fromEngine` gates which factory index does it.
+   */
+  finalOnFirstFeed: string | null = null;
+  private finalOnFirstFeedUsed = false;
   private resetResolvers: Array<() => void> = [];
   private flushDone: (() => void) | null = null;
   constructor(
     public readonly language: Lang,
     public readonly label: string,
   ) {}
-  feed(_samples: Float32Array, _timestampMs: number): void {}
+  feed(_samples: Float32Array, timestampMs: number): void {
+    this.fedTimestamps.push(timestampMs);
+    if (this.finalOnFirstFeed !== null && !this.finalOnFirstFeedUsed) {
+      this.finalOnFirstFeedUsed = true;
+      this.cb.onFinal(`refed-${this.label}`, this.finalOnFirstFeed, timestampMs, timestampMs + 10);
+    }
+  }
   async reset(): Promise<void> {
     this.resetCount += 1;
     if (this.hangReset) await new Promise<void>((r) => this.resetResolvers.push(r));
@@ -103,6 +119,18 @@ interface Setup {
   rollover?: boolean;
   rolloverIntervalMs?: number;
   rolloverFlushTimeoutMs?: number;
+  /** AC-RO-12a: health-check window; tests that never want recovery set it huge. */
+  rolloverHealthWindowMs?: number;
+  /** AC-RO-12b: recovery retries (default 2). */
+  rolloverRecoveryRetries?: number;
+  /** AC-RO-14: watchdog threshold (flag ON only). */
+  finalWatchdogSilenceMs?: number;
+  /**
+   * AC-RO-11b: engines created at factory index >= `fromEngine` emit `text`
+   * as ONE covering FINAL on their first feed (models the replacement
+   * engine finalizing the re-fed window exactly once).
+   */
+  finalOnFirstFeed?: { fromEngine: number; text: string };
   fragmentPolicy?: boolean;
   mt?: ScriptedMt;
   provisionalThrottleMs?: number;
@@ -123,6 +151,9 @@ function makePipeline(opts: Setup = {}) {
         engine.hangReset = true;
         hangNextReset = false;
       }
+      if (opts.finalOnFirstFeed && engines.length >= opts.finalOnFirstFeed.fromEngine) {
+        engine.finalOnFirstFeed = opts.finalOnFirstFeed.text;
+      }
       engines.push(engine);
       return engine;
     },
@@ -133,6 +164,9 @@ function makePipeline(opts: Setup = {}) {
     rollover: opts.rollover,
     rolloverIntervalMs: opts.rolloverIntervalMs,
     rolloverFlushTimeoutMs: opts.rolloverFlushTimeoutMs,
+    rolloverHealthWindowMs: opts.rolloverHealthWindowMs,
+    rolloverRecoveryRetries: opts.rolloverRecoveryRetries,
+    finalWatchdogSilenceMs: opts.finalWatchdogSilenceMs,
     fragmentPolicy: opts.fragmentPolicy,
     provisionalThrottleMs: opts.provisionalThrottleMs,
     onTranslated: (id, text, pair, sourceText) => spoken.push({ id, text, pair, sourceText }),
@@ -474,7 +508,12 @@ describe('fragment chain straddling the rollover (AC-RO-3)', () => {
 // ---------------------------------------------------------------------------
 describe('worker disposal (AC-RO-6)', () => {
   it('the OLD engine is disposed exactly once; the NEW engine is never touched', async () => {
-    const { pipeline, engines } = makePipeline({ rollover: true });
+    const { pipeline, engines } = makePipeline({
+      rollover: true,
+      // This suite pins AC-RO-6 disposal semantics only: keep the (new,
+      // AC-RO-12) health check from recovering the silent engines mid-assert.
+      rolloverHealthWindowMs: 1_000_000_000, // (fake-timer-safe: < 2^31)
+    });
     await pipeline.start();
     engines[0].emitFinal('s1', SENTENCE);
     await flushAsync();
@@ -560,5 +599,244 @@ describe('lifecycle interplay (AC-RO-7)', () => {
     expect(await rollover).toBe(false);
     expect(engines.length).toBe(1); // no engine half-swapped
     expect(engines[0].disposeCount).toBe(1); // disposed by stop-parity path... exactly once
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #75 — lossless rollover: health check, recovery, re-feed (AC-RO-11..17)
+// ---------------------------------------------------------------------------
+const chunk = (timestampMs: number): PcmChunk => ({ samples: new Float32Array(128), timestampMs });
+
+/** Capture the diag console mirror (diagLog mirrors every line to console). */
+function captureDiagConsole(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    lines.push(args.map((a) => (typeof a === 'string' ? a : String(a))).join(' '));
+  });
+  return { lines, restore: () => spy.mockRestore() };
+}
+
+describe('lossless rollover: re-feed + health check + recovery (AC-RO-11/12, issue #75)', () => {
+  it('AC-RO-16c flush timeout: the un-finalized window is re-fed and covered by exactly ONE FINAL (AC-RO-11b)', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines, spoken, caption } = makePipeline({
+        rollover: true,
+        rolloverFlushTimeoutMs: 500,
+        rolloverHealthWindowMs: 1_000_000_000, // health not under test here
+        finalOnFirstFeed: { fromEngine: 1, text: 'Das offene Fenster ist jetzt final.' },
+      });
+      await pipeline.start();
+      pipeline.handleAudioChunk(chunk(0));
+      pipeline.handleAudioChunk(chunk(127));
+      engines[0].flushBehavior = 'hang';
+      const rolling = pipeline.requestRollover('test');
+      await vi.advanceTimersByTimeAsync(500); // flush wait elapses -> timeout
+      expect(await rolling).toBe(true);
+      expect(engines.length).toBe(2);
+      // the replacement received the retained window in order (zero loss)
+      expect(engines[1].fedTimestamps).toEqual([0, 127]);
+      await flushAsync();
+      // exactly ONE FINAL covers the window (finalized/translated exactly once)
+      expect(spoken).toHaveLength(1);
+      expect(spoken[0].id).toBe('refed-engine-1');
+      expect(spoken[0].sourceText).toBe('Das offene Fenster ist jetzt final.');
+      expect(caption('refed-engine-1')?.isPartial).toBe(false);
+      // old engine disposed exactly once (never re-finalizes the window)
+      expect(engines[0].disposeCount).toBe(1);
+      // AC-RO-13 diag lines: start + flush timeout + swapped end
+      const diag = lines.join('\n');
+      expect(diag).toContain('pipeline: rollover start reason=test pair=de->vi');
+      expect(diag).toContain('pipeline: rollover flush outcome=timed-out elapsedMs=500');
+      expect(diag).toContain('pipeline: rollover end status=swapped');
+      expect(diag).toContain('pipeline: rollover first-final latencyMs=');
+    } finally {
+      restore();
+    }
+  });
+
+  it('AC-RO-16a hung engine: retries then old-type fallback; every chunk yields exactly one FINAL', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines, spoken } = makePipeline({
+        rollover: true,
+        // Manual rollovers only: a live timer would re-fire DURING the
+        // recovery windows and muddy the recovery-count assertions.
+        rolloverIntervalMs: 1_000_000_000,
+        rolloverHealthWindowMs: 500,
+        rolloverRecoveryRetries: 1,
+        // only the fallback-old-type engine (factory index 3) produces output
+        finalOnFirstFeed: { fromEngine: 3, text: 'Wiederhergestellt.' },
+      });
+      await pipeline.start();
+      pipeline.handleAudioChunk(chunk(0)); // pre-rollover window
+      await pipeline.requestRollover('test'); // -> hung engine1 (attempt 1)
+      expect(engines.length).toBe(2);
+      pipeline.handleAudioChunk(chunk(1_100)); // arrives while engine1 is hung
+      await vi.advanceTimersByTimeAsync(500); // health deadline -> retry (engine2)
+      expect(engines.length).toBe(3);
+      expect(engines[1].disposeCount).toBe(1); // hung engine disposed exactly once
+      pipeline.handleAudioChunk(chunk(1_700));
+      await vi.advanceTimersByTimeAsync(500); // deadline -> fallback-old-type (engine3)
+      expect(engines.length).toBe(4);
+      expect(engines[2].disposeCount).toBe(1);
+      expect(engines[3].disposeCount).toBe(0);
+      // the fallback received EVERY chunk of the episode, in order (zero loss)
+      expect(engines[3].fedTimestamps).toEqual([0, 1_100, 1_700]);
+      await flushAsync();
+      // exactly ONE FINAL covers the whole window (zero loss, zero duplicates)
+      expect(spoken).toHaveLength(1);
+      expect(spoken[0].id).toBe('refed-engine-3');
+      const diag = lines.join('\n');
+      expect(diag).toContain('pipeline: rollover recovery attempt=1/1 outcome=dispose-hung kind=retry');
+      expect(diag).toContain('pipeline: rollover recovery attempt=1/1 outcome=created-replacement kind=retry');
+      expect(diag).toContain('kind=fallback-old-type');
+      expect(diag).toContain('pipeline: rollover first-final latencyMs=');
+      expect(diag).not.toContain('status=recovery-exhausted');
+    } finally {
+      restore();
+    }
+  });
+
+  it('AC-RO-16b init-OK but never emits: recovery replaces it; a productive replacement stops recovery', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines, spoken } = makePipeline({
+        rollover: true,
+        rolloverIntervalMs: 1_000_000_000, // manual rollovers only (see 16a)
+        rolloverHealthWindowMs: 500,
+        rolloverRecoveryRetries: 2,
+      });
+      await pipeline.start();
+      await pipeline.requestRollover('test'); // -> engine1 never emits
+      expect(engines.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(500); // deadline -> retry engine2
+      expect(engines.length).toBe(3);
+      expect(engines[1].disposeCount).toBe(1);
+      engines[2].emitPartial('p1', 'jetzt produktiv'); // first output -> healthy
+      await vi.advanceTimersByTimeAsync(2_000); // its deadline fires: NO further recovery
+      expect(engines.length).toBe(3);
+      expect(engines[2].disposeCount).toBe(0);
+      engines[2].emitFinal('f1', SENTENCE);
+      await flushAsync();
+      expect(spoken).toHaveLength(1); // zero FINAL loss through the episode
+      expect(lines.join('\n')).not.toContain('status=recovery-exhausted');
+    } finally {
+      restore();
+    }
+  });
+
+  it('AC-RO-11c the re-feed window is capped (120 s) with a fail-loud diag line on drop', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines, spoken } = makePipeline({
+        rollover: true,
+        rolloverFlushTimeoutMs: 500,
+        rolloverHealthWindowMs: 1_000_000_000,
+        finalOnFirstFeed: { fromEngine: 1, text: 'Rest wiederhergestellt.' },
+      });
+      await pipeline.start();
+      pipeline.handleAudioChunk(chunk(0));
+      pipeline.handleAudioChunk(chunk(121_000)); // span > 120 s -> oldest dropped
+      engines[0].flushBehavior = 'hang';
+      const rolling = pipeline.requestRollover('test');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await rolling).toBe(true);
+      expect(engines[1].fedTimestamps).toEqual([121_000]); // capped buffer re-fed
+      await flushAsync();
+      expect(spoken).toHaveLength(1); // the retained remainder is finalized once
+      expect(lines.join('\n')).toContain('pipeline: rollover window-cap drop');
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('lossless rollover: lifecycle + watchdog + flag OFF (AC-RO-12d/14/15)', () => {
+  it('AC-RO-16d stop during the health window aborts recovery cleanly (no engine, no orphan timer)', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines } = makePipeline({
+        rollover: true,
+        rolloverIntervalMs: 1_000,
+        rolloverHealthWindowMs: 500,
+      });
+      await pipeline.start();
+      await vi.advanceTimersByTimeAsync(1_000); // swap -> engine1
+      await pipeline.stop();
+      const before = engines.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(engines.length).toBe(before); // no recovery engine created after stop
+      expect(engines[1].disposeCount).toBe(0); // aborted recovery never disposed it
+      // no recovery diag line was emitted after the stop
+      const afterStop = lines.findIndex((l) => l.includes('rollover end status=swapped'));
+      expect(lines.slice(afterStop + 1).join('\n')).not.toContain('rollover recovery');
+    } finally {
+      restore();
+    }
+  });
+
+  it('AC-RO-16d pair switch during the health window aborts recovery (stale generation)', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines } = makePipeline({
+        rollover: true,
+        rolloverIntervalMs: 1_000_000_000, // manual rollover; timer must not re-fire
+        rolloverHealthWindowMs: 500,
+      });
+      await pipeline.start();
+      await pipeline.requestRollover('test'); // -> engine1
+      await pipeline.switchPair('de->en'); // generation bump + own engine
+      const before = engines.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(engines.length).toBe(before); // no recovery for the stale generation
+      expect(pipeline.getState().pair).toBe('de->en');
+      expect(lines.join('\n')).not.toContain('rollover recovery');
+    } finally {
+      restore();
+    }
+  });
+
+  it('AC-RO-14 watchdog counts FINAL-less recording seconds and resets on a FINAL (flag ON)', async () => {
+    const { lines, restore } = captureDiagConsole();
+    try {
+      const { pipeline, engines } = makePipeline({
+        rollover: true,
+        finalWatchdogSilenceMs: 5_000,
+        rolloverHealthWindowMs: 1_000_000_000,
+      });
+      await pipeline.start();
+      await vi.advanceTimersByTimeAsync(6_000); // 6 s without a FINAL
+      expect(pipeline.noFinalWatchdogCount()).toBeGreaterThanOrEqual(1);
+      expect(lines.join('\n')).toContain('asr: watchdog no-final for');
+      const countAfterSilence = pipeline.noFinalWatchdogCount();
+      engines[0].emitFinal('s1', SENTENCE); // the FINAL resets the silence clock
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(3_000); // < threshold: no further count
+      expect(pipeline.noFinalWatchdogCount()).toBe(countAfterSilence);
+    } finally {
+      restore();
+    }
+  });
+
+  it('AC-RO-15 flag OFF: no rollover/watchdog timers or diag lines exist while recording', async () => {
+    const { lines, restore } = captureDiagConsole();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const { pipeline, engines } = makePipeline({ rollover: false });
+      await pipeline.start();
+      pipeline.handleAudioChunk(chunk(0));
+      pipeline.handleAudioChunk(chunk(127));
+      engines[0].emitFinal('s1', SENTENCE);
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(engines.length).toBe(1); // byte-identical: no swap, no recovery
+      expect(pipeline.noFinalWatchdogCount()).toBe(0);
+      expect(setIntervalSpy).not.toHaveBeenCalled(); // NO extra interval (AC-RO-15)
+      expect(lines.join('\n')).not.toContain('pipeline: rollover');
+    } finally {
+      setIntervalSpy.mockRestore();
+      restore();
+    }
   });
 });
